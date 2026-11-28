@@ -760,7 +760,8 @@ class LightningModule(
 
         Note:
             When ``accumulate_grad_batches`` > 1, the loss returned here will be automatically
-            normalized by ``accumulate_grad_batches`` internally.
+            normalized by ``accumulate_grad_batches`` internally. If the epoch ends before a full accumulation
+            window, the loss of the last window is normalized by the number of batches it holds.
 
         """
         rank_zero_warn("`training_step` must be implemented to be used with the Lightning Trainer")
