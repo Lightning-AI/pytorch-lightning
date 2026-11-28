@@ -358,7 +358,8 @@ class _TrainingEpochLoop(loops._Loop):
 
         # update non-plateau LR schedulers
         # update epoch-interval ones only when we are at the end of training epoch
-        self.update_lr_schedulers("step", update_plateau_schedulers=False)
+        if not should_skip_rest_of_epoch:  # a skipped batch must not advance the step-interval schedulers
+            self.update_lr_schedulers("step", update_plateau_schedulers=False)
         if self._num_ready_batches_reached():
             self.update_lr_schedulers("epoch", update_plateau_schedulers=False)
 
