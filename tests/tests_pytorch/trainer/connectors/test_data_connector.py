@@ -18,8 +18,8 @@ from unittest.mock import Mock
 
 import pytest
 from lightning_utilities.test.warning import no_warning_call
-from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, Sampler, SequentialSampler
+from torch import Generator, Tensor
+from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, RandomSampler, Sampler, SequentialSampler
 
 import lightning.fabric
 from lightning.fabric.utilities.distributed import DistributedSamplerWrapper
@@ -30,6 +30,7 @@ from lightning.pytorch.trainer.connectors.data_connector import (
     _check_dataloader_iterable,
     _DataHookSelector,
     _DataLoaderSource,
+    _get_distributed_sampler,
     _worker_check,
     warning_cache,
 )
@@ -695,3 +696,27 @@ def test_iterable_check_on_known_iterators():
     dataloader.__iter__ = Mock()
     _check_dataloader_iterable(dataloader, Mock(), Mock())
     dataloader.__iter__.assert_not_called()
+
+
+@pytest.mark.parametrize("seed", [0, 57])
+@pytest.mark.parametrize("epoch", [0, 3])
+def test_predict_distributed_sampler_global_seed(monkeypatch, seed, epoch):
+    monkeypatch.setenv("PL_GLOBAL_SEED", str(seed))
+    dataset = range(11)
+    original_order = list(RandomSampler(dataset, generator=Generator().manual_seed(123)))
+    gathered = []
+    for rank in range(3):
+        dataloader = DataLoader(dataset, sampler=RandomSampler(dataset, generator=Generator().manual_seed(123)))
+        sampler = _get_distributed_sampler(
+            dataloader, shuffle=True, overfit_batches=0, mode=RunningStage.PREDICTING, num_replicas=3, rank=rank
+        )
+        reference = DistributedSampler(dataset, num_replicas=3, rank=rank, shuffle=True, seed=seed)
+        sampler.set_epoch(epoch)
+        reference.set_epoch(epoch)
+
+        assert sampler.seed == seed
+        indices = list(sampler)
+        assert indices == [original_order[index] for index in list(reference)[: len(sampler)]]
+        gathered.extend(indices)
+
+    assert sorted(gathered) == list(dataset)
