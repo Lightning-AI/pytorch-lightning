@@ -26,7 +26,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `Fabric.setup` and `Fabric.setup_module` rejecting models compiled with the `model=` keyword argument
+- Fixed `Fabric.setup` and `Fabric.setup_module` rejecting models compiled with the `model=` keyword argument ([#22264](https://github.com/Lightning-AI/pytorch-lightning/pull/22264))
 
 - Fixed `_atomic_save` staging local checkpoints through `$TMPDIR`, which caused "no space left on device" on SLURM/HPC setups with a small `/tmp` ([#21744](https://github.com/Lightning-AI/pytorch-lightning/pull/21744))
 
