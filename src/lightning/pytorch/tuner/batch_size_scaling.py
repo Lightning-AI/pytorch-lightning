@@ -79,6 +79,9 @@ def _scale_batch_size(
 
     # Arguments we adjust during the batch size finder, save for restoring
     params = __scale_batch_dump_params(trainer)
+    loop = trainer._active_loop
+    assert loop is not None
+    restarting = loop.restarting
 
     # Set to values that are required by the algorithm
     __scale_batch_reset_params(trainer, steps_per_trial)
@@ -107,6 +110,8 @@ def _scale_batch_size(
 
         trainer._checkpoint_connector.restore(ckpt_path)
         trainer.strategy.remove_checkpoint(ckpt_path)
+        # restoring marks the loop as restarting, which would cut short the epoch a mid-training search started in
+        loop.restarting = restarting
 
     return new_size
 

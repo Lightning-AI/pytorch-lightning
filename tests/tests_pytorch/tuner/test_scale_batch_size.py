@@ -700,3 +700,24 @@ def test_scale_batch_size_after_training_has_begun_runs_batches(tmp_path):
     # the trial at batch size 16 has 4 batches, fewer than the 5 the epoch in flight had already run
     steps = finder.steps_during_search[0]
     assert steps[16] == 3, f"batch size 16 ran {steps[16]} of 3 steps, steps per batch size: {dict(steps)}"
+
+
+def test_scale_batch_size_after_training_has_begun_keeps_the_rest_of_the_epoch(tmp_path):
+    """The epoch a search starts in must still train all of its batches afterwards."""
+    finder = MidRunBatchSizeFinder(milestones=(1,), max_trials=1, steps_per_trial=1)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=3,
+        limit_train_batches=5,
+        limit_val_batches=0,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        logger=False,
+        callbacks=[finder],
+        accelerator="cpu",
+        devices=1,
+    )
+    trainer.fit(BatchCountingModel(batch_size=2))
+
+    assert finder.steps_during_search, "the milestone search never ran"
+    assert trainer.global_step == 15
