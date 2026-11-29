@@ -382,14 +382,17 @@ class Strategy(ABC):
     ) -> torch.Tensor:
         """Clip gradients by norm."""
         self.precision.unscale_gradients(optimizer)
-        scaler = getattr(self.precision, "scaler", None)
-        if scaler is not None and scaler.is_enabled():
+        if self._has_grad_scaler():
             # non-finite gradients are expected here: the scaler skips the optimizer step and lowers the scale
             error_if_nonfinite = False
         parameters = self.precision.main_params(optimizer)
         return torch.nn.utils.clip_grad_norm_(
             parameters, max_norm=max_norm, norm_type=norm_type, error_if_nonfinite=error_if_nonfinite
         )
+
+    def _has_grad_scaler(self) -> bool:
+        scaler = getattr(self.precision, "scaler", None)
+        return scaler is not None and scaler.is_enabled()
 
     def clip_gradients_value(self, module: torch.nn.Module, optimizer: Optimizer, clip_val: Union[float, int]) -> None:
         """Clip gradients by value."""
