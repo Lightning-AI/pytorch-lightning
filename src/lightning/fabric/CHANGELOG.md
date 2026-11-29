@@ -18,15 +18,13 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
--
+- Mixed precision now converts floating-point inputs to the default dtype before calling the model, including custom `forward` methods, and lets autocast select each operation's precision instead of downcasting inputs to FP16/BF16 ([#22268](https://github.com/Lightning-AI/pytorch-lightning/pull/22268))
 
 ### Removed
 
 - Removed dead code paths for PyTorch below 2.6 ([#21870](https://github.com/Lightning-AI/pytorch-lightning/pull/21870))
 
 ### Fixed
-
-- Fixed mixed precision downcasting inputs before autocast, causing overflow and precision loss in sensitive operations ([#22268](https://github.com/Lightning-AI/pytorch-lightning/pull/22268))
 
 - Fixed `_atomic_save` staging local checkpoints through `$TMPDIR`, which caused "no space left on device" on SLURM/HPC setups with a small `/tmp` ([#21744](https://github.com/Lightning-AI/pytorch-lightning/pull/21744))
 

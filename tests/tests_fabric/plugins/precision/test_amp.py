@@ -15,6 +15,7 @@ import re
 from copy import deepcopy
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 import torch
 
@@ -144,3 +145,21 @@ def test_amp_preserves_inputs_for_sensitive_operations(precision, dtype, offset)
     for parameter, expected_parameter in zip(model.parameters(), reference.parameters()):
         torch.testing.assert_close(parameter.grad, expected_parameter.grad)
         torch.testing.assert_close(parameter, expected_parameter)
+
+
+def test_amp_converts_numpy_float64_for_linear():
+    fabric = Fabric(accelerator="cpu", devices=1, precision="bf16-mixed")
+    model = torch.nn.Linear(4, 2)
+    inputs = torch.from_numpy(np.arange(8, dtype=np.float64).reshape(2, 4))
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        expected = model(inputs.to(torch.get_default_dtype()))
+
+    dtypes = []
+    handle = model.register_forward_hook(lambda module, args, output: dtypes.append((args[0].dtype, output.dtype)))
+    actual = fabric.setup(model)(inputs)
+    handle.remove()
+
+    assert inputs.dtype == torch.float64
+    assert dtypes == [(torch.get_default_dtype(), torch.bfloat16)]
+    assert actual.dtype == torch.get_default_dtype()
+    torch.testing.assert_close(actual, expected.to(torch.get_default_dtype()))
