@@ -470,5 +470,48 @@ def test_swa_resume_training_from_mid_epoch_checkpoint(tmp_path):
         torch.testing.assert_close(resumed_model.state_dict(), model.state_dict())
 
 
+def test_swa_resume_during_batch_norm_update_epoch(tmp_path):
+    """Test that resuming from a checkpoint saved during the final BatchNorm update epoch finishes that epoch."""
+
+    class BatchNormModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.layer = nn.Sequential(nn.BatchNorm1d(32), nn.Linear(32, 2))
+
+        def train_dataloader(self):
+            loader = ResumableIterable()
+            loader.batches = loader.batches.repeat(1, 4, 1)  # BatchNorm needs more than one sample per batch
+            return loader
+
+        def on_train_batch_end(self, *args):
+            if self.current_epoch == 2 and self.trainer.fit_loop.epoch_loop.batch_idx == 1:
+                self.trainer.save_checkpoint(tmp_path / "batch_norm.ckpt")
+
+    def fit(ckpt_path=None):
+        model = BatchNormModel()
+        trainer = Trainer(
+            default_root_dir=tmp_path,
+            accelerator="cpu",
+            max_epochs=2,
+            limit_val_batches=0,
+            callbacks=[StochasticWeightAveraging(swa_lrs=0.01, swa_epoch_start=1)],
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            logger=False,
+        )
+        trainer.fit(model, ckpt_path=ckpt_path, weights_only=False)
+        return trainer, model
+
+    _, model = fit()
+    torch.manual_seed(1)
+    trainer, resumed = fit(ckpt_path=tmp_path / "batch_norm.ckpt")
+
+    batch_norm, resumed_batch_norm = model.layer[0], resumed.layer[0]
+    torch.testing.assert_close(dict(resumed_batch_norm.named_buffers()), dict(batch_norm.named_buffers()))
+    assert resumed_batch_norm.momentum == 0.1
+    assert trainer.accumulate_grad_batches == 1
+
+
 def _backward_patch(trainer: Trainer) -> AbstractContextManager:
     return mock.patch.object(Strategy, "backward", wraps=trainer.strategy.backward)

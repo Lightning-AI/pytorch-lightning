@@ -185,10 +185,15 @@ class StochasticWeightAveraging(Callback):
 
     @override
     def on_train_start(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
-        # `on_train_epoch_start` is skipped when resuming mid-epoch, so restore the SWA scheduler and averaging
-        # state here if the checkpoint was saved inside the SWA window
-        if trainer.fit_loop.restarted_mid_epoch and self._scheduler_state is not None:
+        # `on_train_epoch_start` is skipped when resuming mid-epoch, so restore what it sets up here
+        if not trainer.fit_loop.restarted_mid_epoch:
+            return
+        # the SWA scheduler and averaging state if the checkpoint was saved inside the SWA window
+        if self._scheduler_state is not None:
             self._initialize_swa(trainer, pl_module)
+        # the BatchNorm update if it was saved during that epoch, keeping the statistics accumulated so far
+        if self._model_contains_batch_norm and self._max_epochs != -1 and trainer.current_epoch == self.swa_end + 1:
+            self._start_batch_norm_update(trainer, pl_module, reset_statistics=False)
 
     def _initialize_swa(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
         if (not self._initialized) and (self.swa_start <= trainer.current_epoch <= self.swa_end):
@@ -265,17 +270,22 @@ class StochasticWeightAveraging(Callback):
             assert self._average_model is not None
             self.transfer_weights(self._average_model, pl_module)
 
-            # Reset BatchNorm for update
-            self.reset_batch_norm_and_save_state(pl_module)
+            self._start_batch_norm_update(trainer, pl_module)
 
-            # There is no need to perform either backward or optimizer.step as we are
-            # performing only one pass over the train data-loader to compute activation statistics
-            # Therefore, we will virtually increase the number of training batches by 1 and skip backward.
-            trainer.fit_loop.max_batches += 1
-            trainer.fit_loop._skip_backward = True
-            self._accumulate_grad_batches = trainer.accumulate_grad_batches
-            assert isinstance(trainer.fit_loop.max_batches, int), "Iterable-style datasets are not supported"
-            trainer.accumulate_grad_batches = trainer.fit_loop.max_batches
+    def _start_batch_norm_update(
+        self, trainer: "pl.Trainer", pl_module: "pl.LightningModule", reset_statistics: bool = True
+    ) -> None:
+        # Reset BatchNorm for update
+        self.reset_batch_norm_and_save_state(pl_module, reset_statistics)
+
+        # There is no need to perform either backward or optimizer.step as we are
+        # performing only one pass over the train data-loader to compute activation statistics
+        # Therefore, we will virtually increase the number of training batches by 1 and skip backward.
+        trainer.fit_loop.max_batches += 1
+        trainer.fit_loop._skip_backward = True
+        self._accumulate_grad_batches = trainer.accumulate_grad_batches
+        assert isinstance(trainer.fit_loop.max_batches, int), "Iterable-style datasets are not supported"
+        trainer.accumulate_grad_batches = trainer.fit_loop.max_batches
 
     @override
     def on_train_epoch_end(self, trainer: "pl.Trainer", *args: Any) -> None:
@@ -301,11 +311,15 @@ class StochasticWeightAveraging(Callback):
         for src_param, dst_param in zip(src_pl_module.parameters(), dst_pl_module.parameters()):
             dst_param.detach().copy_(src_param.to(dst_param.device))
 
-    def reset_batch_norm_and_save_state(self, pl_module: "pl.LightningModule") -> None:
+    def reset_batch_norm_and_save_state(self, pl_module: "pl.LightningModule", reset_statistics: bool = True) -> None:
         """Adapted from https://github.com/pytorch/pytorch/blob/v1.7.1/torch/optim/swa_utils.py#L140-L154."""
         self.momenta = {}
         for module in pl_module.modules():
             if not isinstance(module, nn.modules.batchnorm._BatchNorm):
+                continue
+            self.momenta[module] = module.momentum
+            module.momentum = None
+            if not reset_statistics:
                 continue
             assert module.running_mean is not None
             module.running_mean = torch.zeros_like(
@@ -319,8 +333,6 @@ class StochasticWeightAveraging(Callback):
                 device=pl_module.device,
                 dtype=module.running_var.dtype,
             )
-            self.momenta[module] = module.momentum
-            module.momentum = None
             assert module.num_batches_tracked is not None
             module.num_batches_tracked *= 0
 
