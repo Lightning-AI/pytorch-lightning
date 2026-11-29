@@ -49,11 +49,13 @@ class _NotYetLoadedTensor:
         archiveinfo: "_LazyLoadingUnpickler",
         storageinfo: tuple,
         rebuild_args: tuple,
+        rebuild_fn: Callable,
     ) -> None:
         self.metatensor = metatensor
         self.archiveinfo = archiveinfo
         self.storageinfo = storageinfo
         self.rebuild_args = rebuild_args
+        self.rebuild_fn = rebuild_fn
 
     @classmethod
     def rebuild_from_type_v2(
@@ -98,41 +100,33 @@ class _NotYetLoadedTensor:
         return torch._utils._rebuild_parameter(data, requires_grad, backward_hooks)
 
     @classmethod
-    def rebuild_tensor_v2(
+    def rebuild_tensor(
         cls,
         storage: "TypedStorage",
-        storage_offset: int,
-        size: tuple,
-        stride: tuple,
-        requires_grad: bool,
-        backward_hooks: OrderedDict,
-        metadata: Optional[Any] = None,
-        *,
+        *rebuild_args: Any,
         archiveinfo: "_LazyLoadingUnpickler",
+        rebuild_fn: Callable,
     ) -> "_NotYetLoadedTensor":
-        rebuild_args = (storage_offset, size, stride, requires_grad, backward_hooks, metadata)
-        metatensor = torch._utils._rebuild_tensor_v2(
-            storage, storage_offset, size, stride, requires_grad, backward_hooks, metadata
-        )
+        metatensor = rebuild_fn(storage, *rebuild_args)
         storageinfo = storage.archiveinfo
-        return _NotYetLoadedTensor(metatensor, archiveinfo, storageinfo, rebuild_args)
+        return cls(metatensor, archiveinfo, storageinfo, rebuild_args, rebuild_fn)
 
     def _load_tensor(self) -> Tensor:
         from torch.storage import TypedStorage, UntypedStorage
 
-        _, _, fn, _, size = self.storageinfo
+        _, storage_type, fn, _, size = self.storageinfo
         dtype = self.metatensor.dtype
+        # Untyped storage sizes are already in bytes; legacy typed sizes count elements.
+        nbytes = size if storage_type is UntypedStorage else size * torch._utils._element_size(dtype)
 
-        storage = self.archiveinfo.file_reader.get_storage_from_record(
-            f"data/{fn}", size * torch._utils._element_size(dtype), UntypedStorage
-        )
+        storage = self.archiveinfo.file_reader.get_storage_from_record(f"data/{fn}", nbytes, UntypedStorage)
         uts = storage._typed_storage()._untyped_storage
 
         with warnings.catch_warnings():
             # The TypedStorage APIs have heavy deprecations in torch, suppress all these warnings for now
             warnings.simplefilter("ignore")
             storage = TypedStorage(wrap_storage=uts, dtype=dtype, _internal=True)
-        return torch._utils._rebuild_tensor_v2(storage, *self.rebuild_args)
+        return self.rebuild_fn(storage, *self.rebuild_args)
 
     @classmethod
     def __torch_function__(
@@ -187,8 +181,8 @@ class _LazyLoadingUnpickler(pickle.Unpickler):
 
     @override
     def find_class(self, module: str, name: str) -> Any:
-        if module == "torch._utils" and name == "_rebuild_tensor_v2":
-            return partial(_NotYetLoadedTensor.rebuild_tensor_v2, archiveinfo=self)
+        if module == "torch._utils" and name in {"_rebuild_tensor_v2", "_rebuild_tensor_v3"}:
+            return partial(_NotYetLoadedTensor.rebuild_tensor, archiveinfo=self, rebuild_fn=getattr(torch._utils, name))
         if module == "torch._tensor" and name == "_rebuild_from_type_v2":
             return partial(_NotYetLoadedTensor.rebuild_from_type_v2, archiveinfo=self)
         if module == "torch._utils" and name == "_rebuild_parameter":
@@ -197,13 +191,14 @@ class _LazyLoadingUnpickler(pickle.Unpickler):
 
     @override
     def persistent_load(self, pid: tuple) -> "TypedStorage":
-        from torch.storage import TypedStorage
+        from torch.storage import TypedStorage, UntypedStorage
 
         _, cls, _, _, _ = pid
         with warnings.catch_warnings():
             # The TypedStorage APIs have heavy deprecations in torch, suppress all these warnings for now
             warnings.simplefilter("ignore")
-            storage = TypedStorage(dtype=cls().dtype, device="meta")
+            dtype = torch.uint8 if cls is UntypedStorage else cls().dtype
+            storage = TypedStorage(dtype=dtype, device="meta")
         storage.archiveinfo = pid
         return storage
 
