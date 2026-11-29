@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `AsyncCheckpointIO` deleting earlier checkpoints after a queued save fails
+- Fixed `AsyncCheckpointIO` deleting earlier checkpoints after a queued save fails ([#22262](https://github.com/Lightning-AI/pytorch-lightning/pull/22262))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
