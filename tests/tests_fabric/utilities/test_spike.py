@@ -89,6 +89,7 @@ def test_fabric_spike_detection_integration(tmp_path, global_rank_spike, num_dev
 )
 @pytest.mark.parametrize("finite_only", [True, False])
 @pytest.mark.parametrize("mode", ["min", "max"])
+@pytest.mark.skipif(not _TORCHMETRICS_GREATER_EQUAL_1_0_0, reason="requires torchmetrics>=1.0.0")
 def test_nonfinite_warmup_does_not_corrupt_spike_reference(tmp_path, warmup_losses, finite_only, mode):
     detector = SpikeDetection(
         mode=mode, warmup=len(warmup_losses), finite_only=finite_only, exclude_batches_path=tmp_path
