@@ -16,6 +16,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Optional
 
+import numpy as np
 import torch
 from lightning_utilities.core.apply_func import apply_to_collection
 from typing_extensions import override
@@ -33,6 +34,9 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
     after :meth:`teardown` run synchronously. Call :meth:`teardown` to wait for pending operations to finish.
 
     .. warning::  This is an :ref:`experimental <versioning:Experimental API>` feature.
+
+    Tensor values are copied to CPU on the caller thread before the write is queued. Meta tensors remain on meta.
+    This captures a point-in-time snapshot without retaining additional accelerator copies while the writer is busy.
 
     Args:
         checkpoint_io: A checkpoint IO plugin that is used as the basis for async checkpointing.
@@ -64,9 +68,14 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
 
         # rebuild args/kwargs with a cloned checkpoint (supports positional or kw form)
         if "checkpoint" in kwargs:
-            kwargs = {**kwargs, "checkpoint": apply_to_collection(kwargs["checkpoint"], torch.Tensor, _clone_tensor)}
+            kwargs = {
+                **kwargs,
+                "checkpoint": apply_to_collection(
+                    kwargs["checkpoint"], (torch.Tensor, np.ndarray), _clone_tensor_or_array
+                ),
+            }
         elif len(args) >= 1:
-            args = (apply_to_collection(args[0], torch.Tensor, _clone_tensor), *args[1:])
+            args = (apply_to_collection(args[0], (torch.Tensor, np.ndarray), _clone_tensor_or_array), *args[1:])
 
         self._submit(super().save_checkpoint, *args, **kwargs)
 
@@ -109,7 +118,13 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
 
 
 # snapshot the checkpoint payload on the caller thread to avoid races with parameter mutation
-def _clone_tensor(t: torch.Tensor) -> torch.Tensor:
-    """Clones a tensor on the caller thread."""
-    # detach to avoid autograd history and clone to take a point-in-time copy
-    return t.detach().clone()
+def _clone_tensor_or_array(value: Any) -> Any:
+    """Clones a tensor or NumPy array on the caller thread.
+
+    Numerical arrays are copied by value. Object arrays are copied shallowly, so their elements still reference the live
+    Python objects.
+
+    """
+    if isinstance(value, torch.Tensor):
+        return value.detach().to(device="meta" if value.is_meta else "cpu", copy=True)
+    return value.copy()
