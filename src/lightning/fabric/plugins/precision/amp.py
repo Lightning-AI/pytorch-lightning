@@ -29,6 +29,8 @@ from lightning.fabric.utilities.types import Optimizable
 class MixedPrecision(Precision):
     """Plugin for Automatic Mixed Precision (AMP) training with ``torch.autocast``.
 
+    Inputs retain their original dtype so autocast can select the appropriate precision for each operation.
+
     Args:
         precision: Whether to use ``torch.float16`` (``'16-mixed'``) or ``torch.bfloat16`` (``'bf16-mixed'``).
         device: The device for ``torch.autocast``.
@@ -61,10 +63,6 @@ class MixedPrecision(Precision):
     @override
     def forward_context(self) -> AbstractContextManager:
         return torch.autocast(self.device, dtype=self._desired_input_dtype)
-
-    @override
-    def convert_input(self, data: Any) -> Any:
-        return apply_to_collection(data, function=_convert_fp_tensor, dtype=Tensor, dst_type=self._desired_input_dtype)
 
     @override
     def convert_output(self, data: Any) -> Any:

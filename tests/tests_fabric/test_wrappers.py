@@ -371,13 +371,13 @@ def test_fabric_module_state_dict_access():
         pytest.param(32, torch.float32, torch.float32, "gpu", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
         pytest.param(32, torch.float64, torch.float64, "gpu", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
         pytest.param(32, torch.int, torch.int, "gpu", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
-        pytest.param(16, torch.float32, torch.float16, "gpu", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
-        pytest.param(16, torch.float64, torch.float16, "gpu", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
+        pytest.param(16, torch.float32, torch.float32, "gpu", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
+        pytest.param(16, torch.float64, torch.float64, "gpu", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
         pytest.param(16, torch.long, torch.long, "gpu", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
         pytest.param(
             "bf16",
             torch.float32,
-            torch.bfloat16,
+            torch.float32,
             "gpu",
             "cuda:0",
             marks=RunIf(min_cuda_gpus=1, bf16_cuda=True),
@@ -385,7 +385,7 @@ def test_fabric_module_state_dict_access():
         pytest.param(
             "bf16",
             torch.float64,
-            torch.bfloat16,
+            torch.float64,
             "gpu",
             "cuda:0",
             marks=RunIf(min_cuda_gpus=1, bf16_cuda=True),
@@ -398,11 +398,13 @@ def test_fabric_module_state_dict_access():
             "cuda:0",
             marks=RunIf(min_cuda_gpus=1, bf16_cuda=True),
         ),
+        pytest.param("bf16-mixed", torch.float32, torch.float32, "cpu", "cpu"),
+        pytest.param("bf16-mixed", torch.float64, torch.float64, "cpu", "cpu"),
         pytest.param(32, torch.float32, torch.float32, "mps", "mps:0", marks=RunIf(mps=True)),
     ],
 )
 def test_fabric_module_forward_conversion(precision, input_type, expected_type, accelerator, device_str):
-    """Test that the FabricModule performs autocasting on the input tensors and during forward()."""
+    """Test that mixed precision preserves input dtypes while enabling autocast during forward()."""
     fabric = Fabric(precision=precision, accelerator=accelerator, devices=1)
     device = torch.device(device_str)
 

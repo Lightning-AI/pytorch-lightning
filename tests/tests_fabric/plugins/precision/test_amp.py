@@ -12,11 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import re
+from copy import deepcopy
 from unittest.mock import Mock
 
 import pytest
 import torch
 
+from lightning.fabric import Fabric
 from lightning.fabric.plugins.precision.amp import MixedPrecision
 
 
@@ -104,3 +106,41 @@ def test_amp_precision_parameter_validation():
         match=re.escape("Passed `MixedPrecision(precision='bf16')`. Precision must be '16-mixed' or 'bf16-mixed'"),
     ):
         MixedPrecision("bf16", "cpu")
+
+
+@pytest.mark.parametrize(
+    ("precision", "dtype", "offset"),
+    [("bf16-mixed", torch.bfloat16, 1000.0), ("16-mixed", torch.float16, 70000.0)],
+)
+def test_amp_preserves_inputs_for_sensitive_operations(precision, dtype, offset):
+    model = torch.nn.Sequential(torch.nn.LayerNorm(4), torch.nn.Linear(4, 2))
+    reference = deepcopy(model)
+    reference_optimizer = torch.optim.SGD(reference.parameters(), lr=0.1)
+    inputs = (torch.arange(4, dtype=torch.float32) + offset).unsqueeze(0).requires_grad_()
+    reference_inputs = inputs.detach().clone().requires_grad_()
+
+    with torch.autocast("cpu", dtype=dtype):
+        expected = reference(reference_inputs)
+    expected.float().square().sum().backward()
+    reference_optimizer.step()
+
+    # A unit scale keeps the native-autocast reference and Fabric optimizer steps directly comparable.
+    scaler = torch.amp.GradScaler("cpu", init_scale=1.0) if precision == "16-mixed" else None
+    plugin = MixedPrecision(precision, device="cpu", scaler=scaler)
+    fabric = Fabric(accelerator="cpu", devices=1, plugins=plugin)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    wrapped, optimizer = fabric.setup(model, optimizer)
+    linear_dtypes = []
+    handle = model[1].register_forward_hook(lambda module, args, output: linear_dtypes.append(output.dtype))
+    actual = wrapped(inputs)
+    handle.remove()
+
+    # LayerNorm needs the original FP32 values; the following Linear still runs at the AMP dtype.
+    assert linear_dtypes == [dtype]
+    torch.testing.assert_close(actual, expected.float())
+    fabric.backward(actual.square().sum())
+    optimizer.step()
+    torch.testing.assert_close(inputs.grad, reference_inputs.grad)
+    for parameter, expected_parameter in zip(model.parameters(), reference.parameters()):
+        torch.testing.assert_close(parameter.grad, expected_parameter.grad)
+        torch.testing.assert_close(parameter, expected_parameter)
