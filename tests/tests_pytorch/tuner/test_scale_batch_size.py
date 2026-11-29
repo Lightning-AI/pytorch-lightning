@@ -713,3 +713,34 @@ def test_batch_size_finder_callback_keeps_optimizer_after_training_started(tmp_p
     )
     trainer.fit(Model())
     assert finder.kept_optimizer
+
+
+@pytest.mark.parametrize("scheduler_cls", [torch.optim.lr_scheduler.LinearLR, torch.optim.lr_scheduler.ConstantLR])
+def test_batch_size_finder_callback_does_not_scale_a_reused_optimizer_twice(tmp_path, scheduler_cls):
+    """A chainable scheduler built again on a reused optimizer starts from the base learning rate."""
+
+    class Model(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.batch_size = 2
+            self.optimizer = None
+
+        def train_dataloader(self):
+            return DataLoader(RandomDataset(32, 64), batch_size=self.batch_size)
+
+        def configure_optimizers(self):
+            if self.optimizer is None:
+                self.optimizer = torch.optim.SGD(self.parameters(), lr=0.1)
+            scheduler = scheduler_cls(self.optimizer, total_iters=4)
+            return {"optimizer": self.optimizer, "lr_scheduler": {"scheduler": scheduler, "interval": "step"}}
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=1,
+        limit_val_batches=0,
+        callbacks=[BatchSizeFinder(init_val=4, max_val=4, steps_per_trial=1)],
+        logger=False,
+        enable_checkpointing=False,
+    )
+    trainer.fit(Model())
+    assert trainer.optimizers[0].param_groups[0]["lr"] == pytest.approx(0.1)

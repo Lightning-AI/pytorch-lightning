@@ -18,6 +18,7 @@ LearningRateFinder
 Finds optimal learning rate
 """
 
+from copy import deepcopy
 from typing import Optional
 
 from torch.optim import Optimizer
@@ -169,6 +170,9 @@ def _reconfigure_optimizers(trainer: "pl.Trainer", old_lrs: Optional[list] = Non
 
     old_optimizers, old_scheduler_configs = strategy.optimizers, strategy.lr_scheduler_configs
     current_lrs = [(group, group["lr"]) for optimizer in old_optimizers for group in optimizer.param_groups]
+    for group, _ in current_lrs:
+        # a chainable scheduler built again on a reused optimizer must start from the base lr, not scale it twice
+        group["lr"] = deepcopy(group.get("initial_lr", group["lr"]))
     strategy.setup_optimizers(trainer)
     if old_lrs == _initial_lrs(strategy.optimizers):
         for group, lr in current_lrs:
