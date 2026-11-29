@@ -200,7 +200,7 @@ class UnrepeatedDistributedSampler(DistributedSampler):
         assert self.num_samples >= 1 or self.total_size == 0
 
     @override
-    def __iter__(self) -> Iterator[list[int]]:
+    def __iter__(self) -> Iterator[int]:
         if not isinstance(self.dataset, Sized):
             raise TypeError("The given dataset must implement the `__len__` method.")
         indices: Union[range, list[int]]
