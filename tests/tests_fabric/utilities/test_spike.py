@@ -1,4 +1,5 @@
 import contextlib
+import json
 
 import pytest
 import torch
@@ -81,3 +82,29 @@ def test_fabric_spike_detection_integration(tmp_path, global_rank_spike, num_dev
         spike_value=spike_value,
         should_raise=should_raise,
     )
+
+
+@pytest.mark.parametrize(
+    "warmup_losses", [[float("inf")], [float("-inf")], [float("inf"), float("-inf")], [float("nan")]]
+)
+@pytest.mark.parametrize("finite_only", [True, False])
+@pytest.mark.parametrize("mode", ["min", "max"])
+def test_nonfinite_warmup_does_not_corrupt_spike_reference(tmp_path, warmup_losses, finite_only, mode):
+    detector = SpikeDetection(
+        mode=mode, warmup=len(warmup_losses), finite_only=finite_only, exclude_batches_path=tmp_path
+    )
+    fabric = Fabric(accelerator="cpu", devices=1)
+    small_change = 1.1 if mode == "min" else 0.9
+    losses = [*warmup_losses, 1.0, small_change]
+
+    # Non-finite warmup losses must not turn a normal finite fluctuation into a spike.
+    for index, loss in enumerate(losses):
+        detector.on_train_batch_end(fabric, torch.tensor(loss), None, index)
+
+    # Opposite infinities would instead leave a NaN reference and hide a real spike.
+    with pytest.raises(TrainingSpikeException):
+        spike = 100.0 if mode == "min" else -100.0
+        detector.on_train_batch_end(fabric, torch.tensor(spike), None, len(losses))
+
+    assert detector.running_mean.compute().item() == pytest.approx((1.0 + small_change) / 2)
+    assert json.loads((tmp_path / "skip_batches.json").read_text()) == [len(losses) - 1, len(losses)]
