@@ -11,9 +11,14 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import sys
+from io import BytesIO
+from zipfile import ZipFile
+
 import pytest
 import torch
 import torch.nn as nn
+from torch.serialization import LoadEndianness, get_default_load_endianness, set_default_load_endianness
 
 from lightning.fabric.utilities.load import (
     _lazy_load,
@@ -60,6 +65,65 @@ def test_lazy_load_tensor(tmp_path):
         t1_materialized = _materialize_tensors(t1)
         assert type(t0) == type(t1_materialized)  # noqa: E721
         assert torch.equal(t0, t1_materialized)
+
+
+def _save_byteorder_checkpoint(path, tensor, byteorder, mark=True):
+    buffer = BytesIO()
+    torch.save(tensor, buffer)
+    scalar_size = tensor.element_size() // (2 if tensor.is_complex() else 1)
+    with ZipFile(buffer) as source, ZipFile(path, "w") as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if name.endswith("/byteorder"):
+                if not mark:
+                    continue
+                data = byteorder.encode()
+            elif "/data/" in name and byteorder != sys.byteorder:
+                # Complex values swap each real/imaginary component separately.
+                data = b"".join(data[i : i + scalar_size][::-1] for i in range(0, len(data), scalar_size))
+            target.writestr(name, data)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.int64, torch.complex64])
+@pytest.mark.parametrize(
+    ("byteorder", "mark", "fallback"),
+    [
+        ("little", True, LoadEndianness.BIG),
+        ("big", True, LoadEndianness.LITTLE),
+        ("little", False, None),
+        ("little", False, LoadEndianness.LITTLE),
+        ("big", False, LoadEndianness.BIG),
+        (sys.byteorder, False, LoadEndianness.NATIVE),
+    ],
+)
+def test_lazy_load_byteorder(tmp_path, dtype, byteorder, mark, fallback):
+    tensor = torch.arange(12).reshape(3, 4).to(dtype)
+    if tensor.is_complex():
+        tensor += 1j * (tensor + 1)
+    tensor = tensor[:, 1::2]
+    path = tmp_path / "byteorder.pt"
+    _save_byteorder_checkpoint(path, tensor, byteorder, mark)
+
+    previous = get_default_load_endianness()
+    try:
+        set_default_load_endianness(fallback)
+        expected = torch.load(path, weights_only=True)
+        torch.testing.assert_close(expected, tensor)
+        actual = _materialize_tensors(_lazy_load(path))
+        torch.testing.assert_close(actual, expected)
+        assert actual.stride() == tensor.stride()
+        assert actual.storage_offset() == tensor.storage_offset()
+    finally:
+        set_default_load_endianness(previous)
+
+
+def test_lazy_load_rejects_unknown_byteorder(tmp_path):
+    path = tmp_path / "unknown-byteorder.pt"
+    _save_byteorder_checkpoint(path, torch.tensor([1.0]), "unknown")
+    with pytest.raises(ValueError, match="Unknown endianness type"):
+        torch.load(path, weights_only=True)
+    with pytest.raises(ValueError, match="Unknown endianness type"):
+        _lazy_load(path)
 
 
 def test_lazy_load_mixed_state(tmp_path):

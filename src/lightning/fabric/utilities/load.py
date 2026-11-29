@@ -12,6 +12,7 @@
 # limitations under the License.
 import os
 import pickle
+import sys
 import warnings
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -24,6 +25,7 @@ from lightning_utilities.core.apply_func import apply_to_collection
 from torch import Tensor
 from torch._C import _TensorMeta
 from torch.nn import Parameter
+from torch.serialization import LoadEndianness, get_default_load_endianness
 from typing_extensions import override
 
 from lightning.fabric.utilities.cloud_io import (
@@ -127,6 +129,8 @@ class _NotYetLoadedTensor:
             f"data/{fn}", size * torch._utils._element_size(dtype), UntypedStorage
         )
         uts = storage._typed_storage()._untyped_storage
+        if self.archiveinfo.byteorder != sys.byteorder:
+            uts.byteswap(dtype)
 
         with warnings.catch_warnings():
             # The TypedStorage APIs have heavy deprecations in torch, suppress all these warnings for now
@@ -184,6 +188,18 @@ class _LazyLoadingUnpickler(pickle.Unpickler):
     def __init__(self, file: IO, file_reader: torch.PyTorchFileReader) -> None:
         super().__init__(file)
         self.file_reader = file_reader
+        if file_reader.has_record("byteorder"):
+            self.byteorder = file_reader.get_record("byteorder").decode()
+            if self.byteorder not in {"little", "big"}:
+                raise ValueError(f"Unknown endianness type: {self.byteorder}")
+        else:
+            # Match torch.load's configurable fallback for checkpoints without a byteorder record.
+            self.byteorder = {
+                None: "little",
+                LoadEndianness.LITTLE: "little",
+                LoadEndianness.BIG: "big",
+                LoadEndianness.NATIVE: sys.byteorder,
+            }[get_default_load_endianness()]
 
     @override
     def find_class(self, module: str, name: str) -> Any:
