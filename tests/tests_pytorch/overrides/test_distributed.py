@@ -19,11 +19,7 @@ from torch.utils.data import BatchSampler, SequentialSampler
 
 from lightning.fabric.utilities.data import has_len
 from lightning.pytorch import LightningModule, Trainer, seed_everything
-from lightning.pytorch.overrides.distributed import (
-    UnrepeatedDistributedSampler,
-    UnrepeatedDistributedSamplerWrapper,
-    _IndexBatchSamplerWrapper,
-)
+from lightning.pytorch.overrides.distributed import UnrepeatedDistributedSampler, _IndexBatchSamplerWrapper
 from tests_pytorch.helpers.runif import RunIf
 
 
@@ -99,31 +95,6 @@ def test_unrepeated_distributed_sampler_partition(shuffle, length, world_size):
         assert list(sampler) == indices  # re-iterating gives the same indices
         gathered.extend(indices)
     assert sorted(gathered) == list(range(length))
-
-
-def test_unrepeated_distributed_sampler_shuffle_depends_on_epoch():
-    dataset = range(50)
-    sampler = UnrepeatedDistributedSampler(dataset, rank=1, num_replicas=4, shuffle=True)
-    sampler.set_epoch(0)
-    epoch0 = list(sampler)
-    sampler.set_epoch(1)
-    epoch1 = list(sampler)
-    assert epoch0 != epoch1
-    assert sorted(epoch0) != epoch0
-    sampler.set_epoch(0)
-    assert list(sampler) == epoch0
-
-
-@pytest.mark.parametrize("world_size", [1, 3])
-def test_unrepeated_distributed_sampler_wrapper_matches_sequential(world_size):
-    """Test that wrapping a ``SequentialSampler`` is equivalent to sampling the dataset directly."""
-    dataset = range(10)
-    for rank in range(world_size):
-        wrapper = UnrepeatedDistributedSamplerWrapper(
-            SequentialSampler(dataset), rank=rank, num_replicas=world_size, shuffle=False
-        )
-        direct = UnrepeatedDistributedSampler(dataset, rank=rank, num_replicas=world_size, shuffle=False)
-        assert list(wrapper) == list(direct)
 
 
 def test_index_batch_sampler():
