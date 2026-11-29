@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import threading
 from collections import Counter
 from collections.abc import Iterator
 from typing import Any
@@ -107,6 +108,32 @@ def test_prefetch_iterator_consumed_state_dicts(prefetch_batches):
         assert (loader._state_dicts() if states is None else states) == [{"yielded": returned}]
         if returned < 3:
             next(fetcher)
+
+
+@pytest.mark.parametrize("copyable", [False, True])
+def test_prefetch_iterator_with_unavailable_state_dict(copyable):
+    """Test that fetching works when the state cannot be read before iteration starts or cannot be copied."""
+
+    class StatefulIterable:
+        def __iter__(self):
+            for i in range(3):
+                self.yielded = i + 1
+                yield i
+
+        def state_dict(self):
+            # `yielded` only exists once iteration has started
+            return {"yielded": self.yielded} if copyable else {"lock": threading.Lock()}
+
+        def load_state_dict(self, state_dict):
+            pass
+
+    fetcher = _PrefetchDataFetcher()
+    fetcher.setup(CombinedLoader(StatefulIterable()))
+    iter(fetcher)
+    assert fetcher.consumed_state_dicts is None
+    assert next(fetcher)[0] == 0
+    assert fetcher.consumed_state_dicts == ([{"yielded": 1}] if copyable else None)
+    assert [next(fetcher)[0] for _ in range(2)] == [1, 2]
 
 
 @pytest.mark.parametrize("multiple_iterables", [False, True])

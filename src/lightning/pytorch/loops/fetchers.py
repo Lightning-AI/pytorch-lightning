@@ -106,8 +106,8 @@ class _PrefetchDataFetcher(_DataFetcher):
             raise ValueError("`prefetch_batches` should at least be 0.")
         self.prefetch_batches = prefetch_batches
         self.batches: list[Any] = []
-        # the states of the stateful iterables right before each pre-fetched batch was fetched
-        self.batch_state_dicts: list[list[dict[str, Any]]] = []
+        # the states of the stateful iterables right before each pre-fetched batch was fetched, ``None`` if unavailable
+        self.batch_state_dicts: list[Optional[list[dict[str, Any]]]] = []
 
     @override
     def __iter__(self) -> "_PrefetchDataFetcher":
@@ -160,8 +160,13 @@ class _PrefetchDataFetcher(_DataFetcher):
         return self.batch_state_dicts[0] if self.batch_state_dicts else None
 
     def _prefetch(self) -> None:
-        # copy, since an iterable could return a reference to its live state
-        state_dicts = deepcopy(self.combined_loader._state_dicts())
+        try:
+            # copy, since an iterable could return a reference to its live state
+            state_dicts = deepcopy(self.combined_loader._state_dicts())
+        except Exception:
+            # not every state can be read before iteration starts or be copied, and fetching must not fail for it.
+            # `consumed_state_dicts` is then `None` and a checkpoint saves the current states
+            state_dicts = None
         self.batches.append(super().__next__())
         self.batch_state_dicts.append(state_dicts)
 
