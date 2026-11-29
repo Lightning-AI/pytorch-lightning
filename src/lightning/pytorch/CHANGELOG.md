@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `UnrepeatedDistributedSampler` ignoring its configured seed when shuffling prediction samples.
+- Fixed `UnrepeatedDistributedSampler` ignoring its configured seed when shuffling prediction samples ([#22278](https://github.com/Lightning-AI/pytorch-lightning/pull/22278))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
