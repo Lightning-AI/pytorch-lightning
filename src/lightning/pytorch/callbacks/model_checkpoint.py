@@ -38,6 +38,7 @@ from typing_extensions import override
 
 import lightning.pytorch as pl
 from lightning.fabric.utilities.cloud_io import _is_dir, _is_local_file_protocol, get_filesystem
+from lightning.fabric.utilities.imports import _IS_WINDOWS
 from lightning.fabric.utilities.types import _PATH
 from lightning.pytorch.callbacks import Checkpoint
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
@@ -635,7 +636,7 @@ class ModelCheckpoint(Checkpoint):
     def _link_checkpoint(trainer: "pl.Trainer", filepath: str, linkpath: str) -> None:
         if trainer.is_global_zero and os.path.abspath(filepath) != os.path.abspath(linkpath):
             # `os.replace` cannot overwrite a non-empty directory, so a real directory has to go first. A link to a
-            # directory is replaced like any other link below.
+            # directory is replaced below, like any other link (Windows needs the fallback there).
             if os.path.isdir(linkpath) and not os.path.islink(linkpath):
                 shutil.rmtree(linkpath)
             # Create the new link under a temporary name and rename it over `linkpath`. The rename replaces the old
@@ -650,7 +651,15 @@ class ModelCheckpoint(Checkpoint):
                 # on Windows, special permissions are required to create symbolic links as a regular user
                 # fall back to copying the file
                 shutil.copy(filepath, tmp_linkpath)
-            os.replace(tmp_linkpath, linkpath)
+            try:
+                os.replace(tmp_linkpath, linkpath)
+            except OSError:
+                # Windows cannot rename over a link to a directory. There, the old link has to be removed first, as
+                # before, which leaves a short moment without `linkpath`.
+                if not _IS_WINDOWS or not os.path.lexists(linkpath):
+                    raise
+                os.remove(linkpath)
+                os.replace(tmp_linkpath, linkpath)
             # Sync the directory, so the rename is on disk before this save returns. Without it, a power loss can
             # bring back the old link or no link at all. Best-effort like in `_atomic_save`, because some platforms
             # (e.g. Windows) cannot open a directory.
