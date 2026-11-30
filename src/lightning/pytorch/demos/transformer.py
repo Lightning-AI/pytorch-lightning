@@ -146,7 +146,7 @@ class WikiText2(Dataset):
         url = "https://raw.githubusercontent.com/pytorch/examples/main/word_language_model/data/wikitext-2/train.txt"
         if os.path.exists(destination):
             return
-        with open(destination, "w") as f:
+        with open(destination, "w", encoding="utf-8") as f:
             f.write(requests.get(url).text)
 
 
