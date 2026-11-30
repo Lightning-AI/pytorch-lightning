@@ -651,6 +651,17 @@ class ModelCheckpoint(Checkpoint):
                 # fall back to copying the file
                 shutil.copy(filepath, tmp_linkpath)
             os.replace(tmp_linkpath, linkpath)
+            # Sync the directory, so the rename is on disk before this save returns. Without it, a power loss can
+            # bring back the old link or no link at all. Best-effort like in `_atomic_save`, because some platforms
+            # (e.g. Windows) cannot open a directory.
+            try:
+                dir_fd = os.open(os.path.dirname(os.path.abspath(linkpath)), os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
         trainer.strategy.barrier()
 
     def _should_skip_saving_checkpoint(self, trainer: "pl.Trainer") -> bool:

@@ -665,6 +665,42 @@ def test_model_checkpoint_link_checkpoint_copy_fallback_keeps_old_target(tmp_pat
     assert sorted(p.name for p in tmp_path.iterdir()) == ["link", "new_file", "old_file"]
 
 
+@RunIf(skip_windows=True)
+def test_model_checkpoint_link_checkpoint_syncs_directory_after_rename(tmp_path):
+    """Test that the directory is synced after the new link is renamed into place, so that the link survives a power
+    loss and not only a crash."""
+    trainer = Mock()
+    file = tmp_path / "file"
+    file.touch()
+    link = tmp_path / "link"
+
+    real_fsync = os.fsync
+    synced = []
+
+    def fsync(fd):
+        # the new link must already be in place when the directory is synced
+        assert os.path.realpath(link) == str(file)
+        synced.append(os.fstat(fd).st_ino)
+        real_fsync(fd)
+
+    with mock.patch("lightning.pytorch.callbacks.model_checkpoint.os.fsync", side_effect=fsync):
+        ModelCheckpoint._link_checkpoint(trainer, filepath=str(file), linkpath=str(link))
+    assert synced == [tmp_path.stat().st_ino]
+
+
+def test_model_checkpoint_link_checkpoint_ignores_failed_directory_sync(tmp_path):
+    """Test that the link is still saved when the directory cannot be opened for syncing, as on Windows."""
+    trainer = Mock()
+    file = tmp_path / "file"
+    file.touch()
+    link = tmp_path / "link"
+
+    with mock.patch("lightning.pytorch.callbacks.model_checkpoint.os.open", Mock(side_effect=PermissionError)):
+        ModelCheckpoint._link_checkpoint(trainer, filepath=str(file), linkpath=str(link))
+    assert os.path.realpath(link) == str(file)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["file", "link"]
+
+
 def test_save_last_link_resume_after_crash_while_relinking(tmp_path):
     """Test that `ckpt_path="last"` resumes from a saved checkpoint when the process dies while `last.ckpt` is
     being relinked, instead of training from scratch (#22179)."""
