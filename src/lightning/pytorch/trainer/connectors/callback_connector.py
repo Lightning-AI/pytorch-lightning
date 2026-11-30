@@ -223,7 +223,7 @@ class _CallbackConnector:
         # edge case: if an unmodified callback was added, the logic below would filter it
         trainer_callback_types.discard(Callback)
         # exclude trainer callbacks of the same class or subclass
-        override_types = set()
+        override_types: set[type[Callback]] = set()
         if model_progress_bars:
             override_types.update(type(callback) for callback in trainer.callbacks if isinstance(callback, ProgressBar))
         for model_cb in model_callback_types:
