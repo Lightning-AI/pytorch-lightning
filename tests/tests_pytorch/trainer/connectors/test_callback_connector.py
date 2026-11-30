@@ -242,7 +242,7 @@ def test_attach_model_callbacks():
 
 
 @patch("lightning.pytorch.trainer.connectors.callback_connector._RICH_AVAILABLE", False)
-def test_model_configure_callbacks_overrides_default_progress_bar():
+def test_model_configure_callbacks_overrides_default_progress_bar(tmp_path):
     class CustomProgressBar(ProgressBar):
         def disable(self):
             pass
@@ -260,6 +260,7 @@ def test_model_configure_callbacks_overrides_default_progress_bar():
         max_steps=1,
         logger=False,
         enable_model_summary=False,
+        default_root_dir=tmp_path,
     )
     trainer.fit(Model())
 
