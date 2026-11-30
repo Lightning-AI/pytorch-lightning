@@ -40,7 +40,7 @@ Otherwise, use it for anything longer: root cause, design decisions, test output
 <!-- Check exactly one. If you used AI tools, name them below. -->
 
 - [ ] I didn't use AI tools for this PR.
-- [ ] I used AI tools. I've reviewed and understand every change, and I stand behind this description.
+- [ ] I used AI tools, and I've reviewed and understand every change.
 
 AI tools used:
 
