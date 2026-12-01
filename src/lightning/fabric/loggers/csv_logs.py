@@ -267,11 +267,8 @@ class _ExperimentWriter:
 
     def _read_existing_metrics(self) -> list[dict[str, Any]]:
         """Read all existing metrics from the CSV file."""
-        try:
-            with self._fs.open(self.metrics_file_path, "r", newline="") as file:
-                return list(csv.DictReader(file))
-        except (FileNotFoundError, OSError):
-            return []
+        with self._fs.open(self.metrics_file_path, "r", newline="") as file:
+            return list(csv.DictReader(file))
 
     def _write_metrics(self, metrics: list[dict[str, Any]], mode: str, write_header: bool) -> None:
         """Write metrics to CSV file with the specified mode and header option."""
