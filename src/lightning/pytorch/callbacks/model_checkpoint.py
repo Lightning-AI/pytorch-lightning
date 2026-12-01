@@ -26,12 +26,13 @@ import time
 import warnings
 from copy import deepcopy
 from datetime import timedelta
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Literal, Optional, Union
 from weakref import proxy
 
 import torch
 import yaml
+from fsspec.core import url_to_fs
 from torch import Tensor
 from typing_extensions import override
 
@@ -54,6 +55,33 @@ class ModelCheckpoint(Checkpoint):
 
     After training finishes, use :attr:`best_model_path` to retrieve the path to the
     best checkpoint file and :attr:`best_model_score` to retrieve its score.
+
+    .. note::
+        When using manual optimization with ``every_n_train_steps`` and monitoring a training-step metric,
+        you should save the model state in your ``training_step`` before the optimizer step if you want the
+        checkpoint to reflect the pre-optimization state. Example:
+
+        .. code-block:: python
+
+            def training_step(self, batch, batch_idx):
+                # ... forward pass, loss calculation, backward pass ...
+
+                # Save model state before optimization
+                if not hasattr(self, "saved_models"):
+                    self.saved_models = {}
+                self.saved_models[batch_idx] = {
+                    k: v.detach().clone()
+                    for k, v in self.state_dict().items()
+                }
+
+                # Then perform optimization
+                optimizer.zero_grad()
+                self.manual_backward(loss)
+                optimizer.step()
+
+                # Optional: Clean up old states to save memory
+                if batch_idx >= 10:  # Keep last 10 states
+                    self.saved_models.pop(batch_idx - 10, None)
 
     Args:
         dirpath: directory to save the model file.
@@ -84,9 +112,11 @@ class ModelCheckpoint(Checkpoint):
             the number of finished epoch and optimizer steps respectively.
         monitor: quantity to monitor. By default it is ``None`` which saves a checkpoint only for the last epoch.
         verbose: verbosity mode. Default: ``False``.
-        save_last: When ``True``, saves a `last.ckpt` copy whenever a checkpoint file gets saved. Can be set to
-            ``'link'`` on a local filesystem to create a symbolic link. This allows accessing the latest checkpoint
-            in a deterministic manner. Default: ``None``.
+        save_last: When ``True``, saves a `last.ckpt` copy whenever a checkpoint file gets saved and at every scheduled
+            checkpoint (e.g. every ``every_n_epochs``), even if the monitored metric did not reach the top k, so it
+            always holds the latest state. Can be set to ``'link'`` on a local filesystem to instead create a symbolic
+            link to the latest saved checkpoint. This allows accessing the latest checkpoint in a deterministic manner.
+            Default: ``None``.
         save_top_k: if ``save_top_k == k``,
             the best k models according to the quantity monitored will be saved.
             If ``save_top_k == 0``, no models are saved.
@@ -97,6 +127,7 @@ class ModelCheckpoint(Checkpoint):
             collisions unless ``enable_version_counter`` is set to False. The version counter is unrelated to the top-k
             ranking of the checkpoint, and we recommend formatting the filename to include the monitored metric to avoid
             collisions.
+        save_on_exception: Whether to save a checkpoint when an exception is raised. Default: ``False``.
         mode: one of {min, max}.
             If ``save_top_k != 0``, the decision to overwrite the current save file is made
             based on either the maximization or the minimization of the monitored quantity.
@@ -108,10 +139,15 @@ class ModelCheckpoint(Checkpoint):
             For example, ``filename='epoch={epoch}-step={step}-val_acc={val/acc:.2f}', auto_insert_metric_name=False``
         save_weights_only: if ``True``, then only the model's weights will be
             saved. Otherwise, the optimizer states, lr-scheduler states, etc are added in the checkpoint too.
-        every_n_train_steps: Number of training steps between checkpoints.
-            If ``every_n_train_steps == None or every_n_train_steps == 0``, we skip saving during training.
-            To disable, set ``every_n_train_steps = 0``. This value must be ``None`` or non-negative.
-            This must be mutually exclusive with ``train_time_interval`` and ``every_n_epochs``.
+        every_n_train_steps: How many training steps to wait before saving a checkpoint. This does not take into account
+            the steps of the current epoch. If ``every_n_train_steps == None or every_n_train_steps == 0``,
+            no checkpoints
+            will be saved during training. Mutually exclusive with ``train_time_interval`` and ``every_n_epochs``.
+
+            .. note::
+                When using with manual optimization, the checkpoint will be saved after the optimizer step by default.
+                To save the model state before the optimizer step, you need to save the model state in your
+                ``training_step`` before calling ``optimizer.step()``. See the class docstring for an example.
         train_time_interval: Checkpoints are monitored at the specified time interval.
             For all practical purposes, this cannot be smaller than the amount
             of time it takes to process a single training batch. This is not
@@ -133,9 +169,17 @@ class ModelCheckpoint(Checkpoint):
             will only save checkpoints at epochs 0 < E <= N
             where both values for ``every_n_epochs`` and ``check_val_every_n_epoch`` evenly divide E.
         save_on_train_epoch_end: Whether to run checkpointing at the end of the training epoch.
-            If this is ``False``, then the check runs at the end of the validation.
+            If ``True``, checkpoints are saved at the end of every training epoch.
+            If ``False``, checkpoints are saved at the end of validation.
+            If ``None`` (default), checkpointing behavior is determined based on training configuration.
+            If ``val_check_interval`` is a str, dict, or `timedelta` (time-based), checkpointing is performed after
+            validation.
+            If ``check_val_every_n_epoch != 1``, checkpointing will not be performed at the end of
+            every training epoch. If there are no validation batches of data, checkpointing will occur at the
+            end of the training epoch. If there is a non-default number of validation runs per training epoch
+            (``val_check_interval != 1``), checkpointing is performed after validation.
         enable_version_counter: Whether to append a version to the existing file name.
-            If this is ``False``, then the checkpoint files will be overwritten.
+            If ``False``, then the checkpoint files will be overwritten.
 
     Note:
         For extra customization, ModelCheckpoint includes the following attributes:
@@ -154,6 +198,10 @@ class ModelCheckpoint(Checkpoint):
 
         If the checkpoint's ``dirpath`` changed from what it was before while resuming the training,
         only ``best_model_path`` will be reloaded and a warning will be issued.
+
+        If you provide a ``filename`` on a mounted device where changing permissions is not allowed (causing ``chmod``
+        to raise a ``PermissionError``), install `fsspec>=2025.5.0`. Then the error is caught, the file's permissions
+        remain unchanged, and the checkpoint is still saved. Otherwise, no checkpoint will be saved and training stops.
 
     Raises:
         MisconfigurationException:
@@ -181,7 +229,7 @@ class ModelCheckpoint(Checkpoint):
         ... )
 
         # save epoch and val_loss in name, but specify the formatting yourself (e.g. to avoid problems with Tensorboard
-        # or Neptune, due to the presence of characters like '=' or '/')
+        # or other loggers, due to the presence of characters like '=' or '/')
         # saves a file like: my/path/sample-mnist-epoch02-val_loss0.32.ckpt
         >>> checkpoint_callback = ModelCheckpoint(
         ...     monitor='val/loss',
@@ -191,11 +239,11 @@ class ModelCheckpoint(Checkpoint):
         ... )
 
         # retrieve the best checkpoint after training
-        checkpoint_callback = ModelCheckpoint(dirpath='my/path/')
-        trainer = Trainer(callbacks=[checkpoint_callback])
-        model = ...
-        trainer.fit(model)
-        checkpoint_callback.best_model_path
+        >>> checkpoint_callback = ModelCheckpoint(dirpath='my/path/')
+        >>> trainer = Trainer(callbacks=[checkpoint_callback])
+        >>> model = ...  # doctest: +SKIP
+        >>> trainer.fit(model)  # doctest: +SKIP
+        >>> print(checkpoint_callback.best_model_path)  # doctest: +SKIP
 
     .. tip:: Saving and restoring multiple checkpoint callbacks at the same time is supported under variation in the
         following arguments:
@@ -220,6 +268,7 @@ class ModelCheckpoint(Checkpoint):
         verbose: bool = False,
         save_last: Optional[Union[bool, Literal["link"]]] = None,
         save_top_k: int = 1,
+        save_on_exception: bool = False,
         save_weights_only: bool = False,
         mode: str = "min",
         auto_insert_metric_name: bool = True,
@@ -234,20 +283,11 @@ class ModelCheckpoint(Checkpoint):
         self.verbose = verbose
         self.save_last = save_last
         self.save_top_k = save_top_k
+        self.save_on_exception = save_on_exception
         self.save_weights_only = save_weights_only
         self.auto_insert_metric_name = auto_insert_metric_name
         self._save_on_train_epoch_end = save_on_train_epoch_end
         self._enable_version_counter = enable_version_counter
-        self.dirpath: Optional[_PATH] = dirpath
-        self.filename = filename
-        self.kth_value: Optional[Tensor] = None
-        self._mode = mode
-
-        self.__init_state()
-        self.__init_triggers(every_n_train_steps, every_n_epochs, train_time_interval)
-        self.__validate_init_configuration()
-
-    def __init_state(self) -> None:
         self._last_global_step_saved = 0  # no need to save when no steps were taken
         self._last_time_checked: Optional[float] = None
         self.current_score: Optional[Tensor] = None
@@ -257,13 +297,26 @@ class ModelCheckpoint(Checkpoint):
         self.best_model_path = ""
         self.last_model_path = ""
         self._last_checkpoint_saved = ""
+        # the `dirpath` derived from the trainer (logger or `default_root_dir`) when the user did not pass one
+        self._auto_dirpath: Optional[_PATH] = None
+        # When using step/time-based checkpointing with a validation-only monitored metric,
+        # defer the save until validation has produced the metric
+        self._defer_save_until_validation: bool = False
+        self._warning_cache = WarningCache()
+
+        self.kth_value: Tensor
+        self.dirpath: Optional[_PATH]
+        self.__init_monitor_mode(mode)
+        self.__init_ckpt_dir(dirpath, filename)
+        self.__init_triggers(every_n_train_steps, every_n_epochs, train_time_interval)
+        self.__validate_init_configuration()
 
     @property
     @override
     def state_key(self) -> str:
         return self._generate_state_key(
             monitor=self.monitor,
-            mode=self._mode,
+            mode=self.mode,
             every_n_train_steps=self._every_n_train_steps,
             every_n_epochs=self._every_n_epochs,
             train_time_interval=self._train_time_interval,
@@ -271,12 +324,18 @@ class ModelCheckpoint(Checkpoint):
 
     @override
     def setup(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule", stage: str) -> None:
-        self.__init_state()
-        self.__set_monitor_mode(self._mode)
-        self.__set_ckpt_dir(self.dirpath, self.filename)
-
-        dirpath = self.__resolve_ckpt_dir(trainer)
+        # A `dirpath` that was derived from the trainer is derived again when fitting, so that an instance reused in
+        # a new run follows that run. Other stages keep it: they often run in a new `Trainer` to evaluate the
+        # checkpoints of the previous fit.
+        derive_from_trainer = self.dirpath is None or (self.dirpath == self._auto_dirpath and stage == "fit")
+        dirpath = self.__ckpt_dir_from_trainer(trainer) if derive_from_trainer else self.__resolve_ckpt_dir(trainer)
         dirpath = trainer.strategy.broadcast(dirpath)
+        if derive_from_trainer:
+            if self._auto_dirpath is not None and dirpath != self._auto_dirpath:
+                # new run (different logger version or root dir): the scores, paths and step counter tracked for
+                # the previous run must not leak into this one
+                self.__reset_tracking_state()
+            self._auto_dirpath = dirpath
         self.dirpath = dirpath
         self._fs = get_filesystem(self.dirpath or "")
         if trainer.is_global_zero and stage == "fit":
@@ -299,15 +358,18 @@ class ModelCheckpoint(Checkpoint):
         batch: Any,
         batch_idx: int,
     ) -> None:
-        """Save checkpoint on train batch end if we meet the criteria for `every_n_train_steps`"""
-        if self._should_skip_saving_checkpoint(trainer):
+        """Save checkpoint on train batch end if we meet the criteria for `every_n_train_steps`."""
+        if pl_module.automatic_optimization and trainer.fit_loop._should_accumulate():
             return
+
+        skip_due_to_state = self._should_skip_saving_checkpoint(trainer)
         skip_batch = self._every_n_train_steps < 1 or (trainer.global_step % self._every_n_train_steps != 0)
 
         train_time_interval = self._train_time_interval
         skip_time = True
         now = time.monotonic()
-        if train_time_interval:
+        # Important: allow zero timedelta as a valid interval
+        if train_time_interval is not None:
             prev_time_check = self._last_time_checked
             skip_time = prev_time_check is None or (now - prev_time_check) < train_time_interval.total_seconds()
             # in case we have time differences across ranks
@@ -318,27 +380,182 @@ class ModelCheckpoint(Checkpoint):
             return
         if not skip_time:
             self._last_time_checked = now
+        # don't defer a save to validation end either if this step was already saved
+        if skip_due_to_state:
+            return
 
         monitor_candidates = self._monitor_candidates(trainer)
+        # If monitoring a metric that is not yet available (e.g., validation-only),
+        # defer saving until validation end so the metric is present.
+        if self.monitor is not None and self.monitor not in monitor_candidates:
+            # Defer both top-k and last to avoid blocking with `_last_global_step_saved`
+            self._defer_save_until_validation = True
+            return
+
+        # Even if the monitored key exists, it could be stale from a previous validation. If the training epoch loop
+        # runs validation right after this batch, defer to `on_validation_end` to use fresh metrics.
+        epoch_loop = trainer.fit_loop.epoch_loop
+        data_fetcher = trainer.fit_loop._data_fetcher
+        if (
+            self.monitor is not None
+            and data_fetcher is not None
+            and not epoch_loop._skip_next_val
+            and epoch_loop._should_check_val_fx(data_fetcher)
+            # A manual snapshot scored by a training metric must use the weights captured before the optimizer step.
+            and (
+                pl_module.automatic_optimization
+                or (
+                    self.monitor not in ("epoch", "step")
+                    and self.monitor not in trainer._logger_connector.metrics["callback"]
+                )
+            )
+        ):
+            if epoch_loop.val_loop._combined_loader is None:
+                # The first validation epoch may start after the initial dataloader setup.
+                trainer.validating = True
+                try:
+                    epoch_loop.val_loop.setup_data()
+                finally:
+                    trainer.training = True
+            if not epoch_loop.val_loop.skip:
+                self._defer_save_until_validation = True
+                return
+
+        self._defer_save_until_validation = False
+        if not pl_module.automatic_optimization:
+            self._save_manual_opt_checkpoint(trainer, pl_module, monitor_candidates, batch_idx)
+            return
+
         self._save_topk_checkpoint(trainer, monitor_candidates)
         self._save_last_checkpoint(trainer, monitor_candidates)
+
+    def _save_manual_opt_checkpoint(
+        self,
+        trainer: "pl.Trainer",
+        pl_module: "pl.LightningModule",
+        monitor_candidates: dict[str, Tensor],
+        batch_idx: int,
+    ) -> None:
+        """Save checkpoint during manual optimization, restoring the pre-step snapshot if available."""
+        target_module: Optional[torch.nn.Module] = None
+        saved_state: Optional[dict[str, Any]] = None
+        saved_models = getattr(pl_module, "saved_models", None)
+
+        if isinstance(saved_models, dict) and saved_models:
+            if batch_idx in saved_models:
+                candidate = saved_models[batch_idx]
+            elif trainer.global_step in saved_models:
+                candidate = saved_models[trainer.global_step]
+            elif (trainer.global_step - 1) in saved_models:
+                candidate = saved_models[trainer.global_step - 1]
+            else:
+                candidate = next(reversed(saved_models.values()))
+
+            if not isinstance(candidate, dict):
+                raise TypeError("Saved model state must be a dictionary")
+
+            module_state_keys = pl_module.state_dict().keys()
+            if candidate.keys() == module_state_keys:
+                target_module = pl_module
+                saved_state = candidate
+            elif (
+                hasattr(pl_module, "layer")
+                and isinstance(pl_module.layer, torch.nn.Module)
+                and candidate.keys() == pl_module.layer.state_dict().keys()
+                and len(module_state_keys) == len(candidate)
+            ):
+                target_module = pl_module.layer
+                saved_state = candidate
+
+        if target_module is not None and saved_state is not None:
+            with torch.no_grad():
+                original_state = {k: v.detach().clone() for k, v in target_module.state_dict().items()}
+                try:
+                    target_module.load_state_dict(saved_state)
+                    self._save_topk_checkpoint(trainer, monitor_candidates)
+                    self._save_last_checkpoint(trainer, monitor_candidates)
+                    self._last_time_checked = time.monotonic()
+                finally:
+                    target_module.load_state_dict(original_state)
+        else:
+            if trainer.is_global_zero:
+                self._warning_cache.warn(
+                    "Using ModelCheckpoint with manual optimization and every_n_train_steps, but no "
+                    "pre-optimization state was saved. The checkpoint will contain the model state "
+                    "AFTER optimization. To save the pre-optimization state, save the model state in "
+                    "training_step before optimizer.step(). "
+                    "Example:\n"
+                    "def training_step(self, batch, batch_idx):\n"
+                    "    # ... forward pass, loss calculation, backward pass ...\n"
+                    "    # Save model state before optimization\n"
+                    "    if not hasattr(self, 'saved_models'):\n"
+                    "        self.saved_models = {}\n"
+                    "    self.saved_models[batch_idx] = {\n"
+                    "        k: v.detach().clone() for k, v in self.state_dict().items()\n"
+                    "    }\n"
+                    "    # Then perform optimization\n"
+                    "    optimizer.zero_grad()\n"
+                    "    self.manual_backward(loss)\n"
+                    "    optimizer.step()",
+                    category=UserWarning,
+                )
+            self._save_topk_checkpoint(trainer, monitor_candidates)
+            self._save_last_checkpoint(trainer, monitor_candidates)
+            self._last_time_checked = time.monotonic()
 
     @override
     def on_train_epoch_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
         """Save a checkpoint at the end of the training epoch."""
-        if not self._should_skip_saving_checkpoint(trainer) and self._should_save_on_train_epoch_end(trainer):
+        if self._should_save_on_train_epoch_end(trainer):
+            deferred = self._defer_save_until_validation
+            self._defer_save_until_validation = False
+            if self._should_skip_saving_checkpoint(trainer):
+                return
             monitor_candidates = self._monitor_candidates(trainer)
-            if self._every_n_epochs >= 1 and (trainer.current_epoch + 1) % self._every_n_epochs == 0:
+            # A train-epoch metric can first become available after validation has finished.
+            if deferred and self.monitor in monitor_candidates:
                 self._save_topk_checkpoint(trainer, monitor_candidates)
-            self._save_last_checkpoint(trainer, monitor_candidates)
+                self._save_last_checkpoint(trainer, monitor_candidates)
+                return
+            self._save_epoch_end_checkpoints(trainer, monitor_candidates)
 
     @override
     def on_validation_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
         """Save a checkpoint at the end of the validation stage."""
-        if not self._should_skip_saving_checkpoint(trainer) and not self._should_save_on_train_epoch_end(trainer):
+        if self._should_skip_saving_checkpoint(trainer):
+            return
+        monitor_candidates = self._monitor_candidates(trainer)
+        save_on_train_epoch_end = self._should_save_on_train_epoch_end(trainer)
+        # If a step/time-triggered save was deferred due to a missing or stale monitored metric, perform the save now
+        # that validation metrics are available. When saving on train epoch end, the monitored key can be a train
+        # epoch metric that is not logged yet, so keep waiting for it instead of failing.
+        if self._defer_save_until_validation and (not save_on_train_epoch_end or self.monitor in monitor_candidates):
+            self._save_topk_checkpoint(trainer, monitor_candidates)
+            self._save_last_checkpoint(trainer, monitor_candidates)
+            self._defer_save_until_validation = False
+            return
+
+        if not save_on_train_epoch_end:
+            self._save_epoch_end_checkpoints(trainer, monitor_candidates)
+
+    @override
+    def on_exception(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule", exception: BaseException) -> None:
+        """Save a checkpoint when an exception is raised."""
+        if not self._should_save_on_exception(trainer):
+            return
+        monitor_candidates = self._monitor_candidates(trainer)
+        filepath = self.format_checkpoint_name(metrics=monitor_candidates)
+        self._save_checkpoint(trainer, filepath)
+        self._save_last_checkpoint(trainer, monitor_candidates)
+        rank_zero_info(
+            f"An {type(exception).__name__} was raised with message: \
+            {str(exception)}, saved checkpoint to {filepath}"
+        )
+
+    def on_train_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
+        """Ensure save_last=True is applied when training ends."""
+        if self.save_last and not self._last_checkpoint_saved:
             monitor_candidates = self._monitor_candidates(trainer)
-            if self._every_n_epochs >= 1 and (trainer.current_epoch + 1) % self._every_n_epochs == 0:
-                self._save_topk_checkpoint(trainer, monitor_candidates)
             self._save_last_checkpoint(trainer, monitor_candidates)
 
     @override
@@ -353,6 +570,7 @@ class ModelCheckpoint(Checkpoint):
             "kth_best_model_path": self.kth_best_model_path,
             "kth_value": self.kth_value,
             "last_model_path": self.last_model_path,
+            "last_global_step_saved": self._last_global_step_saved,
         }
 
     @override
@@ -365,6 +583,8 @@ class ModelCheckpoint(Checkpoint):
             self.kth_value = state_dict.get("kth_value", self.kth_value)
             self.best_k_models = state_dict.get("best_k_models", self.best_k_models)
             self.last_model_path = state_dict.get("last_model_path", self.last_model_path)
+            # so that the restored step isn't saved again, e.g. on exception right after resuming
+            self._last_global_step_saved = state_dict.get("last_global_step_saved", self._last_global_step_saved)
         else:
             warnings.warn(
                 f"The dirpath has changed from {dirpath_from_ckpt!r} to {self.dirpath!r},"
@@ -393,10 +613,29 @@ class ModelCheckpoint(Checkpoint):
         else:
             self._save_none_monitor_checkpoint(trainer, monitor_candidates)
 
-    def _save_checkpoint(self, trainer: "pl.Trainer", filepath: str) -> None:
-        trainer.save_checkpoint(filepath, self.save_weights_only)
+    def _save_epoch_end_checkpoints(self, trainer: "pl.Trainer", monitor_candidates: dict[str, Tensor]) -> None:
+        is_checkpoint_epoch = self._every_n_epochs >= 1 and (trainer.current_epoch + 1) % self._every_n_epochs == 0
+        if is_checkpoint_epoch:
+            self._save_topk_checkpoint(trainer, monitor_candidates)
+        # With `save_last=True`, `last` follows the checkpointing schedule, not the top-k result: it must hold the
+        # latest state even when the monitored metric did not improve. With `save_last="link"`, `last` points to the
+        # latest saved checkpoint, so it is only updated when one exists.
+        if (
+            (is_checkpoint_epoch and self.save_last is True)
+            or self._last_global_step_saved == trainer.global_step
+            or (self.save_last == "link" and self._last_checkpoint_saved)
+        ):
+            self._save_last_checkpoint(trainer, monitor_candidates)
 
-        self._last_global_step_saved = trainer.global_step
+    def _save_checkpoint(self, trainer: "pl.Trainer", filepath: str) -> None:
+        """Save the checkpoint to the given filepath."""
+        # set before saving so the checkpoint includes it, but roll it back if saving fails
+        previous_global_step_saved, self._last_global_step_saved = self._last_global_step_saved, trainer.global_step
+        try:
+            trainer.save_checkpoint(filepath, self.save_weights_only)
+        except BaseException:
+            self._last_global_step_saved = previous_global_step_saved
+            raise
         self._last_checkpoint_saved = filepath
 
         # notify loggers
@@ -406,7 +645,7 @@ class ModelCheckpoint(Checkpoint):
 
     @staticmethod
     def _link_checkpoint(trainer: "pl.Trainer", filepath: str, linkpath: str) -> None:
-        if trainer.is_global_zero:
+        if trainer.is_global_zero and os.path.abspath(filepath) != os.path.abspath(linkpath):
             if os.path.islink(linkpath) or os.path.isfile(linkpath):
                 os.remove(linkpath)
             elif os.path.isdir(linkpath):
@@ -429,9 +668,21 @@ class ModelCheckpoint(Checkpoint):
             or self._last_global_step_saved == trainer.global_step  # already saved at the last step
         )
 
+    def _should_save_on_exception(self, trainer: "pl.Trainer") -> bool:
+        return (
+            self.save_on_exception
+            and not bool(trainer.fast_dev_run)  # disable checkpointing with fast_dev_run
+            and not trainer.sanity_checking  # don't save anything during sanity check
+            and self._last_global_step_saved != trainer.global_step  # already saved at the last step
+        )
+
     def _should_save_on_train_epoch_end(self, trainer: "pl.Trainer") -> bool:
         if self._save_on_train_epoch_end is not None:
             return self._save_on_train_epoch_end
+
+        # time-based validation: always defer saving to validation end
+        if getattr(trainer, "_val_check_time_interval", None) is not None:
+            return False
 
         # if `check_val_every_n_epoch != 1`, we can't say when the validation dataloader will be loaded
         # so let's not enforce saving at every training epoch end
@@ -476,7 +727,18 @@ class ModelCheckpoint(Checkpoint):
                 " configuration. No quantity for top_k to track."
             )
 
-    def __set_ckpt_dir(self, dirpath: Optional[_PATH], filename: Optional[str]) -> None:
+    def __reset_tracking_state(self) -> None:
+        self._last_global_step_saved = 0
+        self.current_score = None
+        self.best_k_models = {}
+        self.kth_best_model_path = ""
+        self.best_model_score = None
+        self.best_model_path = ""
+        self.last_model_path = ""
+        self._last_checkpoint_saved = ""
+        self.__init_monitor_mode(self.mode)
+
+    def __init_ckpt_dir(self, dirpath: Optional[_PATH], filename: Optional[str]) -> None:
         self._fs = get_filesystem(dirpath if dirpath else "")
 
         if dirpath and _is_local_file_protocol(dirpath if dirpath else ""):
@@ -485,7 +747,7 @@ class ModelCheckpoint(Checkpoint):
         self.dirpath = dirpath
         self.filename = filename
 
-    def __set_monitor_mode(self, mode: str) -> None:
+    def __init_monitor_mode(self, mode: str) -> None:
         torch_inf = torch.tensor(torch.inf)
         mode_dict = {"min": (torch_inf, "min"), "max": (-torch_inf, "max")}
 
@@ -541,7 +803,7 @@ class ModelCheckpoint(Checkpoint):
         self,
         filename: Optional[str],
         metrics: dict[str, Tensor],
-        prefix: str = "",
+        prefix: Optional[str] = None,
         auto_insert_metric_name: bool = True,
     ) -> str:
         if not filename:
@@ -568,13 +830,17 @@ class ModelCheckpoint(Checkpoint):
                 metrics[name] = torch.tensor(0)
         filename = filename.format(metrics)
 
-        if prefix:
+        if prefix is not None:
             filename = self.CHECKPOINT_JOIN_CHAR.join([prefix, filename])
 
         return filename
 
     def format_checkpoint_name(
-        self, metrics: dict[str, Tensor], filename: Optional[str] = None, ver: Optional[int] = None
+        self,
+        metrics: dict[str, Tensor],
+        filename: Optional[str] = None,
+        ver: Optional[int] = None,
+        prefix: Optional[str] = None,
     ) -> str:
         """Generate a filename according to the defined template.
 
@@ -606,7 +872,9 @@ class ModelCheckpoint(Checkpoint):
 
         """
         filename = filename or self.filename
-        filename = self._format_checkpoint_name(filename, metrics, auto_insert_metric_name=self.auto_insert_metric_name)
+        filename = self._format_checkpoint_name(
+            filename, metrics, prefix=prefix, auto_insert_metric_name=self.auto_insert_metric_name
+        )
 
         if ver is not None:
             filename = self.CHECKPOINT_JOIN_CHAR.join((filename, f"v{ver}"))
@@ -628,7 +896,10 @@ class ModelCheckpoint(Checkpoint):
         if self.dirpath is not None:
             # short circuit if dirpath was passed to ModelCheckpoint
             return self.dirpath
+        return self.__ckpt_dir_from_trainer(trainer)
 
+    @staticmethod
+    def __ckpt_dir_from_trainer(trainer: "pl.Trainer") -> _PATH:
         if len(trainer.loggers) > 0:
             if trainer.loggers[0].save_dir is not None:
                 save_dir = trainer.loggers[0].save_dir
@@ -653,7 +924,13 @@ class ModelCheckpoint(Checkpoint):
             return path.suffix == self.FILE_EXTENSION and bool(re.match(last_pattern, path.stem))
 
         if self._fs.exists(ckpt_path):
-            return {os.path.normpath(p) for p in self._fs.ls(ckpt_path, detail=False) if _is_last(Path(p))}
+            candidates = [p for p in self._fs.ls(ckpt_path, detail=False) if _is_last(Path(p))]
+            if _is_local_file_protocol(ckpt_path):
+                return {os.path.normpath(p) for p in candidates}
+            # `ls` returns remote paths without their protocol, and `normpath` would corrupt one
+            # ("gs://bucket" -> "gs:/bucket"). Either way the path resolves to the local filesystem,
+            # so the checkpoint is never found again.
+            return {self._fs.unstrip_protocol(p) for p in candidates}
         return set()
 
     def __warn_if_dir_not_empty(self, dirpath: _PATH) -> None:
@@ -777,31 +1054,51 @@ class ModelCheckpoint(Checkpoint):
             yaml.dump(best_k, fp)
 
     def file_exists(self, filepath: _PATH, trainer: "pl.Trainer") -> bool:
-        """Checks if a file exists on rank 0 and broadcasts the result to all other ranks, preventing the internal
+        """Checks if a file exists on rank 0 and synchronizes the result to all other ranks, preventing the internal
         state to diverge between ranks."""
-        exists = self._fs.exists(filepath)
-        return trainer.strategy.broadcast(exists)
+        # In distributed setups, only global rank 0 touches the filesystem
+        local_decision = self._fs.exists(filepath) if trainer.is_global_zero else False
+        # Reduce the decision across ranks using an "any"-style reduction to decide if the file exists anywhere
+        return trainer.strategy.reduce_boolean_decision(local_decision, all=False)
 
     def _should_remove_checkpoint(self, trainer: "pl.Trainer", previous: str, current: str) -> bool:
         """Checks if the previous checkpoint should be deleted.
 
         A checkpoint won't be deleted if any of the cases apply:
         - The previous checkpoint is the same as the current checkpoint (means the old was already overwritten by new)
-        - The previous checkpoint is not in the current checkpoint directory and the filesystem is local
-        - The previous checkpoint is the checkpoint the Trainer resumed from and the filesystem is local
+        - The previous checkpoint is not in the current checkpoint directory
+        - The previous checkpoint is the checkpoint the Trainer resumed from
 
         """
         if previous == current:
             return False
-        if not _is_local_file_protocol(previous):
-            return True
-        previous = Path(previous).absolute()
-        resume_path = Path(trainer.ckpt_path).absolute() if trainer.ckpt_path is not None else None
-        if resume_path is not None and previous == resume_path:
+
+        previous_path: PurePath
+        resume_path: Optional[PurePath]
+        dirpath: PurePath
+        if _is_local_file_protocol(previous):
+            previous_path = Path(previous).absolute()
+            resume_path = Path(trainer.ckpt_path).absolute() if trainer.ckpt_path is not None else None
+            assert self.dirpath is not None
+            dirpath = Path(self.dirpath).absolute()
+        else:
+            previous_fs, previous_path_str = url_to_fs(previous)
+            previous_path = PurePosixPath(previous_path_str)
+            resume_path = None
+            if trainer.ckpt_path is not None:
+                resume_fs, resume_path_str = url_to_fs(str(trainer.ckpt_path))
+                if previous_fs.protocol == resume_fs.protocol:
+                    resume_path = PurePosixPath(resume_path_str)
+
+            assert self.dirpath is not None
+            dirpath_fs, dirpath_str = url_to_fs(str(self.dirpath))
+            if previous_fs.protocol != dirpath_fs.protocol:
+                return False
+            dirpath = PurePosixPath(dirpath_str)
+
+        if resume_path is not None and previous_path == resume_path:
             return False
-        assert self.dirpath is not None
-        dirpath = Path(self.dirpath).absolute()
-        return dirpath in previous.parents
+        return dirpath in previous_path.parents
 
     def _remove_checkpoint(self, trainer: "pl.Trainer", filepath: str) -> None:
         """Calls the strategy to remove the checkpoint file."""

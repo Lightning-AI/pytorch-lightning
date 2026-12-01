@@ -97,7 +97,7 @@ class MLFlowLogger(Logger):
               :paramref:`~lightning.pytorch.callbacks.Checkpoint.save_top_k` ``== -1``
               which also logs every checkpoint during training.
             * if ``log_model == False`` (default), no checkpoint is logged.
-        checkpoint_path_prefix: A string to prefix the checkpoint artifact's path.
+
         prefix: A string to put at the beginning of metric keys.
         artifact_location: The location to store run artifacts. If not provided, the server picks an appropriate
             default.
@@ -121,7 +121,6 @@ class MLFlowLogger(Logger):
         tags: Optional[dict[str, Any]] = None,
         save_dir: Optional[str] = "./mlruns",
         log_model: Literal[True, False, "all"] = False,
-        checkpoint_path_prefix: str = "",
         prefix: str = "",
         artifact_location: Optional[str] = None,
         run_id: Optional[str] = None,
@@ -140,7 +139,7 @@ class MLFlowLogger(Logger):
         self._tracking_uri = tracking_uri
         self._run_name = run_name
         self._run_id = run_id
-        self.tags = tags
+        self.tags = dict(tags) if tags is not None else None
         self._log_model = log_model
         self._logged_model_time: dict[str, float] = {}
         self._checkpoint_callback: Optional[ModelCheckpoint] = None
@@ -148,7 +147,6 @@ class MLFlowLogger(Logger):
         self._artifact_location = artifact_location
         self._log_batch_kwargs = {} if synchronous is None else {"synchronous": synchronous}
         self._initialized = False
-        self._checkpoint_path_prefix = checkpoint_path_prefix
 
         from mlflow.tracking import MlflowClient
 
@@ -190,7 +188,7 @@ class MLFlowLogger(Logger):
 
         if self._run_id is None:
             if self._run_name is not None:
-                self.tags = self.tags or {}
+                self.tags = dict(self.tags) if self.tags else {}
 
                 from mlflow.utils.mlflow_tags import MLFLOW_RUN_NAME
 
@@ -236,9 +234,12 @@ class MLFlowLogger(Logger):
 
         from mlflow.entities import Param
 
-        # Truncate parameter values to 250 characters.
-        # TODO: MLflow 1.28 allows up to 500 characters: https://github.com/mlflow/mlflow/releases/tag/v1.28.0
-        params_list = [Param(key=k, value=str(v)[:250]) for k, v in params.items()]
+        try:
+            from mlflow.utils.validation import MAX_PARAM_VAL_LENGTH
+        except (ImportError, AttributeError):
+            MAX_PARAM_VAL_LENGTH = 250
+
+        params_list = [Param(key=k, value=str(v)[:MAX_PARAM_VAL_LENGTH]) for k, v in params.items()]
 
         # Log in chunks of 100 parameters (the maximum allowed by MLflow).
         for idx in range(0, len(params_list), 100):
@@ -363,7 +364,7 @@ class MLFlowLogger(Logger):
             aliases = ["latest", "best"] if p == checkpoint_callback.best_model_path else ["latest"]
 
             # Artifact path on mlflow
-            artifact_path = Path(self._checkpoint_path_prefix, Path(p).stem).as_posix()
+            artifact_path = Path(p).stem
 
             # Log the checkpoint
             self.experiment.log_artifact(self._run_id, p, artifact_path)

@@ -24,6 +24,7 @@ import lightning.pytorch as pl
 from lightning.fabric.plugins.precision.amp import _optimizer_handles_unscaling
 from lightning.fabric.plugins.precision.fsdp import _PRECISION_INPUT
 from lightning.fabric.plugins.precision.utils import _convert_fp_tensor, _DtypeContextManager
+from lightning.fabric.utilities import rank_zero_warn
 from lightning.fabric.utilities.types import Optimizable
 from lightning.pytorch.plugins.precision.precision import Precision
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
@@ -59,10 +60,10 @@ class FSDPPrecision(Precision):
 
         from torch.distributed.fsdp.sharded_grad_scaler import ShardedGradScaler
 
-        if scaler is not None and self.precision != "16-mixed":
+        if scaler is not None and precision != "16-mixed":
             raise ValueError(f"`precision={precision!r}` does not use a scaler, found {scaler}.")
 
-        self.scaler = ShardedGradScaler() if scaler is None and precision == "16-mixed" else None
+        self.scaler = ShardedGradScaler() if scaler is None and precision == "16-mixed" else scaler
         self.precision = precision
 
         precision_to_type = {
@@ -94,19 +95,18 @@ class FSDPPrecision(Precision):
     def mixed_precision_config(self) -> "TorchMixedPrecision":
         from torch.distributed.fsdp.fully_sharded_data_parallel import MixedPrecision as TorchMixedPrecision
 
-        if self.precision == "16-mixed":
-            param_dtype = torch.float32
-            reduce_dtype = buffer_dtype = torch.float16
-        elif self.precision == "bf16-mixed":
-            param_dtype = torch.float32
-            reduce_dtype = buffer_dtype = torch.bfloat16
-        elif self.precision == "16-true":
+        if self.precision in ("16-true", "bf16-true"):
+            rank_zero_warn(
+                f"FSDP with `{self.precision}` enables computation in lower precision. "
+                "FSDP will always retain a full-precision copy of the model parameters for sharding."
+            )
+
+        if self.precision in ("16-true", "16-mixed"):
             param_dtype = reduce_dtype = buffer_dtype = torch.float16
-        elif self.precision == "bf16-true":
+        elif self.precision in ("bf16-true", "bf16-mixed"):
             param_dtype = reduce_dtype = buffer_dtype = torch.bfloat16
         elif self.precision == "32-true":
-            param_dtype = torch.float32
-            reduce_dtype = buffer_dtype = torch.float32
+            param_dtype = reduce_dtype = buffer_dtype = torch.float32
         else:
             raise MisconfigurationException(f"Was unable to infer precision type, received {self.precision!r}.")
 
@@ -122,7 +122,7 @@ class FSDPPrecision(Precision):
 
     @override
     def module_init_context(self) -> AbstractContextManager:
-        return _DtypeContextManager(self.mixed_precision_config.param_dtype or torch.float32)
+        return _DtypeContextManager(self._desired_input_dtype)
 
     @override
     def forward_context(self) -> AbstractContextManager:
@@ -152,6 +152,7 @@ class FSDPPrecision(Precision):
         closure: Callable[[], Any],
         **kwargs: Any,
     ) -> Any:
+        self._optimizer_step_was_skipped = False
         if self.scaler is None:
             # skip scaler logic, as bfloat16 does not require scaler
             return super().optimizer_step(optimizer, model=model, closure=closure, **kwargs)
@@ -168,9 +169,8 @@ class FSDPPrecision(Precision):
         # in manual optimization, the closure does not return a value
         if not model.automatic_optimization or not skipped_backward:
             # note: the scaler will skip the `optimizer.step` if nonfinite gradients are found
-            step_output = self.scaler.step(optimizer, **kwargs)  # type: ignore[arg-type]
-            self.scaler.update()
-            return step_output
+            return self._scaler_step(self.scaler, optimizer, **kwargs)
+        self._optimizer_step_was_skipped = model.automatic_optimization
         return closure_result
 
     @override

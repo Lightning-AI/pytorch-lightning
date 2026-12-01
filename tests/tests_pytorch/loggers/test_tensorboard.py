@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import os
+import re
 from argparse import Namespace
 from unittest import mock
 from unittest.mock import Mock
@@ -157,6 +158,18 @@ def test_tensorboard_log_metrics(tmp_path, step_idx):
     logger.log_metrics(metrics, step_idx)
 
 
+@pytest.mark.parametrize("value", [[1], "x", None])
+def test_tensorboard_log_metrics_exception_message(tmp_path, value):
+    logger = TensorBoardLogger(tmp_path)
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            f"you tried to log {value} which is currently not supported. Try a dict or a scalar/tensor.",
+        ),
+    ):
+        logger.log_metrics(metrics={"metric": value})
+
+
 def test_tensorboard_log_hyperparams(tmp_path):
     logger = TensorBoardLogger(tmp_path)
     hparams = {
@@ -240,7 +253,7 @@ def test_tensorboard_log_graph_warning_no_example_input_array(tmp_path):
 
 
 @mock.patch("lightning.pytorch.loggers.TensorBoardLogger.log_metrics")
-def test_tensorboard_with_accummulated_gradients(mock_log_metrics, tmp_path):
+def test_tensorboard_with_accumulated_gradients(mock_log_metrics, tmp_path):
     """Tests to ensure that tensorboard log properly when accumulated_gradients > 1."""
 
     class TestModel(BoringModel):

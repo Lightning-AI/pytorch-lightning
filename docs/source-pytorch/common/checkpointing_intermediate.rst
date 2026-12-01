@@ -21,7 +21,13 @@ For fine-grained control over checkpointing behavior, use the :class:`~lightning
         checkpoint_callback = ModelCheckpoint(dirpath="my/path/", save_top_k=2, monitor="val_loss")
         trainer = Trainer(callbacks=[checkpoint_callback])
         trainer.fit(model)
-        checkpoint_callback.best_model_path
+
+        # Access best and last model checkpoint directly from the callback
+        print(checkpoint_callback.best_model_path)
+        print(checkpoint_callback.last_model_path)
+        # Or via the trainer
+        print(trainer.checkpoint_callback.best_model_path)
+        print(trainer.checkpoint_callback.last_model_path)
 
 Any value that has been logged via *self.log* in the LightningModule can be monitored.
 
@@ -54,7 +60,7 @@ When
 Which
 =====
 
-- You can save the last checkpoint when training ends using ``save_last`` argument.
+- You can always keep a ``last.ckpt`` with the latest training state using the ``save_last`` argument, e.g. to resume training with ``ckpt_path="last"``.
 - You can save top-K and last-K checkpoints by configuring the ``monitor`` and ``save_top_k`` argument.
 
 |

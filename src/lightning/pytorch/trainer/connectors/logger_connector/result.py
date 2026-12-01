@@ -25,9 +25,9 @@ from typing_extensions import TypedDict, override
 from lightning.fabric.utilities import move_data_to_device
 from lightning.fabric.utilities.apply_func import convert_tensors_to_scalars
 from lightning.fabric.utilities.distributed import _distributed_is_initialized
+from lightning.fabric.utilities.imports import _TORCHMETRICS_GREATER_EQUAL_1_0_0
 from lightning.pytorch.utilities.data import extract_batch_size
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
-from lightning.pytorch.utilities.imports import _TORCHMETRICS_GREATER_EQUAL_1_0_0
 from lightning.pytorch.utilities.memory import recursive_detach
 from lightning.pytorch.utilities.rank_zero import WarningCache, rank_zero_warn
 from lightning.pytorch.utilities.warnings import PossibleUserWarning
@@ -91,8 +91,7 @@ class _Sync:
         """Used to compute the syncing function and cache it."""
         fn = self.no_op if self.fn is None or not self.should or self.rank_zero_only else self.fn
         # save the function as `_fn` as the meta are being re-created and the object references need to match.
-        # ignore typing, bad support for `partial`: mypy/issues/1484
-        self._fn: Callable = partial(fn, reduce_op=self.op, group=self.group)  # type: ignore[arg-type,operator,misc]
+        self._fn: Callable = partial(fn, reduce_op=self.op, group=self.group)
 
     @property
     def __call__(self) -> Any:
@@ -248,7 +247,8 @@ class _ResultMetric(Metric):
         if self.is_tensor:
             value = self.meta.sync(self.value.clone())  # `clone` because `sync` is in-place
             if self.meta.is_mean_reduction:
-                cumulated_batch_size = self.meta.sync(self.cumulated_batch_size)
+                # mean-syncing the integer count floors it and inflates the result, so sync it as a float
+                cumulated_batch_size = self.meta.sync(self.cumulated_batch_size.to(value.dtype))
                 return value / cumulated_batch_size
             return value
         return self.value.compute()
@@ -305,6 +305,16 @@ class _ResultMetric(Metric):
 
     @override
     def to(self, *args: Any, **kwargs: Any) -> "_ResultMetric":
+        # `_ResultCollection.log` calls `.to(value.device)` on every logged value on every step. Walking the
+        # whole `__dict__` with `apply_to_collection` is expensive, so skip it when the metric is already on the
+        # requested device. Only the simple `.to(device)` call (the hot path) is short-circuited; any other
+        # signature (e.g. a dtype cast) falls through to the full move.
+        if not kwargs and len(args) == 1 and isinstance(args[0], (str, torch.device)):
+            target = torch.device(args[0])
+            value = getattr(self, "value", None)
+            current = value.device if isinstance(value, (Tensor, Metric)) else None
+            if current is not None and current == target:
+                return self
         d = dict(self.__dict__)
         self.__dict__.update(apply_to_collection(d, (Tensor, Metric), move_data_to_device, *args, **kwargs))
         return self

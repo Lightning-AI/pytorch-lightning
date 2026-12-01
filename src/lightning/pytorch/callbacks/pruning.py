@@ -129,7 +129,7 @@ class ModelPruning(Callback):
                 - ``bool``. Always apply it or not.
                 - ``Callable[[epoch], bool]``. For dynamic values. Will be called every epoch.
 
-            make_pruning_permanent: Whether to remove all reparametrization pre-hooks and apply masks
+            make_pruning_permanent: Whether to remove all reparameterization pre-hooks and apply masks
                 when training ends or the model is saved.
 
             use_lottery_ticket_hypothesis: See `The lottery ticket hypothesis <https://arxiv.org/abs/1803.03635>`_:
@@ -276,12 +276,30 @@ class ModelPruning(Callback):
                     del module._forward_pre_hooks[k]
 
     @staticmethod
+    def _deepcopy_for_pruning(module: nn.Module) -> nn.Module:
+        """Copy the unmasked parameters, including those of pruned child modules."""
+        memo = {}
+        for submodule in module.modules():
+            for name, tensor in vars(submodule).items():
+                if not isinstance(tensor, Tensor):
+                    continue
+                # A pruning hook caches a masked weight until the next forward. Lottery-ticket resets update
+                # the original parameter, so that cached tensor can be stale when the next fit starts.
+                original = submodule._parameters.get(f"{name}_orig")
+                if original is not None and f"{name}_mask" in submodule._buffers:
+                    memo[id(tensor)] = original.detach().clone()
+                elif not tensor.is_leaf:
+                    memo[id(tensor)] = tensor.detach().clone()
+        return deepcopy(module, memo)
+
+    @staticmethod
     def _copy_param(new: nn.Module, old: nn.Module, name: str) -> None:
-        dst = getattr(new, name)
+        # Check if the parameter has been pruned (has _orig suffix)
+        dst = getattr(new, name + "_orig") if hasattr(new, name + "_orig") else getattr(new, name)
         src = getattr(old, name)
         if dst is None or src is None or not isinstance(dst, Tensor) or not isinstance(src, Tensor):
             return
-        dst.data = src.data.to(dst.device)
+        dst.detach().copy_(src.detach())
 
     def apply_lottery_ticket_hypothesis(self) -> None:
         r"""Lottery ticket hypothesis algorithm (see page 2 of the paper):
@@ -348,7 +366,7 @@ class ModelPruning(Callback):
     def _log_sparsity_stats(
         self, prev: list[tuple[int, int]], curr: list[tuple[int, int]], amount: Union[int, float] = 0
     ) -> None:
-        total_params = sum(p.numel() for layer, _ in self._parameters_to_prune for p in layer.parameters())
+        total_params = sum(total for _, total in curr)
         prev_total_zeros = sum(zeros for zeros, _ in prev)
         curr_total_zeros = sum(zeros for zeros, _ in curr)
         log.info(
@@ -375,12 +393,11 @@ class ModelPruning(Callback):
         self._parameters_to_prune = self.filter_parameters_to_prune(parameters_to_prune)
 
         if self._use_lottery_ticket_hypothesis:
-            # group modules by id. Each entry has a copy of the initial data
-            # and a list of the associated parameter names to prune
             self._original_layers = {}
             for i, (module, name) in enumerate(self._parameters_to_prune):
                 id_ = id(module)
-                self._original_layers.setdefault(id_, _LayerRef(data=deepcopy(module), names=[]))
+                if id_ not in self._original_layers:
+                    self._original_layers[id_] = _LayerRef(data=self._deepcopy_for_pruning(module), names=[])
                 self._original_layers[id_]["names"].append((i, name))
 
     def _run_pruning(self, current_epoch: int) -> None:
@@ -418,8 +435,13 @@ class ModelPruning(Callback):
     def _make_pruning_permanent_on_state_dict(self, pl_module: LightningModule) -> dict[str, Any]:
         state_dict = pl_module.state_dict()
 
-        # find the mask and the original weights.
-        map_pruned_params = {k.replace("_mask", "") for k in state_dict if k.endswith("_mask")}
+        # Identify pruning masks by their hooks, not by the names of unrelated model buffers.
+        map_pruned_params = {
+            f"{module_name}.{hook._tensor_name}" if module_name else hook._tensor_name
+            for module_name, module in pl_module.named_modules(remove_duplicate=False)
+            for hook in module._forward_pre_hooks.values()
+            if isinstance(hook, pytorch_prune.BasePruningMethod)
+        }
         for tensor_name in map_pruned_params:
             orig = state_dict.pop(tensor_name + "_orig")
             mask = state_dict.pop(tensor_name + "_mask")
@@ -458,7 +480,10 @@ class ModelPruning(Callback):
 
         if not parameters_to_prune:
             parameters_to_prune = [
-                (m, p) for p in parameters for m in current_modules if getattr(m, p, None) is not None
+                (m, p)
+                for p in parameters
+                for m in current_modules
+                if getattr(m, p, None) is not None and isinstance(getattr(m, p, None), nn.Parameter)
             ]
         elif (
             isinstance(parameters_to_prune, (list, tuple))
