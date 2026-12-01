@@ -588,6 +588,7 @@ class Trainer:
         model = _maybe_unwrap_optimized(model)
         self.strategy._lightning_module = model
         _verify_strategy_supports_compile(model, self.strategy)
+        self._warn_if_nested_call(TrainerFn.FITTING)
         self.state.fn = TrainerFn.FITTING
         self.state.status = TrainerStatus.RUNNING
         self.training = True
@@ -707,6 +708,7 @@ class Trainer:
             model = _maybe_unwrap_optimized(model)
             self.strategy._lightning_module = model
         _verify_strategy_supports_compile(self.lightning_module, self.strategy)
+        self._warn_if_nested_call(TrainerFn.VALIDATING)
         self.state.fn = TrainerFn.VALIDATING
         self.state.status = TrainerStatus.RUNNING
         self.validating = True
@@ -826,6 +828,7 @@ class Trainer:
             model = _maybe_unwrap_optimized(model)
             self.strategy._lightning_module = model
         _verify_strategy_supports_compile(self.lightning_module, self.strategy)
+        self._warn_if_nested_call(TrainerFn.TESTING)
         self.state.fn = TrainerFn.TESTING
         self.state.status = TrainerStatus.RUNNING
         self.testing = True
@@ -946,6 +949,7 @@ class Trainer:
             model = _maybe_unwrap_optimized(model)
             self.strategy._lightning_module = model
         _verify_strategy_supports_compile(self.lightning_module, self.strategy)
+        self._warn_if_nested_call(TrainerFn.PREDICTING)
         self.state.fn = TrainerFn.PREDICTING
         self.state.status = TrainerStatus.RUNNING
         self.predicting = True
@@ -1004,6 +1008,24 @@ class Trainer:
         self.predicting = False
 
         return results
+
+    def _warn_if_nested_call(self, fn: TrainerFn) -> None:
+        """Warn if an entry point is called while this trainer, or the trainer that the module is attached to, is still
+        running, that is from within one of its hooks."""
+        module = self.lightning_module
+        candidates = (self, module._trainer if module is not None else None)
+        running = next((t for t in candidates if t is not None and t.state.status == TrainerStatus.RUNNING), None)
+        if running is None:
+            return
+        assert running.state.fn is not None
+        rank_zero_warn(
+            f"`Trainer.{fn.value}` was called from within a running `Trainer.{running.state.fn.value}`, with the"
+            " same `Trainer` or `LightningModule`. Nested calls are not supported: the module is attached to and torn"
+            " down by the inner call, and the state of a reused `Trainer` is overwritten. After it, `self.log` raises"
+            " in the calling hook and the module is on the CPU. Call the module directly (e.g. `predict_step`), or"
+            " pass a copy of it to a separate `Trainer`.",
+            category=PossibleUserWarning,
+        )
 
     def _run(
         self,
