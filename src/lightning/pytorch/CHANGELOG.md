@@ -48,7 +48,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed arbitrary code execution in `load_from_checkpoint` by restricting the `_instantiator` hyperparameter to an allowlist of trusted instantiators ([#21832](https://github.com/Lightning-AI/pytorch-lightning/pull/21832))
 
-- Fixed `EarlyStopping` latching `trainer.should_stop` while `min_epochs` had not been reached, which stopped training the instant `min_epochs` was met even if the monitored metric had recovered during the grace window ([#19966](https://github.com/Lightning-AI/pytorch-lightning/issues/19966))
+- Fixed `EarlyStopping` latching `trainer.should_stop` while `min_epochs` had not been reached, which stopped training the instant `min_epochs` was met even if the monitored metric had recovered during the grace window ([#19966](https://github.com/Lightning-AI/pytorch-lightning/pull/21857))
 
 ---
 
