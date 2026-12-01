@@ -369,6 +369,33 @@ def test_early_stopping_recovers_from_improvement_during_min_epochs(tmp_path):
     assert trainer.current_epoch == 8
 
 
+def test_early_stopping_on_validation_end_stops_at_min_epochs(tmp_path):
+    """Deferring the decision during the `min_epochs` window must not cost an extra epoch once it is over.
+
+    When the check runs in `on_validation_end`, the fit loop has not counted the running epoch as processed yet.
+
+    """
+    model = _ScriptedScoreModel([1.0])  # never improves
+    early_stopping = EarlyStopping(monitor="val_loss", mode="min", patience=1, check_on_train_epoch_end=False)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        min_epochs=4,
+        max_epochs=8,
+        callbacks=[early_stopping],
+        limit_train_batches=2,
+        limit_val_batches=2,
+        num_sanity_val_steps=0,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        enable_checkpointing=False,
+        logger=False,
+    )
+    trainer.fit(model)
+
+    assert trainer.current_epoch == 4
+    assert early_stopping.stopped_epoch == 3
+
+
 def test_early_stopping_mode_options():
     with pytest.raises(MisconfigurationException, match="`mode` can be .* got unknown_option"):
         EarlyStopping(monitor="foo", mode="unknown_option")
