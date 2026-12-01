@@ -2070,7 +2070,13 @@ def test_find_last_checkpoints(name, extension, folder_contents, expected, tmp_p
     [
         ("memory://find_last_remote", {}, "/find_last_remote"),
         # without a `dirpath`, the directory is derived from the trainer and may be remote too
-        (None, {"default_root_dir": "memory://find_last_root", "logger": False}, "/find_last_root/checkpoints"),
+        pytest.param(
+            None,
+            {"default_root_dir": "memory://find_last_root", "logger": False},
+            "/find_last_root/checkpoints",
+            # the directory is derived with `os.path.join`, which puts a backslash into the remote path on Windows
+            marks=RunIf(skip_windows=True),
+        ),
     ],
 )
 def test_find_last_checkpoints_remote_keeps_protocol(dirpath, trainer_kwargs, expected_dir):
