@@ -94,6 +94,7 @@ class _TrainingEpochLoop(loops._Loop):
         self._batches_that_stepped: int = 0
         self._restart_stage = RestartStage.NONE
         self._skip_next_val = False
+        self._validated_in_epoch = False
 
     @property
     def total_batch_idx(self) -> int:
@@ -190,6 +191,7 @@ class _TrainingEpochLoop(loops._Loop):
 
     def reset(self) -> None:
         """Resets the internal state of the loop for a new run."""
+        self._validated_in_epoch = False
         if (
             self.restarting
             and not self._should_accumulate()
@@ -331,10 +333,11 @@ class _TrainingEpochLoop(loops._Loop):
             self._warning_cache.warn("train_dataloader yielded None. If this was on purpose, ignore this warning...")
         else:
             # hook
-            call._call_callback_hooks(trainer, "on_train_batch_start", batch, batch_idx)
+            cb_response = call._call_callback_hooks(trainer, "on_train_batch_start", batch, batch_idx)
             response = call._call_lightning_module_hook(trainer, "on_train_batch_start", batch, batch_idx)
             call._call_strategy_hook(trainer, "on_train_batch_start", batch, batch_idx)
-            should_skip_rest_of_epoch = response == -1
+            should_skip_rest_of_epoch = (response == -1) or (cb_response == -1)
+
             # Signal this is the last batch for the current epoch
             if should_skip_rest_of_epoch:
                 self.batch_progress.increment_by(0, is_last_batch=True)
@@ -404,6 +407,7 @@ class _TrainingEpochLoop(loops._Loop):
                 call._call_lightning_module_hook(self.trainer, "on_validation_model_zero_grad")
 
             self.val_loop.run()
+            self._validated_in_epoch = True
             self.trainer.training = True
             self.trainer._logger_connector._first_loop_iter = first_loop_iter
 
@@ -479,7 +483,7 @@ class _TrainingEpochLoop(loops._Loop):
             if update_plateau_schedulers ^ config.reduce_on_plateau:
                 continue
 
-            current_idx = self.batch_idx if interval == "step" else trainer.current_epoch
+            current_idx = self.total_batch_idx if interval == "step" else trainer.current_epoch
             current_idx += 1  # account for both batch and epoch starts from 0
             # Take step if call to update_learning_rates matches the interval key and
             # the current step modulo the schedulers frequency is zero
@@ -488,6 +492,15 @@ class _TrainingEpochLoop(loops._Loop):
                 if config.reduce_on_plateau:
                     monitor_key = config.monitor
                     assert monitor_key is not None
+                    if (
+                        interval == "epoch"
+                        and trainer.enable_validation
+                        and not self._validated_in_epoch
+                        and not self._logged_in_training_epoch(monitor_key)
+                    ):
+                        # the monitored metric comes from validation, which did not run in this epoch: there is no
+                        # new value to step the scheduler with
+                        continue
                     monitor_val = self._get_monitor_value(monitor_key)
                     if monitor_val is None:
                         if config.strict:
@@ -520,6 +533,14 @@ class _TrainingEpochLoop(loops._Loop):
         # this is a separate method to aid in testing
         return self.trainer.callback_metrics.get(key)
 
+    def _logged_in_training_epoch(self, key: str) -> bool:
+        """Whether ``key`` was logged from the training loop in the current epoch."""
+        results = self._results
+        return any(
+            key in (*results._forked_name(metric, on_step=True), *results._forked_name(metric, on_step=False))
+            for _, metric in results.valid_items()
+        )
+
     def _should_check_val_epoch(self) -> bool:
         return self.trainer.enable_validation and (
             self.trainer.check_val_every_n_epoch is None
@@ -534,19 +555,24 @@ class _TrainingEpochLoop(loops._Loop):
         # val_check_batch is inf for iterable datasets with no length defined
         is_infinite_dataset = self.trainer.val_check_batch == float("inf")
         is_last_batch = self.batch_progress.is_last_batch
+        should_check_val = False
         if is_last_batch and (is_infinite_dataset or isinstance(data_fetcher, _DataLoaderIterDataFetcher)):
-            return True
-
-        if self.trainer.should_stop and self.trainer.fit_loop._can_stop_early:
+            should_check_val = True
+        elif self.trainer.should_stop and self.trainer.fit_loop._can_stop_early:
             # allow validation if requesting to stop early through `Trainer.should_stop` (e.g. by early stopping)
             # and when the loop allows to stop (min_epochs/steps met)
-            return True
+            should_check_val = True
 
         interval = self.trainer._val_check_time_interval
         if interval is not None:
-            now = time.monotonic()
-            # if time’s up → tell Trainer to validate
-            return now - self.trainer._last_val_time >= interval
+            if not should_check_val:
+                now = time.monotonic()
+                # if time’s up → tell Trainer to validate
+                should_check_val = now - self.trainer._last_val_time >= interval
+            return bool(self.trainer.strategy.broadcast(should_check_val))
+
+        if should_check_val:
+            return True
         # TODO: let training/eval loop handle logic around limit_*_batches and val_check_batch
         is_val_check_batch = is_last_batch
         if isinstance(self.trainer.limit_train_batches, int) and is_infinite_dataset:

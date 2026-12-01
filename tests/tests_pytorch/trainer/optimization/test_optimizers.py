@@ -165,8 +165,10 @@ def test_reducelronplateau_scheduling(tmp_path):
     )
 
 
-def test_reducelronplateau_with_check_val_every_n_epoch(tmp_path):
-    """Test that ReduceLROnPlateau works correctly when validation runs every N epochs."""
+@pytest.mark.parametrize(("monitor", "expected_steps"), [("val/loss", 2), ("train/loss", 4)])
+def test_reducelronplateau_with_check_val_every_n_epoch(tmp_path, monitor, expected_steps):
+    """Test that ``ReduceLROnPlateau`` is only stepped in epochs that produced a new value of the monitored metric
+    when validation does not run every epoch."""
 
     class TestModel(BoringModel):
         def training_step(self, batch, batch_idx):
@@ -175,33 +177,29 @@ def test_reducelronplateau_with_check_val_every_n_epoch(tmp_path):
             return loss
 
         def validation_step(self, batch, batch_idx):
-            loss = super().validation_step(batch, batch_idx)["x"]
-            self.log("val/loss", loss)
-            return loss
+            self.log("val/loss", super().validation_step(batch, batch_idx)["x"])
 
         def configure_optimizers(self):
             optimizer = optim.Adam(self.parameters())
-            return {
-                "optimizer": optimizer,
-                "lr_scheduler": {
-                    "scheduler": optim.lr_scheduler.ReduceLROnPlateau(optimizer),
-                    "monitor": "val/loss",
-                },
-            }
+            scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer)
+            return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "monitor": monitor}}
 
     model = TestModel()
-    # Validation runs every 2 epochs, but scheduler should only update on validation epochs
     trainer = Trainer(
         default_root_dir=tmp_path,
-        max_epochs=3,
+        max_epochs=4,
         limit_train_batches=2,
         limit_val_batches=2,
         check_val_every_n_epoch=2,
+        logger=False,
+        enable_checkpointing=False,
         enable_progress_bar=False,
         enable_model_summary=False,
     )
-    # This should not raise an error about missing val/loss metric
-    trainer.fit(model)
+    with mock.patch.object(optim.lr_scheduler.ReduceLROnPlateau, "step") as step_mock:
+        # must not raise because `val/loss` is missing in the epochs without validation
+        trainer.fit(model)
+    assert step_mock.call_count == expected_steps
 
 
 def test_optimizer_return_options(tmp_path):
@@ -509,6 +507,31 @@ def test_lr_scheduler_epoch_step_frequency(mocked_sched, check_val_every_n_epoch
     )
     trainer.fit(model)
     assert mocked_sched.call_count == expected_steps
+
+
+def test_lr_scheduler_step_frequency_across_epochs(tmp_path):
+    class TestModel(BoringModel):
+        def configure_optimizers(self):
+            optimizer = torch.optim.SGD(self.parameters(), lr=1.0)
+            scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.5)
+            return {
+                "optimizer": optimizer,
+                "lr_scheduler": {"scheduler": scheduler, "interval": "step", "frequency": 3},
+            }
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        devices=1,
+        limit_train_batches=2,
+        limit_val_batches=0,
+        max_epochs=3,
+        enable_progress_bar=False,
+        logger=False,
+    )
+    trainer.fit(TestModel())
+
+    assert trainer.optimizers[0].param_groups[0]["lr"] == 0.25
 
 
 @pytest.mark.parametrize(("every_n_train_steps", "epoch_interval"), [(None, True), (2, False), (2, True)])
