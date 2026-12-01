@@ -22,10 +22,9 @@ import torch
 from torch.nn.parallel import DistributedDataParallel
 
 from lightning.fabric.plugins import DoublePrecision, HalfPrecision, Precision
-from lightning.fabric.plugins.environments import LightningEnvironment
+from lightning.fabric.plugins.environments import LightningEnvironment, TorchElasticEnvironment
 from lightning.fabric.strategies import DDPStrategy
 from lightning.fabric.strategies.ddp import _DDPBackwardSyncControl
-from lightning.fabric.utilities.imports import _TORCH_GREATER_EQUAL_2_3
 from tests_fabric.helpers.runif import RunIf
 
 
@@ -171,11 +170,12 @@ def test_set_timeout(init_process_group_mock):
     process_group_backend = strategy._get_process_group_backend()
     global_rank = strategy.cluster_environment.global_rank()
     world_size = strategy.cluster_environment.world_size()
-    kwargs = {}
-    if _TORCH_GREATER_EQUAL_2_3:
-        kwargs["device_id"] = strategy.root_device if strategy.root_device.type != "cpu" else None
     init_process_group_mock.assert_called_with(
-        process_group_backend, rank=global_rank, world_size=world_size, timeout=test_timedelta, **kwargs
+        process_group_backend,
+        rank=global_rank,
+        world_size=world_size,
+        timeout=test_timedelta,
+        device_id=None,
     )
 
 
@@ -191,11 +191,12 @@ def test_device_id_passed_for_cuda_devices(init_process_group_mock):
     process_group_backend = cpu_strategy._get_process_group_backend()
     global_rank = cpu_strategy.cluster_environment.global_rank()
     world_size = cpu_strategy.cluster_environment.world_size()
-    kwargs = {}
-    if _TORCH_GREATER_EQUAL_2_3:
-        kwargs["device_id"] = cpu_strategy.root_device if cpu_strategy.root_device.type != "cpu" else None
     init_process_group_mock.assert_called_with(
-        process_group_backend, rank=global_rank, world_size=world_size, timeout=cpu_strategy._timeout, **kwargs
+        process_group_backend,
+        rank=global_rank,
+        world_size=world_size,
+        timeout=cpu_strategy._timeout,
+        device_id=None,
     )
 
     init_process_group_mock.reset_mock()
@@ -210,13 +211,28 @@ def test_device_id_passed_for_cuda_devices(init_process_group_mock):
     process_group_backend = cuda_strategy._get_process_group_backend()
     global_rank = cuda_strategy.cluster_environment.global_rank()
     world_size = cuda_strategy.cluster_environment.world_size()
-    kwargs = {}
-    if _TORCH_GREATER_EQUAL_2_3:
-        kwargs["device_id"] = cuda_strategy.root_device if cuda_strategy.root_device.type != "cpu" else None
     init_process_group_mock.assert_called_with(
         process_group_backend,
         rank=global_rank,
         world_size=world_size,
         timeout=cuda_strategy._timeout,
-        **kwargs,
+        device_id=cuda_device,
     )
+
+
+def test_ddp_distributed_sampler_kwargs_uses_world_size(monkeypatch):
+    """``num_replicas`` is the actual world size, not ``num_nodes * num_processes`` (#19898)."""
+    # e.g. torchrun over two nodes holding 2 and 1 devices: `num_nodes * num_processes` would report 4 here,
+    # while the true world size is 3.
+    monkeypatch.setenv("WORLD_SIZE", "3")
+    monkeypatch.setenv("RANK", "0")
+    monkeypatch.setenv("LOCAL_RANK", "0")
+    monkeypatch.setenv("MASTER_ADDR", "127.0.0.1")
+    monkeypatch.setenv("MASTER_PORT", "12345")
+    strategy = DDPStrategy(
+        parallel_devices=[torch.device("cpu")] * 2,
+        cluster_environment=TorchElasticEnvironment(),
+    )
+    strategy.num_nodes = 2
+
+    assert strategy.distributed_sampler_kwargs == {"num_replicas": 3, "rank": 0}

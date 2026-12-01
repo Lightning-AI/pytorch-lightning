@@ -11,8 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import errno
 import io
 import os
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -162,6 +164,137 @@ def test_atomic_save_uses_write_for_local(tmp_path):
     assert filepath.exists()
     loaded = torch.load(filepath, weights_only=True)
     torch.testing.assert_close(loaded["key"], checkpoint["key"])
+
+
+def test_atomic_save_local_stages_next_to_destination(tmp_path, monkeypatch):
+    """Regression for #21253: local checkpoints must stage in the destination dir, not $TMPDIR.
+
+    Setups with a small $TMPDIR (SLURM, HPC clusters) hit "no space left on device" when a
+    large checkpoint is staged there. Stage next to the destination instead. Detected by
+    instrumenting ``tempfile.mkstemp`` — the staging directory is observable mid-write, not
+    after, because a successful transaction cleans the staging file up on commit. Paths are
+    resolved before comparison so this doesn't false-fail on macOS where /tmp is a symlink to
+    /private/tmp.
+
+    """
+    sentinel_tmpdir = (tmp_path / "sentinel_tmpdir").resolve()
+    dest_dir = (tmp_path / "destination").resolve()
+    sentinel_tmpdir.mkdir()
+    dest_dir.mkdir()
+
+    monkeypatch.setenv("TMPDIR", str(sentinel_tmpdir))
+    monkeypatch.setattr(tempfile, "tempdir", str(sentinel_tmpdir))
+
+    real_mkstemp = tempfile.mkstemp
+    staged_parents = []
+
+    def traced_mkstemp(*args, **kwargs):
+        fd, name = real_mkstemp(*args, **kwargs)
+        staged_parents.append(Path(name).resolve().parent)
+        return fd, name
+
+    monkeypatch.setattr(tempfile, "mkstemp", traced_mkstemp)
+
+    filepath = dest_dir / "checkpoint.ckpt"
+    _atomic_save({"key": torch.tensor([1, 2, 3])}, filepath)
+
+    assert filepath.exists()
+    assert sentinel_tmpdir not in staged_parents, f"mkstemp staged through $TMPDIR: {staged_parents}"
+    assert dest_dir in staged_parents, f"mkstemp did not stage in destination dir: {staged_parents}"
+
+
+def test_atomic_save_local_cleans_up_staging_on_failure(tmp_path):
+    """If the rename fails, the staging file must not leak in the destination dir.
+
+    Patches os.replace to fail so we can observe what happens after a successful write but a failed rename — the
+    destination should not exist and the destination dir should be empty (i.e. no staging file under any naming
+    convention).
+
+    """
+    filepath = tmp_path / "checkpoint.ckpt"
+
+    with (
+        mock.patch("lightning.fabric.utilities.cloud_io.os.replace", side_effect=OSError("boom")),
+        pytest.raises(OSError, match="boom"),
+    ):
+        _atomic_save({"key": torch.tensor([1, 2, 3])}, filepath)
+
+    assert not filepath.exists()
+    assert list(tmp_path.iterdir()) == [], f"unexpected files left after failed save: {list(tmp_path.iterdir())}"
+
+
+def test_atomic_save_local_preserves_existing_on_failure(tmp_path):
+    """The atomicity guarantee: a failed save must not corrupt or destroy a prior checkpoint.
+
+    The most important property of _atomic_save. Writes a baseline checkpoint, then attempts a
+    save that fails at the rename step, then asserts the original bytes are still on disk
+    untouched.
+    """
+    filepath = tmp_path / "checkpoint.ckpt"
+    _atomic_save({"key": torch.tensor([0, 0, 0])}, filepath)
+    original_bytes = filepath.read_bytes()
+
+    with (
+        mock.patch("lightning.fabric.utilities.cloud_io.os.replace", side_effect=OSError("boom")),
+        pytest.raises(OSError, match="boom"),
+    ):
+        _atomic_save({"key": torch.tensor([42, 42, 42])}, filepath)
+
+    assert filepath.read_bytes() == original_bytes
+    assert [p for p in tmp_path.iterdir() if p != filepath] == []
+
+
+def test_atomic_save_local_missing_parent_raises(tmp_path):
+    """Parent directories are not auto-created — locks in current behavior.
+
+    Lightning's checkpoint code creates dirs upstream (ModelCheckpoint.setup); a future refactor silently creating them
+    here would mask caller bugs.
+
+    """
+    filepath = tmp_path / "missing" / "checkpoint.ckpt"
+
+    with pytest.raises(FileNotFoundError):
+        _atomic_save({"key": torch.tensor([1, 2, 3])}, filepath)
+
+    assert not filepath.exists()
+    assert not filepath.parent.exists()
+
+
+def test_atomic_save_permission_error_propagation():
+    """Test that _atomic_save propagates PermissionError if it is not an EXDEV error."""
+    checkpoint = {"key": torch.tensor([1, 2, 3])}
+    filepath = "memory://checkpoint.ckpt"
+
+    mock_fs = mock.MagicMock()
+    mock_fs.open.side_effect = PermissionError("Permission denied")
+    mock_fs.pipe.side_effect = PermissionError("Permission denied")
+
+    with (
+        mock.patch("fsspec.core.url_to_fs", return_value=(mock_fs, "checkpoint.ckpt")),
+        pytest.raises(PermissionError, match="Permission denied"),
+    ):
+        _atomic_save(checkpoint, filepath)
+
+
+def test_atomic_save_exdev_to_runtime_error():
+    """Test that _atomic_save maps PermissionError with EXDEV context to RuntimeError."""
+    checkpoint = {"key": torch.tensor([1, 2, 3])}
+    filepath = "memory://checkpoint.ckpt"
+
+    mock_fs = mock.MagicMock()
+
+    os_error = OSError(errno.EXDEV, "Cross-device link")
+    permission_error = PermissionError("Permission denied")
+    permission_error.__context__ = os_error
+
+    mock_fs.open.side_effect = permission_error
+    mock_fs.pipe.side_effect = permission_error
+
+    with (
+        mock.patch("fsspec.core.url_to_fs", return_value=(mock_fs, "checkpoint.ckpt")),
+        pytest.raises(RuntimeError, match="Upgrade fsspec to enable cross-device local checkpoints"),
+    ):
+        _atomic_save(checkpoint, filepath)
 
 
 def test_resolve_path_local_vs_remote(tmp_path):
