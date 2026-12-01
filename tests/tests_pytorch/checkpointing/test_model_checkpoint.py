@@ -2065,18 +2065,26 @@ def test_find_last_checkpoints(name, extension, folder_contents, expected, tmp_p
     assert files == {str(tmp_path / p) for p in expected}
 
 
-def test_find_last_checkpoints_remote_keeps_protocol():
+@pytest.mark.parametrize(
+    ("dirpath", "trainer_kwargs", "expected_dir"),
+    [
+        ("memory://find_last_remote", {}, "/find_last_remote"),
+        # without a `dirpath`, the directory is derived from the trainer and may be remote too
+        (None, {"default_root_dir": "memory://find_last_root", "logger": False}, "/find_last_root/checkpoints"),
+    ],
+)
+def test_find_last_checkpoints_remote_keeps_protocol(dirpath, trainer_kwargs, expected_dir):
     """The paths returned for a remote dirpath must still resolve to the remote filesystem."""
     fs = fsspec.filesystem("memory")
-    fs.mkdirs("/find_last_remote", exist_ok=True)
+    fs.mkdirs(expected_dir, exist_ok=True)
     for name in ("last.ckpt", "epoch=0-step=1.ckpt"):
-        with fs.open(f"/find_last_remote/{name}", "wb") as file:
+        with fs.open(f"{expected_dir}/{name}", "wb") as file:
             file.write(b"")
 
-    callback = ModelCheckpoint(dirpath="memory://find_last_remote")
-    files = callback._find_last_checkpoints(Trainer())
+    callback = ModelCheckpoint(dirpath=dirpath)
+    files = callback._find_last_checkpoints(Trainer(**trainer_kwargs))
 
-    assert files == {"memory:///find_last_remote/last.ckpt"}
+    assert files == {f"memory://{expected_dir}/last.ckpt"}
     # this is what the checkpoint connector does with them
     assert all(get_filesystem(path).exists(path) for path in files)
 
