@@ -1698,8 +1698,8 @@ def test_ckpt_version_after_rerun_new_trainer(tmp_path):
 
 
 def test_model_checkpoint_reused_for_new_run_follows_logger(tmp_path):
-    """Test that a callback without ``dirpath`` that is reused in a new run saves into the new run's directory and
-    does not compare against the scores of the previous run."""
+    """Test that a callback without ``dirpath`` that is reused in a new run saves into the new run's directory and does
+    not compare against the scores of the previous run."""
 
     class ScoreModel(BoringModel):
         def __init__(self, score):
