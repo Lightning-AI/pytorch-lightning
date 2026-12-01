@@ -12,19 +12,22 @@ Track and Visualize Experiments (advanced)
 ****************************
 Change progress bar defaults
 ****************************
-To change the default values (ie: version number) shown in the progress bar, override the :meth:`~lightning.pytorch.callbacks.progress.progress_bar.ProgressBar.get_metrics` method in your logger.
+To change the default values (ie: version number) shown in the progress bar, override the :meth:`~lightning.pytorch.callbacks.progress.progress_bar.ProgressBar.get_metrics` method in your progress bar.
 
 .. code-block:: python
 
-    from lightning.pytorch.callbacks.progress import Tqdm
+    from lightning.pytorch.callbacks import TQDMProgressBar
 
 
-    class CustomProgressBar(Tqdm):
+    class CustomProgressBar(TQDMProgressBar):
         def get_metrics(self, *args, **kwargs):
             # don't show the version number
-            items = super().get_metrics()
+            items = super().get_metrics(*args, **kwargs)
             items.pop("v_num", None)
             return items
+
+
+    trainer = Trainer(callbacks=[CustomProgressBar()])
 
 ----
 
