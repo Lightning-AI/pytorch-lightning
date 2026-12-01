@@ -167,8 +167,8 @@ def test_reducelronplateau_scheduling(tmp_path):
 
 @pytest.mark.parametrize(("monitor", "expected_steps"), [("val/loss", 2), ("train/loss", 4)])
 def test_reducelronplateau_with_check_val_every_n_epoch(tmp_path, monitor, expected_steps):
-    """Test that ``ReduceLROnPlateau`` is only stepped in epochs that produced a new value of the monitored metric
-    when validation does not run every epoch."""
+    """Test that ``ReduceLROnPlateau`` is only stepped in epochs that produced a new value of the monitored metric when
+    validation does not run every epoch."""
 
     class TestModel(BoringModel):
         def training_step(self, batch, batch_idx):
