@@ -37,7 +37,6 @@ ci:
 docs:
   - changed-files:
       - any-glob-to-any-file:
-          - ".github/workflows/docs-build.yml"
           - "docs/**"
           - "requirements/docs.txt"
           - "requirements/*/docs.txt"
@@ -53,12 +52,6 @@ package:
           - "src/lightning/*/__version__.py"
           - "src/lightning_fabric/*"
           - "src/pytorch_lightning/*"
-
-dockers:
-  - changed-files:
-      - any-glob-to-any-file:
-          - "dockers/**"
-          - ".github/workflows/docker-build.yml"
 
 dependencies:
   - changed-files:

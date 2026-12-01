@@ -14,8 +14,10 @@
 import inspect
 import os
 import sys
+import warnings
 from collections.abc import Iterable
 from functools import partial, update_wrapper
+from pathlib import Path
 from types import MethodType
 from typing import Any, Callable, Optional, TypeVar, Union
 
@@ -35,7 +37,11 @@ from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.model_helpers import is_overridden
 from lightning.pytorch.utilities.rank_zero import rank_zero_warn
 
-_JSONARGPARSE_SIGNATURES_AVAILABLE = RequirementCache("jsonargparse[signatures]>=4.27.7")
+_JSONARGPARSE_SIGNATURES_AVAILABLE = RequirementCache("jsonargparse[jsonnet,signatures]>=4.39")
+# 4.50 deprecated `ArgumentParser.instantiate_classes` in favor of `instantiate`, and the `skip_none` argument of
+# `dump`/`save` in favor of `skip_unset`. A single gate covers both: `instantiate` already exists in 4.49, while
+# `skip_unset` does not and would be silently swallowed by `**kwargs` there.
+_JSONARGPARSE_GREATER_EQUAL_4_50 = RequirementCache("jsonargparse>=4.50.0")
 
 if _JSONARGPARSE_SIGNATURES_AVAILABLE:
     import docstring_parser
@@ -63,8 +69,24 @@ else:
 
 ModuleType = TypeVar("ModuleType")
 
+# both flags mean "drop entries whose value is unset", which for these parsers is `None`
+_KEEP_NONE_KWARGS: dict[str, bool] = {"skip_unset": False} if _JSONARGPARSE_GREATER_EQUAL_4_50 else {"skip_none": False}
+
+
+def _instantiate(parser: "ArgumentParser", cfg: "Namespace") -> "Namespace":
+    if _JSONARGPARSE_GREATER_EQUAL_4_50:
+        return parser.instantiate(cfg)
+    return parser.instantiate_classes(cfg)
+
 
 class ReduceLROnPlateau(torch.optim.lr_scheduler.ReduceLROnPlateau):
+    """Custom ReduceLROnPlateau scheduler that extends PyTorch's ReduceLROnPlateau.
+
+    This class adds a `monitor` attribute to the standard PyTorch ReduceLROnPlateau to specify which metric should be
+    tracked for learning rate adjustment.
+
+    """
+
     def __init__(self, optimizer: Optimizer, monitor: str, *args: Any, **kwargs: Any) -> None:
         super().__init__(optimizer, *args, **kwargs)
         self.monitor = monitor
@@ -193,7 +215,7 @@ class LightningArgumentParser(ArgumentParser):
         """Adds arguments from a learning rate scheduler class to a nested key of the parser.
 
         Args:
-            lr_scheduler_class: Any subclass of ``torch.optim.lr_scheduler.{_LRScheduler, ReduceLROnPlateau}``. Use
+            lr_scheduler_class: Any subclass of ``torch.optim.lr_scheduler.{LRScheduler, ReduceLROnPlateau}``. Use
                 tuple to allow subclasses.
             nested_key: Name of the nested namespace to store arguments.
             link_to: Dot notation of a parser key to set arguments or AUTOMATIC.
@@ -280,7 +302,11 @@ class SaveConfigCallback(Callback):
                 # but it hasn't logged anything at this point
                 fs.makedirs(log_dir, exist_ok=True)
                 self.parser.save(
-                    self.config, config_path, skip_none=False, overwrite=self.overwrite, multifile=self.multifile
+                    self.config,
+                    config_path,
+                    overwrite=self.overwrite,
+                    multifile=self.multifile,
+                    **_KEEP_NONE_KWARGS,
                 )
 
         if trainer.is_global_zero:
@@ -397,6 +423,7 @@ class LightningCLI:
         main_kwargs, subparser_kwargs = self._setup_parser_kwargs(self.parser_kwargs)
         self.setup_parser(run, main_kwargs, subparser_kwargs)
         self.parse_arguments(self.parser, args)
+        self._parse_ckpt_path()
 
         self.subcommand = self.config["subcommand"] if run else None
 
@@ -551,33 +578,62 @@ class LightningCLI:
         else:
             self.config = parser.parse_args(args)
 
+    def _parse_ckpt_path(self) -> None:
+        """If a checkpoint path is given, parse the hyperparameters from the checkpoint and update the config."""
+        if not self.config.get("subcommand"):
+            return
+        ckpt_path = self.config[self.config.subcommand].get("ckpt_path")
+        if ckpt_path and Path(ckpt_path).is_file():
+            ckpt = torch.load(ckpt_path, weights_only=True, map_location="cpu")
+            hparams = ckpt.get("hyper_parameters", {})
+            hparams.pop("_instantiator", None)
+            if not hparams:
+                return
+            if "_class_path" in hparams:
+                hparams = {
+                    "class_path": hparams.pop("_class_path"),
+                    "dict_kwargs": hparams,
+                }
+            hparams = {self.config.subcommand: {"model": hparams}}
+            try:
+                self.config = self.parser.parse_object(hparams, self.config)
+            except SystemExit:
+                sys.stderr.write("Parsing of ckpt_path hyperparameters failed!\n")
+                raise
+
     def _dump_config(self) -> None:
         if hasattr(self, "config_dump"):
             return
         self.config_dump = yaml.safe_load(
-            self.parser.dump(self.config, skip_link_targets=False, skip_none=False, format="yaml")
+            self.parser.dump(self.config, skip_link_targets=False, format="yaml", **_KEEP_NONE_KWARGS)
         )
         if "subcommand" in self.config:
             self.config_dump = self.config_dump[self.config.subcommand]
 
     def _add_instantiators(self) -> None:
-        self.parser.add_instantiator(
-            _InstantiatorFn(cli=self, key="model"),
-            _get_module_type(self._model_class),
-            subclasses=self.subclass_mode_model,
-        )
-        self.parser.add_instantiator(
-            _InstantiatorFn(cli=self, key="data"),
-            _get_module_type(self._datamodule_class),
-            subclasses=self.subclass_mode_data,
-        )
+        # the global `jsonargparse.add_instantiator` replacing this deprecated method registers process-wide, leaking
+        # into the parsers of every other `LightningCLI`, so the per-parser method is kept and its warning silenced
+        # TODO: revisit for jsonargparse v5.0, which removes the per-parser method
+        with warnings.catch_warnings():
+            # by category, since jsonargparse pairs the deprecation with a separate one-time banner warning
+            warnings.filterwarnings("ignore", category=DeprecationWarning)
+            self.parser.add_instantiator(
+                _InstantiatorFn(cli=self, key="model"),
+                _get_module_type(self._model_class),
+                subclasses=self.subclass_mode_model,
+            )
+            self.parser.add_instantiator(
+                _InstantiatorFn(cli=self, key="data"),
+                _get_module_type(self._datamodule_class),
+                subclasses=self.subclass_mode_data,
+            )
 
     def before_instantiate_classes(self) -> None:
         """Implement to run some code before instantiating the classes."""
 
     def instantiate_classes(self) -> None:
         """Instantiates the classes and sets their attributes."""
-        self.config_init = self.parser.instantiate_classes(self.config)
+        self.config_init = _instantiate(self.parser, self.config)
         self.datamodule = self._get(self.config_init, "data")
         self.model = self._get(self.config_init, "model")
         self._add_configure_optimizers_method_to_model(self.subcommand)
@@ -679,8 +735,8 @@ class LightningCLI:
                 f"`{self.__class__.__name__}.add_configure_optimizers_method_to_model` expects at most one optimizer "
                 f"and one lr_scheduler to be 'AUTOMATIC', but found {optimizers + lr_schedulers}. In this case the "
                 "user is expected to link the argument groups and implement `configure_optimizers`, see "
-                "https://lightning.ai/docs/pytorch/stable/common/lightning_cli.html"
-                "#optimizers-and-learning-rate-schedulers"
+                "https://lightning.ai/docs/pytorch/stable/cli/lightning_cli_advanced_3.html"
+                "#multiple-optimizers-and-schedulers"
             )
 
         optimizer_class = parser._optimizers[optimizers[0]][0]
@@ -870,5 +926,5 @@ def instantiate_module(class_type: type[ModuleType], config: dict[str, Any]) -> 
     else:
         parser.add_class_arguments(class_type, "module", fail_untyped=False)
     cfg = parser.parse_object({"module": config})
-    init = parser.instantiate_classes(cfg)
+    init = _instantiate(parser, cfg)
     return init.module

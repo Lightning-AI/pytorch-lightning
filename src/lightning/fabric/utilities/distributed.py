@@ -12,14 +12,12 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 
 import torch
 import torch.nn.functional as F
-from lightning_utilities.core.imports import package_available
 from torch import Tensor
 from torch.utils.data import Dataset, DistributedSampler, Sampler
 from typing_extensions import Self, TypeGuard, override
 
 from lightning.fabric.utilities.cloud_io import _is_local_file_protocol
 from lightning.fabric.utilities.data import _num_cpus_available
-from lightning.fabric.utilities.imports import _TORCH_GREATER_EQUAL_2_4
 from lightning.fabric.utilities.rank_zero import rank_zero_info
 from lightning.fabric.utilities.types import _PATH, ReduceOp
 
@@ -210,20 +208,6 @@ def _sync_ddp(result: Tensor, group: Optional[Any] = None, reduce_op: Optional[U
     else:
         op = reduce_op
 
-    # HPU doesn't support Long types, forcefully set it to float
-    # TODO: move this to the `lightning_habana` package
-    if (
-        package_available("habana_frameworks")
-        and os.environ.get("HCCL_DISTRIBUTED_BACKEND") == "1"
-        and result.type()
-        in (
-            "torch.LongTensor",
-            "torch.hpu.LongTensor",
-        )
-    ):
-        rank_zero_info("Long tensor unsupported on HPU, casting to float")
-        result = result.float()
-
     # Sync all processes before reduction
     torch.distributed.barrier(group=group)
     torch.distributed.all_reduce(result, op=op, group=group, async_op=False)
@@ -319,7 +303,11 @@ def _destroy_dist_connection() -> None:
 
 
 def _get_default_process_group_backend_for_device(device: torch.device) -> str:
-    return "nccl" if device.type == "cuda" else "gloo"
+    """Return corresponding distributed backend for a given device."""
+    device_backend_map = torch.distributed.Backend.default_device_backend_map
+    if device.type in device_backend_map:
+        return device_backend_map[device.type]
+    return "gloo"
 
 
 class _DatasetSamplerWrapper(Dataset):
@@ -383,6 +371,14 @@ class DistributedSamplerWrapper(DistributedSampler):
         self.dataset.reset()
         return (self.dataset[index] for index in super().__iter__())
 
+    @override
+    def set_epoch(self, epoch: int) -> None:
+        super().set_epoch(epoch)
+        # Forward set_epoch to the original sampler if it supports it
+        original_sampler = self.dataset._sampler
+        if hasattr(original_sampler, "set_epoch") and callable(original_sampler.set_epoch):
+            original_sampler.set_epoch(epoch)
+
 
 def _suggested_max_num_threads(num_processes: int = 1) -> int:
     if num_processes < 1:
@@ -434,8 +430,6 @@ class _InfiniteBarrier:
 
 
 def _is_dtensor(tensor: Tensor) -> TypeGuard["DTensor"]:
-    if _TORCH_GREATER_EQUAL_2_4:
-        from torch.distributed._tensor import DTensor
+    from torch.distributed._tensor import DTensor
 
-        return isinstance(tensor, DTensor)
-    return False
+    return isinstance(tensor, DTensor)

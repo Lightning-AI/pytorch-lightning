@@ -44,22 +44,21 @@ important to understand. The following order is always used:
 
     model = MyModel()
     callback = MyCallback()
-    trainer = Trainer(callbacks=[callback], logger=False, max_epochs=1)
+    trainer = Trainer(
+        callbacks=[callback],
+        logger=False,
+        max_epochs=1,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+    )
     trainer.fit(model)
 
 .. testoutput::
    :hide:
-   :options: +ELLIPSIS, +NORMALIZE_WHITESPACE
+   :options: +NORMALIZE_WHITESPACE
 
-    ┏━━━┳━━━━━━━┳━━━━━━━━┳━━━━━━━━┳━━━━━━━┳━━━━━━━┓
-    ┃   ┃ Name  ┃ Type   ┃ Params ┃ Mode  ┃ FLOPs ┃
-    ┡━━━╇━━━━━━━╇━━━━━━━━╇━━━━━━━━╇━━━━━━━╇━━━━━━━┩
-    │ 0 │ layer │ Linear │     66 │ train │     0 │
-    └───┴───────┴────────┴────────┴───────┴───────┘
-    ...
     Callback: Training is starting!
     Model: Training is starting!
-    Epoch 0/0  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 64/64 ...
 
 
 .. note::
@@ -83,12 +82,29 @@ with the source of each hook indicated:
     trainer.fit()
     │
     ├── setup(stage="fit")
-    │   └── [Callbacks only]
+    │   ├── [LightningDataModule]
+    │   ├── [Callbacks]
+    │   ├── [LightningModule]
+    │   ├── [LightningModule.configure_shared_model()]
+    │   ├── [LightningModule.configure_model()]
+    │   ├── Strategy.restore_checkpoint_before_setup
+    │   │   ├── [LightningModule.on_load_checkpoint()]
+    │   │   ├── [LightningModule.load_state_dict()]
+    │   │   ├── [LightningDataModule.load_state_dict()]
+    │   │   ├── [Callbacks.on_load_checkpoint()]
+    │   │   └── [Callbacks.load_state_dict()]
+    │   └── [Strategy]
     │
     ├── on_fit_start()
     │   ├── [Callbacks]
-    │   ├── [LightningModule]
-    │   └── [Strategy]
+    │   └── [LightningModule]
+    │
+    ├── Strategy.restore_checkpoint_after_setup
+    │   ├── [LightningModule.on_load_checkpoint()]
+    │   ├── [LightningModule.load_state_dict()]
+    │   ├── [LightningDataModule.load_state_dict()]
+    │   ├── [Callbacks.on_load_checkpoint()]
+    │   └── [Callbacks.load_state_dict()]
     │
     ├── on_sanity_check_start()
     │   ├── [Callbacks]
