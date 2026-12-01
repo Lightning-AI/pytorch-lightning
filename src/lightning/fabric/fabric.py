@@ -76,7 +76,7 @@ from lightning.fabric.wrappers import (
 )
 
 if TYPE_CHECKING:
-    from torch.optim.lr_scheduler import _LRScheduler
+    from torch.optim.lr_scheduler import LRScheduler
 
 
 def _do_nothing(*_: Any) -> None:
@@ -230,7 +230,7 @@ class Fabric:
         self,
         module: nn.Module,
         *optimizers: Optimizer,
-        scheduler: Optional["_LRScheduler"] = None,
+        scheduler: Optional["LRScheduler"] = None,
         move_to_device: bool = True,
         _reapply_compile: bool = True,
     ) -> Any:  # no specific return because the way we want our API to look does not play well with mypy
@@ -701,8 +701,22 @@ class Fabric:
             A tensor of the same shape as the input with values reduced pointwise across processes. The same is
             applied to tensors in a collection if a collection is given as input.
 
+        Raises:
+            RuntimeError: If a CPU tensor is passed while running on a non-CPU device. Move the tensor to
+                ``fabric.device`` before calling ``all_reduce``.
+
         """
         self._validate_launched()
+        if self.device.type != "cpu":
+
+            def _validate_tensor_device(tensor: Tensor) -> None:
+                if tensor.device.type == "cpu":
+                    raise RuntimeError(
+                        "`Fabric.all_reduce` received a CPU tensor while running on a non-CPU device. Move the tensor"
+                        " to fabric.device before calling all_reduce."
+                    )
+
+            apply_to_collection(data, Tensor, _validate_tensor_device)
         group = group if group is not None else torch.distributed.group.WORLD
         data = convert_to_tensors(data, device=self.device)
         return apply_to_collection(data, Tensor, self._strategy.all_reduce, group=group, reduce_op=reduce_op)
@@ -871,8 +885,10 @@ class Fabric:
         path: Union[str, Path],
         state: Optional[dict[str, Union[nn.Module, Optimizer, Any]]] = None,
         strict: bool = True,
+        *,
+        weights_only: Optional[bool] = None,
     ) -> dict[str, Any]:
-        """Load a checkpoint from a file and restore the state of objects (modules, optimizers, etc.)
+        """Load a checkpoint from a file and restore the state of objects (modules, optimizers, etc.).
 
         How and which processes load gets determined by the `strategy`.
         This method must be called on all processes!
@@ -881,7 +897,12 @@ class Fabric:
             path: A path to where the file is located.
             state: A dictionary of objects whose state will be restored in-place from the checkpoint path.
                 If no state is given, then the checkpoint will be returned in full.
-            strict: Whether to enforce that the keys in `state` match the keys in the checkpoint.
+            strict: Whether to enforce that the keys in ``state`` match the keys in the checkpoint.
+            weights_only: Defaults to ``None``. If ``True``, restricts loading to ``state_dicts`` of plain
+                ``torch.Tensor`` and other primitive types. If loading a checkpoint from a trusted source that contains
+                an ``nn.Module``, use ``weights_only=False``. If loading checkpoint from an untrusted source, we
+                recommend using ``weights_only=True``. For more information, please refer to the
+                `PyTorch Developer Notes on Serialization Semantics <https://docs.pytorch.org/docs/main/notes/serialization.html#id3>`_.
 
         Returns:
             The remaining items that were not restored into the given state dictionary. If no state dictionary is
@@ -899,7 +920,12 @@ class Fabric:
 
         """
         unwrapped_state = _unwrap_objects(state)
-        remainder = self._strategy.load_checkpoint(path=path, state=unwrapped_state, strict=strict)
+        remainder = self._strategy.load_checkpoint(
+            path=path,
+            state=unwrapped_state,
+            strict=strict,
+            weights_only=weights_only,
+        )
         self.barrier()
         if state is not None:
             # We need to unwrap objects (see above) but this creates a new dictionary. In-place updates
@@ -911,7 +937,14 @@ class Fabric:
                 state[k] = unwrapped_state[k]
         return remainder
 
-    def load_raw(self, path: Union[str, Path], obj: Union[nn.Module, Optimizer], strict: bool = True) -> None:
+    def load_raw(
+        self,
+        path: Union[str, Path],
+        obj: Union[nn.Module, Optimizer],
+        strict: bool = True,
+        *,
+        weights_only: Optional[bool] = None,
+    ) -> None:
         """Load the state of a module or optimizer from a single state-dict file.
 
         Use this for loading a raw PyTorch model checkpoint created without Fabric.
@@ -923,10 +956,15 @@ class Fabric:
             obj: A :class:`~torch.nn.Module` or :class:`~torch.optim.Optimizer` instance.
             strict: Whether to enforce that the keys in the module's state-dict match the keys in the checkpoint.
                 Does not apply to optimizers.
+            weights_only: Defaults to ``None``. If ``True``, restricts loading to ``state_dicts`` of plain
+                ``torch.Tensor`` and other primitive types. If loading a checkpoint from a trusted source that contains
+                an ``nn.Module``, use ``weights_only=False``. If loading checkpoint from an untrusted source, we
+                recommend using ``weights_only=True``. For more information, please refer to the
+                `PyTorch Developer Notes on Serialization Semantics <https://docs.pytorch.org/docs/main/notes/serialization.html#id3>`_.
 
         """
         obj = _unwrap_objects(obj)
-        self._strategy.load_checkpoint(path=path, state=obj, strict=strict)
+        self._strategy.load_checkpoint(path=path, state=obj, strict=strict, weights_only=weights_only)
 
     def launch(self, function: Callable[["Fabric"], Any] = _do_nothing, *args: Any, **kwargs: Any) -> Any:
         """Launch and initialize all the processes needed for distributed execution.
