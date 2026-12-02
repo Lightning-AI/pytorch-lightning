@@ -511,6 +511,43 @@ def test_lr_finder_callback_val_batches(tmp_path):
     assert trainer.num_val_batches[0] != num_lr_tuner_training_steps
 
 
+def test_lr_finder_callback_in_the_middle_of_training(tmp_path):
+    """Test that the search is not stopped at its first step when it does not start at global step 0."""
+
+    class TestModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.lr = 0.1
+
+        def training_step(self, batch, batch_idx):
+            # a constant loss never diverges
+            return self(batch).sum() * 0 + 1.0
+
+    class MidTrainingLearningRateFinder(LearningRateFinder):
+        def on_fit_start(self, trainer, pl_module):
+            pass
+
+        def on_train_epoch_start(self, trainer, pl_module):
+            if trainer.current_epoch == 1:
+                self.lr_find(trainer, pl_module)
+
+    lr_finder = MidTrainingLearningRateFinder(num_training_steps=5, update_attr=False)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=3,
+        limit_train_batches=5,
+        limit_val_batches=0,
+        callbacks=[lr_finder],
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(TestModel())
+
+    assert len(lr_finder.optimal_lr.results["lr"]) == 5
+
+
 def test_lr_finder_training_step_none_output(tmp_path):
     # add some nans into the skipped steps (first 10) but also into the steps used to compute the lr
     none_steps = [5, 12, 17]
