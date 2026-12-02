@@ -1564,7 +1564,8 @@ class Trainer:
     def global_step(self) -> int:
         """The number of optimizer steps taken (does not reset each epoch).
 
-        This includes multiple optimizers (if enabled).
+        This includes multiple optimizers (if enabled). In manual optimization, an optimizer can be excluded from the
+        count by returning it from ``configure_optimizers`` in a dictionary with ``"increments_global_step": False``.
 
         """
         return self.fit_loop.epoch_loop.global_step

@@ -27,7 +27,7 @@ import lightning.pytorch as pl
 from lightning.fabric.utilities.types import Optimizable, _Stateful
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.model_helpers import is_overridden
-from lightning.pytorch.utilities.rank_zero import rank_zero_warn
+from lightning.pytorch.utilities.rank_zero import rank_zero_info, rank_zero_warn
 from lightning.pytorch.utilities.signature_utils import is_param_in_hook_signature
 from lightning.pytorch.utilities.types import LRSchedulerConfig, LRSchedulerTypeTuple
 
@@ -192,6 +192,7 @@ def _init_optimizers_and_lr_schedulers(
         else _configure_schedulers_manual_opt(lr_schedulers)
     )
     _validate_multiple_optimizers_support(optimizers, model)
+    _configure_global_step_increments(optim_conf, optimizers, model)
     _validate_optimizers_attached(optimizers, lr_scheduler_configs)
     _validate_scheduler_api(lr_scheduler_configs, model)
     return optimizers, lr_scheduler_configs
@@ -245,6 +246,39 @@ def _configure_optimizers(
             ' * {"optimizer": `Optimizer`, (optional) "lr_scheduler": `LRScheduler`}\n'
         )
     return optimizers, lr_schedulers, monitor
+
+
+def _configure_global_step_increments(optim_conf: Any, optimizers: list, model: "pl.LightningModule") -> None:
+    """Reads the ``"increments_global_step"`` key of the optimizer dictionaries and tells the manual optimization loop
+    which optimizers do not count towards ``trainer.global_step``."""
+    optim_dicts = [optim_conf] if isinstance(optim_conf, dict) else optim_conf
+    if not isinstance(optim_dicts, (list, tuple)) or not all(isinstance(d, dict) for d in optim_dicts):
+        optim_dicts = []
+    is_set = any("increments_global_step" in d for d in optim_dicts)
+    excluded = {idx for idx, d in enumerate(optim_dicts) if not d.get("increments_global_step", True)}
+
+    if model.automatic_optimization:
+        if is_set:
+            rank_zero_warn(
+                'The `"increments_global_step"` key in the optimizer configuration only applies to manual optimization'
+                " and will be ignored.",
+                category=RuntimeWarning,
+            )
+        excluded = set()
+    elif excluded and len(excluded) == len(optimizers):
+        raise MisconfigurationException(
+            'All optimizers returned from `configure_optimizers` set `"increments_global_step": False`, so'
+            " `trainer.global_step` would never increase. At least one optimizer needs to increment it."
+        )
+    elif len(optimizers) > 1 and not is_set:
+        rank_zero_info(
+            f"You are using manual optimization with {len(optimizers)} optimizers. `trainer.global_step` increases"
+            " with every `optimizer.step()` call of any of them, which affects everything that reads it, such as"
+            " `min_steps`, `max_steps` and `ModelCheckpoint(every_n_train_steps=...)`."
+            ' To exclude an optimizer from the count, return `{"optimizer": optimizer, "increments_global_step":'
+            " False}` for it from `configure_optimizers`."
+        )
+    model.trainer.fit_loop.epoch_loop.manual_optimization._optimizers_excluded_from_global_step = excluded
 
 
 def _configure_schedulers_automatic_opt(schedulers: list, monitor: Optional[str]) -> list[LRSchedulerConfig]:
@@ -372,7 +406,7 @@ def _validate_optimizers_attached(optimizers: list[Optimizer], lr_scheduler_conf
 
 
 def _validate_optim_conf(optim_conf: dict[str, Any]) -> None:
-    valid_keys = {"optimizer", "lr_scheduler", "monitor"}
+    valid_keys = {"optimizer", "lr_scheduler", "monitor", "increments_global_step"}
     extra_keys = optim_conf.keys() - valid_keys
     if extra_keys:
         rank_zero_warn(
