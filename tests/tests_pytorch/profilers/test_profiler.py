@@ -417,6 +417,16 @@ def test_advanced_profiler_nested(advanced_profiler):
         pass  # Should not raise ValueError
 
 
+def test_profiler_profile_context_handles_start_failure():
+    """Ensure stop() is not invoked if start() failed, preventing secondary ValueError."""
+    profiler = SimpleProfiler()
+    with pytest.raises(ValueError, match="Attempted to start duplicate which has already started"):
+        with profiler.profile("duplicate"):
+            with profiler.profile("duplicate"):
+                pass
+
+
+
 @pytest.fixture
 def pytorch_profiler(tmp_path):
     return PyTorchProfiler(dirpath=tmp_path, filename="profiler")
