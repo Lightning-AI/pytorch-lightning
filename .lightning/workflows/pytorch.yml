@@ -10,10 +10,10 @@ image: "nvidia/cuda:13.0.3-devel-ubuntu22.04"
 parametrize:
   matrix: {}
   include:
-    # note that this also sets oldest requirements which are linked to Python == 3.10
+    # note that this also sets oldest requirements which are linked to Python == 3.11
     - image: "nvidia/cuda:12.6.3-devel-ubuntu22.04"
       PACKAGE_NAME: "pytorch"
-      python_version: "3.10"
+      python_version: "3.11"
 
     - PACKAGE_NAME: "pytorch"
       python_version: "3.12"
@@ -89,7 +89,7 @@ run: |
   echo "collecting coverage for: ${COVERAGE_SOURCE}"
 
   uv pip install -q fire wget packaging "lightning-utilities[cli]"
-  if [ "${python_version}" == "3.10" ]; then
+  if [ "${python_version}" == "3.11" ]; then
     echo "Set oldest versions"
     cd requirements/pytorch
     python -m lightning_utilities.cli requirements set-oldest --req_files "['base.txt', 'extra.txt', 'strategies.txt', 'examples.txt']"

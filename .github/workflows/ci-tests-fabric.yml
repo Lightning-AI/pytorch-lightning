@@ -40,9 +40,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04]
         config:
-          - { pkg-name: "lightning", python-version: "3.10", pytorch-version: "2.6" }
+          - { pkg-name: "lightning", python-version: "3.11", pytorch-version: "2.6" }
           - { pkg-name: "lightning", python-version: "3.13", pytorch-version: "2.13" }
-          - { pkg-name: "fabric", python-version: "3.10", pytorch-version: "2.6", requires: "oldest" }
+          - { pkg-name: "fabric", python-version: "3.11", pytorch-version: "2.6", requires: "oldest" }
           - { pkg-name: "fabric", python-version: "3.12", pytorch-version: "2.10" }
           - { pkg-name: "fabric", python-version: "3.13", pytorch-version: "2.13" }
         include:
