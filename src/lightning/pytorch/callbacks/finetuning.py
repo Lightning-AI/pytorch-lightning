@@ -33,6 +33,7 @@ import lightning.pytorch as pl
 from lightning.pytorch.callbacks.callback import Callback
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.imports import _TORCHVISION_AVAILABLE
+from lightning.pytorch.utilities.model_helpers import is_overridden
 from lightning.pytorch.utilities.rank_zero import rank_zero_warn
 
 if not _TORCHVISION_AVAILABLE:
@@ -290,8 +291,6 @@ class BaseFinetuning(Callback):
 
     @override
     def setup(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule", stage: str) -> None:
-        self.freeze_before_training(pl_module)
-
         from lightning.pytorch.strategies import DeepSpeedStrategy
 
         if isinstance(trainer.strategy, DeepSpeedStrategy):
@@ -299,6 +298,22 @@ class BaseFinetuning(Callback):
                 "The Finetuning callback does not support running with the DeepSpeed strategy."
                 " Choose a different strategy or disable the callback."
             )
+
+        if not is_overridden("configure_model", pl_module):
+            self.freeze_before_training(pl_module)
+            return
+
+        # The layers may only be created in `configure_model`, which runs after this hook and before the optimizers
+        # are created. Freeze right after it instead.
+        configure_model = pl_module.configure_model
+
+        def configure_model_and_freeze() -> None:
+            # drop this wrapper again, so the module is left with its own method
+            pl_module.__dict__.pop("configure_model", None)
+            configure_model()
+            self.freeze_before_training(pl_module)
+
+        pl_module.configure_model = configure_model_and_freeze  # type: ignore[method-assign]
 
     @staticmethod
     def _apply_mapping_to_param_groups(param_groups: list[dict[str, Any]], mapping: dict) -> list[dict[str, Any]]:
