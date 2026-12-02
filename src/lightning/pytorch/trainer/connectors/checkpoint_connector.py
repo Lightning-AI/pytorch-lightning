@@ -174,8 +174,16 @@ class _CheckpointConnector:
                         f'You cannot execute `.{fn}(ckpt_path="best")` with `fast_dev_run=True`.'
                         f" Please pass an exact checkpoint path to `.{fn}(ckpt_path=...)`"
                     )
+                if getattr(self.trainer.checkpoint_callback, "save_top_k", None) == 0:
+                    raise ValueError(
+                        f'`.{fn}(ckpt_path="best")` is set but `ModelCheckpoint` is not configured to save the best'
+                        " model."
+                    )
                 raise ValueError(
-                    f'`.{fn}(ckpt_path="best")` is set but `ModelCheckpoint` is not configured to save the best model.'
+                    f'`.{fn}(ckpt_path="best")` is set but the `ModelCheckpoint` callback has no best model path.'
+                    " The path is only tracked in memory while fitting, so it is unknown if `.fit()` did not run in"
+                    " the current session (even if checkpoints exist on disk) or did not save a checkpoint."
+                    f" Please pass the path of the checkpoint to load: `.{fn}(ckpt_path=...)`"
                 )
             # load best weights
             ckpt_path = getattr(self.trainer.checkpoint_callback, "best_model_path", None)
