@@ -132,9 +132,6 @@ class MixedPrecision(Precision):
                 f"The current optimizer, {type(optimizer).__qualname__}, does not allow for gradient clipping"
                 " because it performs unscaling of gradients internally. HINT: Are you using a 'fused' optimizer?"
             )
-        if clip_val > 0:
-            # In manual optimization, the user clips before `optimizer.step()`, where the gradients are still scaled.
-            self.unscale_gradients(optimizer)
         super().clip_gradients(optimizer=optimizer, clip_val=clip_val, gradient_clip_algorithm=gradient_clip_algorithm)
 
     @override
@@ -144,7 +141,7 @@ class MixedPrecision(Precision):
         The scaler allows it only once per step.
 
         """
-        if self.scaler is None or id(optimizer) in self._unscaled_optimizers:
+        if self.scaler is None or _optimizer_handles_unscaling(optimizer) or id(optimizer) in self._unscaled_optimizers:
             return
         self.scaler.unscale_(optimizer)
         self._unscaled_optimizers.add(id(optimizer))

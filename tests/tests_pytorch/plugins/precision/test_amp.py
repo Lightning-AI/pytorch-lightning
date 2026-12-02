@@ -18,6 +18,8 @@ import torch
 from torch import nn
 from torch.optim import Optimizer
 
+from lightning.pytorch import Trainer
+from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.plugins import MixedPrecision
 from lightning.pytorch.utilities import GradClipAlgorithmType
 from lightning.pytorch.utilities.imports import _TORCH_GREATER_EQUAL_2_11
@@ -64,22 +66,42 @@ def test_clip_gradients():
     precision.clip_grad_by_norm.assert_called_once()
 
 
-def test_clip_gradients_unscales_once_per_step():
-    """Test that clipping before the optimizer step, as in manual optimization, unscales the gradients first, and that
-    the optimizer step does not unscale them a second time."""
-    optimizer = Mock(spec=Optimizer)
-    scaler = Mock()
-    precision = MixedPrecision(precision="16-mixed", device="cuda:0", scaler=scaler)
-    precision.clip_grad_by_norm = Mock()
-    precision._after_closure = Mock()
-    precision._scaler_step = Mock()
-    model = Mock(automatic_optimization=False)
+def test_clip_gradients_in_manual_optimization(tmp_path):
+    """Test that ``LightningModule.clip_gradients`` clips the unscaled gradients in manual optimization, and that the
+    optimizer step does not unscale them a second time."""
 
-    for step in (1, 2):
-        precision.clip_gradients(optimizer, clip_val=1.0)
-        assert scaler.unscale_.call_count == step
-        precision.optimizer_step(optimizer, model, closure=Mock(return_value=None))
-        assert scaler.unscale_.call_count == step
+    class Model(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+
+        def training_step(self, batch, batch_idx):
+            optimizer = self.optimizers()
+            optimizer.zero_grad()
+            self.manual_backward(self.layer(batch).sum())
+            self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+            optimizer.step()
+
+        def on_before_optimizer_step(self, optimizer):
+            self.grad_norm = torch.cat([p.grad.flatten() for p in self.parameters()]).norm()
+
+    model = Model()
+    precision = MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu", init_scale=16.0))
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        plugins=[precision],
+        limit_train_batches=1,
+        limit_val_batches=0,
+        max_epochs=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model)
+
+    assert torch.isclose(model.grad_norm, torch.tensor(0.5))
 
 
 @pytest.mark.parametrize(
