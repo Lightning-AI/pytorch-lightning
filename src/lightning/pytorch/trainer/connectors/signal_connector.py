@@ -44,7 +44,7 @@ class _SignalConnector:
 
     def register_signal_handlers(self) -> None:
         self.received_sigterm = False
-        self._original_handlers = self._get_current_signal_handlers()
+        self._original_handlers = {}
 
         sigusr_handlers: list[_HANDLER] = []
         sigterm_handlers: list[_HANDLER] = [self._sigterm_notifier_fn]
@@ -60,12 +60,12 @@ class _SignalConnector:
             sigusr = environment.requeue_signal if isinstance(environment, SLURMEnvironment) else signal.SIGUSR1
             assert sigusr is not None
             if sigusr_handlers and not self._has_already_handler(sigusr):
-                self._register_signal(sigusr, _HandlersCompose(sigusr_handlers))
+                self._save_and_register_signal(sigusr, _HandlersCompose(sigusr_handlers))
 
             # we have our own handler, but include existing ones too
             if self._has_already_handler(signal.SIGTERM):
                 sigterm_handlers.append(signal.getsignal(signal.SIGTERM))
-            self._register_signal(signal.SIGTERM, _HandlersCompose(sigterm_handlers))
+            self._save_and_register_signal(signal.SIGTERM, _HandlersCompose(sigterm_handlers))
 
     def _slurm_sigusr_handler_fn(self, signum: _SIGNUM, _: FrameType) -> None:
         rank_zero_info(f"Handling auto-requeue signal: {signum}")
@@ -129,14 +129,11 @@ class _SignalConnector:
                 self._register_signal(signum, handler)
         self._original_handlers = {}
 
-    @staticmethod
-    def _get_current_signal_handlers() -> dict[_SIGNUM, _HANDLER]:
-        """Collects the currently assigned signal handlers."""
-        valid_signals = _SignalConnector._valid_signals()
-        if not _IS_WINDOWS:
-            # SIGKILL and SIGSTOP are not allowed to be modified by the user
-            valid_signals -= {signal.SIGKILL, signal.SIGSTOP}
-        return {signum: signal.getsignal(signum) for signum in valid_signals}
+    def _save_and_register_signal(self, signum: _SIGNUM, handlers: _HANDLER) -> None:
+        if threading.current_thread() is threading.main_thread():
+            if signum not in self._original_handlers:
+                self._original_handlers[signum] = signal.getsignal(signum)
+            self._register_signal(signum, handlers)
 
     @staticmethod
     def _valid_signals() -> set[signal.Signals]:

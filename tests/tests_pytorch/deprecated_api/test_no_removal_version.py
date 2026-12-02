@@ -118,10 +118,3 @@ def test_transformer_engine_precision_plugin(monkeypatch):
 
     with pytest.deprecated_call(match=r"The `TransformerEnginePrecisionPlugin` is deprecated"):
         TransformerEnginePrecisionPlugin(weights_dtype=torch.float32)
-
-
-def test_xla_precision_plugin(xla_available):
-    from lightning.pytorch.plugins.precision.xla import XLAPrecisionPlugin
-
-    with pytest.deprecated_call(match=r"The `XLAPrecisionPlugin` is deprecated"):
-        XLAPrecisionPlugin()

@@ -13,28 +13,25 @@ TPU training (Basic)
     :width: 400
     :muted:
 
-Lightning supports running on TPUs. At this moment, TPUs are available
-on Google Cloud (GCP), Google Colab and Kaggle Environments. For more information on TPUs
-`watch this video <https://www.youtube.com/watch?v=kPMpmcl_Pyw>`_.
+Lightning supports running on TPUs via TorchTPU (``torch_tpu``), which integrates PyTorch's native
+``PrivateUse1`` ``"tpu"`` device backend through :class:`~lightning.pytorch.accelerators.TorchTPUAccelerator`.
+At this moment, TPUs are available on Google Cloud (GCP), Google Colab and Kaggle Environments.
+For more information on TPUs `watch this video <https://www.youtube.com/watch?v=kPMpmcl_Pyw>`_.
 
 ----------------
 
 What is a TPU?
 --------------
-Tensor Processing Unit (TPU) is an AI accelerator application-specific integrated circuit (ASIC) developed by Google specifically for neural networks.
+Tensor Processing Unit (TPU) is an AI accelerator application-specific integrated circuit (ASIC) developed by Google specifically for neural networks, with systolic matrix-multiply units and high-bandwidth memory.
 
-A TPU has 8 cores where each core is optimized for 128x128 matrix multiplies. In general, a single TPU is about as fast as 5 V100 GPUs!
-
-A TPU pod hosts many TPUs on it. Currently, TPU v3 Pod has up to 2048 TPU cores and 32 TiB of memory!
-You can request a full pod from Google cloud or a "slice" which gives you
-some subset of those 2048 cores.
+A Cloud TPU VM slice exposes one or more TPU chips per host (commonly 1, 4, or 8 devices per VM, or multi-host pods for large-scale distributed training). You can provision single-host VMs or multi-host TPU slices on Google Cloud.
 
 ----
 
 Run on TPU cores
 ----------------
 
-To run on different cores, modify the ``devices`` argument.
+To control how many TPU devices are used, pass the ``devices`` count (or ``"auto"``):
 
 .. code-block:: python
 
@@ -43,41 +40,36 @@ To run on different cores, modify the ``devices`` argument.
     # equivalent to
     trainer = Trainer()
 
-    # run on one TPU core
+    # run on one TPU device
     trainer = Trainer(accelerator="tpu", devices=1)
-    # run on multiple TPU cores
+    # run on 8 TPU devices
     trainer = Trainer(accelerator="tpu", devices=8)
-    # run on one specific TPU core: the 2nd core (index 1)
-    trainer = Trainer(accelerator="tpu", devices=[1])
-    # choose the number of cores automatically
+    # choose the number of devices automatically
     trainer = Trainer(accelerator="tpu", devices="auto")
+
+To target a specific physical TPU device in TorchTPU, set ``TPU_VISIBLE_DEVICES`` before starting Python
+(for example, ``TPU_VISIBLE_DEVICES=1 python train.py`` with ``devices=1``), because each TorchTPU process binds
+logical device ``"tpu:0"``.
 
 ----
 
 How to access TPUs
 ------------------
-To access TPUs, there are three main ways.
+To access TPUs, there are two main ways.
 
 Google Colab
 ^^^^^^^^^^^^
-Colab is like a jupyter notebook with a free GPU or TPU
-hosted on GCP.
+Colab offers notebooks with cloud accelerators hosted on GCP.
 
-To get a TPU on colab, follow these steps:
+To use a TPU on Colab, follow these steps:
 
 1. Go to `Google Colab <https://colab.research.google.com/>`_.
 
 2. Click "new notebook" (bottom right of pop-up).
 
-3. Click runtime > change runtime settings. Select Python 3, and hardware accelerator "TPU".
-   This will give you a TPU with 8 cores.
+3. Click Runtime > Change runtime type, and select Python 3 with a TPU runtime.
 
-4. Next, insert this code into the first cell and execute.
-   This will install the xla library that interfaces between PyTorch and the TPU.
-
-   .. code-block::
-
-        !pip install cloud-tpu-client https://storage.googleapis.com/tpu-pytorch/wheels/torch_xla-1.13-cp38-cp38m-linux_x86_64.whl
+4. Install ``torch_tpu`` (TorchTPU) in your environment so PyTorch can interface with the TPU via its native ``PrivateUse1`` ``"tpu"`` device backend.
 
 5. Once the above is done, install PyTorch Lightning.
 
@@ -89,26 +81,20 @@ To get a TPU on colab, follow these steps:
 
 Google Cloud (GCP)
 ^^^^^^^^^^^^^^^^^^
-You could refer to this `page <https://cloud.google.com/tpu/docs/v4-users-guide>`_ for getting started with Cloud TPU resources on GCP.
+Refer to the `Google Cloud TPU documentation <https://cloud.google.com/tpu/docs/intro-to-tpu>`_ for provisioning supported Cloud TPU VMs (such as v5e, v5p, v6e, and newer generations).
 
 ----
 
 Optimize Performance
 --------------------
 
-The TPU was designed for specific workloads and operations to carry out large volumes of matrix multiplication,
-convolution operations and other commonly used ops in applied deep learning.
-The specialization makes it a strong choice for NLP tasks, sequential convolutional networks, and under low precision operation.
-There are cases in which training on TPUs is slower when compared with GPUs, for possible reasons listed:
+TPUs are specialized for large-volume matrix multiplications, convolutions, and compiled tensor graphs. Common reasons TPU training can underperform include:
 
 - Too small batch size.
-- Explicit evaluation of tensors during training, e.g. ``tensor.item()``
-- Tensor shapes (e.g. model inputs) change often during training.
-- Limited resources when using TPU's with PyTorch `Link <https://github.com/pytorch/xla/issues/2054#issuecomment-627367729>`_
-- XLA Graph compilation during the initial steps `Reference <https://github.com/pytorch/xla/issues/2383#issuecomment-666519998>`_
-- Some tensor ops are not fully supported on TPU, or not supported at all. These operations will be performed on CPU (context switch).
+- Explicit evaluation or host synchronization of tensors during training, e.g. ``tensor.item()``.
+- Dynamic or frequently changing tensor shapes when using ``torch.compile``.
+- Graph compilation overhead during initial steps when using ``torch.compile``.
+- Frequent host-device data transfers or unlowered operations interrupting compiled regions.
 
-The official PyTorch XLA `performance guide <https://github.com/pytorch/xla/blob/v2.5.0/TROUBLESHOOTING.md#known-performance-caveats>`_
-has more detailed information on how PyTorch code can be optimized for TPU. In particular, the
-`metrics report <https://github.com/pytorch/xla/blob/v2.5.0/TROUBLESHOOTING.md#get-a-metrics-report>`_ allows
-one to identify operations that lead to context switching.
+To diagnose bottlenecks, inspect device execution, and identify host-device transfers, profile your model with
+:class:`~lightning.pytorch.profilers.pytorch.PyTorchProfiler` (see :ref:`profiler_advanced`).

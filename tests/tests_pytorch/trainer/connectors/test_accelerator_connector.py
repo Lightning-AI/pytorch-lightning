@@ -30,11 +30,16 @@ from lightning.fabric.plugins.environments import (
     LightningEnvironment,
     SLURMEnvironment,
     TorchElasticEnvironment,
-    XLAEnvironment,
 )
 from lightning.fabric.utilities.imports import _IS_WINDOWS
 from lightning.pytorch import Trainer
-from lightning.pytorch.accelerators import Accelerator, CPUAccelerator, CUDAAccelerator, MPSAccelerator, XLAAccelerator
+from lightning.pytorch.accelerators import (
+    Accelerator,
+    CPUAccelerator,
+    CUDAAccelerator,
+    MPSAccelerator,
+    TorchTPUAccelerator,
+)
 from lightning.pytorch.plugins.io import TorchCheckpointIO
 from lightning.pytorch.plugins.layer_sync import LayerSync, TorchSyncBatchNorm
 from lightning.pytorch.plugins.precision import (
@@ -52,18 +57,16 @@ from lightning.pytorch.strategies import (
     FSDPStrategy,
     ModelParallelStrategy,
     SingleDeviceStrategy,
-    SingleDeviceXLAStrategy,
-    XLAStrategy,
 )
 from lightning.pytorch.strategies.ddp import _DDP_FORK_ALIASES
 from lightning.pytorch.trainer.connectors.accelerator_connector import _AcceleratorConnector, _set_torch_flags
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
-from tests_pytorch.conftest import mock_cuda_count, mock_mps_count, mock_tpu_available, mock_xla_available
+from tests_pytorch.conftest import mock_cuda_count, mock_mps_count, mock_tpu_available
 from tests_pytorch.helpers.runif import RunIf
 
 
 @pytest.mark.parametrize(
-    ("accelerator", "devices"), [("tpu", "auto"), ("tpu", 1), ("tpu", [1]), ("tpu", 8), ("auto", 1), ("auto", 8)]
+    ("accelerator", "devices"), [("tpu", "auto"), ("tpu", 1), ("tpu", [0]), ("tpu", 8), ("auto", 1), ("auto", 8)]
 )
 @RunIf(min_python="3.10")  # mocking issue
 def test_accelerator_choice_tpu(accelerator, devices, tpu_available, monkeypatch):
@@ -73,13 +76,13 @@ def test_accelerator_choice_tpu(accelerator, devices, tpu_available, monkeypatch
         monkeypatch.setattr(torch.multiprocessing, "get_all_start_methods", lambda: ["fork", "spawn"])
 
     connector = _AcceleratorConnector(accelerator=accelerator, devices=devices)
-    assert isinstance(connector.accelerator, XLAAccelerator)
+    assert isinstance(connector.accelerator, TorchTPUAccelerator)
     if devices == "auto" or (isinstance(devices, int) and devices > 1):
-        assert isinstance(connector.strategy, XLAStrategy)
-        assert isinstance(connector.strategy.cluster_environment, XLAEnvironment)
-        assert isinstance(connector.cluster_environment, XLAEnvironment)
+        assert isinstance(connector.strategy, DDPStrategy)
+        assert isinstance(connector.strategy.cluster_environment, LightningEnvironment)
+        assert isinstance(connector.cluster_environment, LightningEnvironment)
     else:
-        assert isinstance(connector.strategy, SingleDeviceXLAStrategy)
+        assert isinstance(connector.strategy, SingleDeviceStrategy)
 
 
 def test_accelerator_invalid_choice():
@@ -582,15 +585,8 @@ def test_check_fsdp_strategy_and_fallback_with_cudaaccelerator():
     Trainer(strategy="fsdp", accelerator=CUDAAccelerator())
 
 
-@mock.patch.dict(os.environ, {}, clear=True)
-def test_unsupported_tpu_choice(xla_available, tpu_available):
-    # if user didn't set strategy, _Connector will choose the SingleDeviceXLAStrategy or XLAStrategy
-    with pytest.raises(ValueError, match="XLAAccelerator` can only be used with a `SingleDeviceXLAStrategy`"):
-        Trainer(accelerator="tpu", precision="16-true", strategy="ddp")
-
-
 def test_devices_auto_choice_cpu(monkeypatch, cuda_count_0):
-    mock_xla_available(monkeypatch, False)
+    mock_tpu_available(monkeypatch, False)
     trainer = Trainer(accelerator="auto", devices="auto")
     assert trainer.num_devices == 1
 
@@ -798,14 +794,14 @@ class DeviceMock(Mock):
 def test_connector_with_tpu_accelerator_instance(tpu_available, monkeypatch):
     monkeypatch.setattr(torch, "device", DeviceMock())
 
-    accelerator = XLAAccelerator()
+    accelerator = TorchTPUAccelerator()
     trainer = Trainer(accelerator=accelerator, devices=1)
     assert trainer.accelerator is accelerator
-    assert isinstance(trainer.strategy, SingleDeviceXLAStrategy)
+    assert isinstance(trainer.strategy, SingleDeviceStrategy)
 
     trainer = Trainer(accelerator=accelerator)
     assert trainer.accelerator is accelerator
-    assert isinstance(trainer.strategy, XLAStrategy)
+    assert isinstance(trainer.strategy, DDPStrategy)
 
 
 @pytest.mark.parametrize("is_interactive", [False, True])
@@ -825,7 +821,6 @@ def test_connector_auto_selection(monkeypatch, is_interactive):
 
     def _mock_tpu_available(value):
         mock_tpu_available(monkeypatch, value)
-        monkeypatch.setattr(lightning.fabric.plugins.environments.XLAEnvironment, "node_rank", lambda *_: 0)
 
     # CPU
     with monkeypatch.context():
@@ -879,12 +874,12 @@ def test_connector_auto_selection(monkeypatch, is_interactive):
         mock_cuda_count(monkeypatch, 0)
         mock_mps_count(monkeypatch, 0)
         _mock_tpu_available(True)
-        monkeypatch.setattr(lightning.pytorch.accelerators.XLAAccelerator, "auto_device_count", lambda *_: 1)
+        monkeypatch.setattr(lightning.pytorch.accelerators.TorchTPUAccelerator, "auto_device_count", lambda *_: 1)
         monkeypatch.setattr(torch, "device", DeviceMock())
         connector = _AcceleratorConnector()
-    assert isinstance(connector.accelerator, XLAAccelerator)
-    assert isinstance(connector.strategy, SingleDeviceXLAStrategy)
-    assert connector._devices_flag == 1
+    assert isinstance(connector.accelerator, TorchTPUAccelerator)
+    assert isinstance(connector.strategy, SingleDeviceStrategy)
+    assert connector._devices_flag == [0]
 
     monkeypatch.undo()  # for some reason `.context()` is not working properly
     _mock_interactive()
@@ -895,12 +890,30 @@ def test_connector_auto_selection(monkeypatch, is_interactive):
         mock_mps_count(monkeypatch, 0)
         _mock_tpu_available(True)
         connector = _AcceleratorConnector()
-    assert isinstance(connector.accelerator, XLAAccelerator)
-    assert isinstance(connector.strategy, XLAStrategy)
-    assert connector._devices_flag == 8
-    assert isinstance(connector.strategy.cluster_environment, XLAEnvironment)
-    assert connector.strategy._start_method == "fork"
-    assert connector.strategy.launcher.is_interactive_compatible
+    assert isinstance(connector.accelerator, TorchTPUAccelerator)
+    assert isinstance(connector.strategy, (SingleDeviceStrategy if is_interactive else DDPStrategy))
+    assert connector._devices_flag == ([0] if is_interactive else list(range(8)))
+    if not is_interactive:
+        assert isinstance(connector.strategy.cluster_environment, LightningEnvironment)
+        assert connector.strategy._start_method == "popen"
+        assert connector.strategy.launcher.is_interactive_compatible == is_interactive
+
+    # Multi TPU with explicit devices
+    with monkeypatch.context():
+        mock_cuda_count(monkeypatch, 0)
+        mock_mps_count(monkeypatch, 0)
+        _mock_tpu_available(True)
+        if is_interactive:
+            with pytest.raises(MisconfigurationException, match="not compatible with an interactive environment"):
+                _AcceleratorConnector(devices=8)
+        else:
+            connector = _AcceleratorConnector(devices=8)
+            assert isinstance(connector.accelerator, TorchTPUAccelerator)
+            assert isinstance(connector.strategy, DDPStrategy)
+            assert connector._devices_flag == list(range(8))
+            assert isinstance(connector.strategy.cluster_environment, LightningEnvironment)
+            assert connector.strategy._start_method == "popen"
+            assert not connector.strategy.launcher.is_interactive_compatible
 
     monkeypatch.undo()  # for some reason `.context()` is not working properly
     _mock_interactive()
@@ -911,12 +924,13 @@ def test_connector_auto_selection(monkeypatch, is_interactive):
         mock_mps_count(monkeypatch, 0)
         _mock_tpu_available(True)
         connector = _AcceleratorConnector()
-    assert isinstance(connector.accelerator, XLAAccelerator)
-    assert isinstance(connector.strategy, XLAStrategy)
-    assert connector._devices_flag == 8
-    assert isinstance(connector.strategy.cluster_environment, XLAEnvironment)
-    assert connector.strategy._start_method == "fork"
-    assert connector.strategy.launcher.is_interactive_compatible
+    assert isinstance(connector.accelerator, TorchTPUAccelerator)
+    assert isinstance(connector.strategy, (SingleDeviceStrategy if is_interactive else DDPStrategy))
+    assert connector._devices_flag == ([0] if is_interactive else list(range(8)))
+    if not is_interactive:
+        assert isinstance(connector.strategy.cluster_environment, LightningEnvironment)
+        assert connector.strategy._start_method == "popen"
+        assert connector.strategy.launcher.is_interactive_compatible == is_interactive
 
 
 @pytest.mark.parametrize(
