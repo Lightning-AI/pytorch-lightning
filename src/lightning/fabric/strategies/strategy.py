@@ -311,10 +311,14 @@ class Strategy(ABC):
             if name not in checkpoint:
                 continue
             if isinstance(obj, _Stateful):
+                state_dict = checkpoint.pop(name)
+                if isinstance(state_dict, _Stateful):
+                    # nested objects used to be pickled as they are
+                    state_dict = state_dict.state_dict()
                 if isinstance(obj, Module):
-                    self.load_module_state_dict(module=obj, state_dict=checkpoint.pop(name), strict=strict)
+                    self.load_module_state_dict(module=obj, state_dict=state_dict, strict=strict)
                 else:
-                    obj.load_state_dict(checkpoint.pop(name))
+                    obj.load_state_dict(state_dict)
             elif isinstance(obj, dict):
                 nested_checkpoint = checkpoint.pop(name)
                 self._recursively_load_state(state=state[name], checkpoint=nested_checkpoint, strict=strict)
@@ -425,7 +429,8 @@ class Strategy(ABC):
             elif isinstance(obj, _Stateful):
                 converted = obj.state_dict()
             elif isinstance(obj, dict):
-                converted = self._convert_stateful_objects_in_state(obj, filter)
+                # a filter belongs to its top-level key, where it is applied to the entries of this dictionary
+                converted = self._convert_stateful_objects_in_state(obj, filter={})
             else:
                 converted = obj
             _apply_filter(key, filter, converted, converted_state)

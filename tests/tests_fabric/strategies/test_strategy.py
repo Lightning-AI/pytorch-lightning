@@ -220,6 +220,19 @@ def test_save_load_checkpoint_nested_state(tmp_path):
     with pytest.raises(KeyError, match="contains a key 'missing' that does not exist"):
         strategy.load_checkpoint(tmp_path / "checkpoint.ckpt", state, strict=True)
 
+    # a filter only applies to the entries of its own top-level key
+    state = {"model": saved_model, "generator": {"model": {"weight": 1, "bias": 2}}}
+    strategy.save_checkpoint(tmp_path / "filtered.ckpt", state=state, filter={"model": lambda k, v: k != "bias"})
+    checkpoint = torch.load(tmp_path / "filtered.ckpt", weights_only=True)
+    assert checkpoint["model"].keys() == {"weight"}
+    assert checkpoint["generator"]["model"] == {"weight": 1, "bias": 2}
+
+    # nested objects used to be pickled as they are, such checkpoints can still be loaded
+    torch.save({"generator": {"model": saved_model}}, tmp_path / "pickled.ckpt")
+    model = torch.nn.Linear(2, 2)
+    strategy.load_checkpoint(tmp_path / "pickled.ckpt", {"generator": {"model": model}}, weights_only=False)
+    assert torch.equal(model.weight, saved_model.weight)
+
 
 def test_load_checkpoint_strict_loading(tmp_path):
     """Test that an error is raised if a key is requested to be restored but does not exist in the checkpoint."""
