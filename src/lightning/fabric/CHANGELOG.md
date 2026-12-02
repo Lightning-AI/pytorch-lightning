@@ -64,6 +64,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed the `scheduler` type hint on `Fabric.setup` and `Strategy.setup_module_and_optimizers` to use the public `LRScheduler` instead of the private `_LRScheduler` ([#21934](https://github.com/Lightning-AI/pytorch-lightning/pull/21934))
 
+- Fixed `CSVLogger` appending new metric values under an outdated header when retrying a failed save ([#22300](https://github.com/Lightning-AI/pytorch-lightning/pull/22300))
+
 ---
 
 ## [2.6.5] - 2026-05-27
