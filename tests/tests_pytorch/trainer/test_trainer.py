@@ -242,6 +242,62 @@ def test_gradient_accumulation_scheduling_last_batch(tmp_path, accumulate_grad_b
     trainer.fit(model)
 
 
+@pytest.mark.parametrize(
+    ("num_batches", "accumulate_grad_batches"),
+    [
+        (8, 4),  # every window is full
+        (10, 4),  # the last window holds 2 batches
+        (11, 3),  # the last window holds 2 batches
+        (2, 4),  # the epoch is shorter than one window
+    ],
+)
+def test_gradient_accumulation_last_window_normalization(tmp_path, num_batches, accumulate_grad_batches):
+    """The gradient of each optimizer step is the mean over the batches accumulated into it, including the shorter
+    last window of an epoch."""
+    data = torch.randn(num_batches * 2, 32)
+
+    class TestModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.step_grads = []
+
+        def training_step(self, batch, batch_idx):
+            return self.layer(batch).pow(2).mean()
+
+        def on_before_optimizer_step(self, optimizer):
+            self.step_grads.append(self.layer.weight.grad.clone())
+
+        def configure_optimizers(self):
+            # lr=0 keeps the weights fixed so the expected gradients can be computed from the initial weights
+            return SGD(self.parameters(), lr=0.0)
+
+    model = TestModel()
+    reference = deepcopy(model.layer)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=1,
+        accumulate_grad_batches=accumulate_grad_batches,
+        limit_val_batches=0,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model, DataLoader(data, batch_size=2))
+
+    batches = data.split(2)
+    expected_grads = []
+    for start in range(0, num_batches, accumulate_grad_batches):
+        window = batches[start : start + accumulate_grad_batches]
+        reference.zero_grad()
+        (sum(reference(batch).pow(2).mean() for batch in window) / len(window)).backward()
+        expected_grads.append(reference.weight.grad.clone())
+
+    assert len(model.step_grads) == len(expected_grads)
+    for actual, expected in zip(model.step_grads, expected_grads):
+        torch.testing.assert_close(actual, expected)
+
+
 def test_loading_meta_tags(tmp_path):
     """Test for backward compatibility to meta_tags.csv."""
     hparams = {
