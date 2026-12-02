@@ -162,6 +162,13 @@ def _quantize_on_load_hook(quantize_fn: Callable[[torch.Tensor], None], state_di
     weight_key = next((name for name in state_dict if name.endswith("weight")), None)
     if weight_key is None:
         return
+    # If the incoming weight is already int8-quantized and this layer is quantized as well, leave the weight in the
+    # state dict: the regular `load_state_dict` path then copies the int8 codes together with the scales. If we popped
+    # the weight here, the codes would be silently discarded while `bitsandbytes` still overwrites the scales, leaving
+    # the layer with mismatched codes and scales (https://github.com/Lightning-AI/pytorch-lightning/issues/22307)
+    weight = state_dict[weight_key]
+    if weight.dtype == torch.int8 and quantize_fn.__self__.weight.dtype == torch.int8:
+        return
     # Load the weight from the state dict and re-quantize it
     weight = state_dict.pop(weight_key)
     quantize_fn(weight)
