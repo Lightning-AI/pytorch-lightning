@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import copy
 import inspect
 import os
 import warnings
@@ -220,6 +221,89 @@ def test_setup_module_and_optimizers():
     assert fabric_model.module is model
     assert fabric_optimizer0.optimizer is optimizer0
     assert fabric_optimizer1.optimizer is optimizer1
+
+
+@pytest.fixture
+def overwrite_parameters_on_conversion():
+    overwrite = torch.__future__.get_overwrite_module_params_on_conversion()
+    swap = torch.__future__.get_swap_module_params_on_conversion()
+    torch.__future__.set_overwrite_module_params_on_conversion(True)
+    torch.__future__.set_swap_module_params_on_conversion(False)
+    try:
+        yield
+    finally:
+        torch.__future__.set_overwrite_module_params_on_conversion(overwrite)
+        torch.__future__.set_swap_module_params_on_conversion(swap)
+
+
+@pytest.mark.parametrize("precision", ["32-true", "64-true"])
+@pytest.mark.parametrize("move_to_device", [False, True])
+def test_setup_rejects_replaced_optimizer_parameters(overwrite_parameters_on_conversion, precision, move_to_device):
+    model = nn.Linear(2, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    original_parameters = list(optimizer.param_groups[0]["params"])
+    fabric = Fabric(accelerator="cpu", devices=1, precision=precision)
+    context = (
+        pytest.raises(RuntimeError, match="replaced parameters.*fabric.setup_module.*fabric.setup_optimizers")
+        if precision == "64-true" or move_to_device
+        else nullcontext()
+    )
+    with context:
+        model, optimizer = fabric.setup(model, optimizer, move_to_device=move_to_device)
+    assert all(actual is original for actual, original in zip(optimizer.param_groups[0]["params"], original_parameters))
+    assert torch.__future__.get_overwrite_module_params_on_conversion()
+    assert not torch.__future__.get_swap_module_params_on_conversion()
+
+
+@pytest.mark.parametrize("optimizer_cls", [torch.optim.SGD, torch.optim.Adam])
+@pytest.mark.parametrize("initialized", [False, True])
+def test_setup_module_before_optimizer_with_parameter_overwrite(
+    overwrite_parameters_on_conversion, optimizer_cls, initialized
+):
+    model = nn.Linear(2, 1)
+    kwargs = {"lr": 0.1}
+    if optimizer_cls is torch.optim.SGD:
+        kwargs["momentum"] = 0.9
+    original_optimizer = optimizer_cls(model.parameters(), **kwargs)
+    inputs = torch.ones(2, 2)
+    if initialized:
+        model(inputs).sum().backward()
+        original_optimizer.step()
+        original_optimizer.zero_grad()
+    state = copy.deepcopy(original_optimizer.state_dict())
+
+    reference = copy.deepcopy(model).double()
+    reference_optimizer = optimizer_cls(reference.parameters(), **kwargs)
+    reference_optimizer.load_state_dict(copy.deepcopy(state))
+    reference(inputs.double()).sum().backward()
+    reference_optimizer.step()
+
+    fabric = Fabric(accelerator="cpu", devices=1, precision="64-true")
+    model = fabric.setup_module(model)
+    optimizer = optimizer_cls(model.parameters(), **kwargs)
+    optimizer.load_state_dict(state)
+    optimizer = fabric.setup_optimizers(optimizer)
+    fabric.backward(model(inputs).sum())
+    optimizer.step()
+    torch.testing.assert_close(list(model.parameters()), list(reference.parameters()))
+    for actual, expected in zip(optimizer.param_groups[0]["params"], model.parameters()):
+        assert actual is expected
+    torch.testing.assert_close(optimizer.state_dict(), reference_optimizer.state_dict())
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_setup_allows_unaffected_optimizer_parameters(overwrite_parameters_on_conversion, swap):
+    torch.__future__.set_swap_module_params_on_conversion(swap)
+    model = nn.Linear(2, 1)
+    external = nn.Parameter(torch.ones(1))
+    parameters = list(model.parameters()) + [external] if swap else [external]
+    optimizer = torch.optim.Adam(parameters)
+    fabric = Fabric(accelerator="cpu", devices=1, precision="64-true")
+    model, wrapped_optimizer = fabric.setup(model, optimizer)
+    assert wrapped_optimizer.optimizer is optimizer
+    assert all(actual is expected for actual, expected in zip(optimizer.param_groups[0]["params"], parameters))
+    if swap:
+        assert all(actual is expected for actual, expected in zip(parameters, model.parameters()))
 
 
 def test_setup_optimizers():
