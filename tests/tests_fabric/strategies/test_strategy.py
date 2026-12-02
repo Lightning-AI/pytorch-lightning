@@ -233,6 +233,16 @@ def test_save_load_checkpoint_nested_state(tmp_path):
     strategy.load_checkpoint(tmp_path / "pickled.ckpt", {"generator": {"model": model}}, weights_only=False)
     assert torch.equal(model.weight, saved_model.weight)
 
+    # a dictionary in the state is replaced if the checkpoint holds something else under that key
+    torch.save({"generator": None}, tmp_path / "other.ckpt")
+    state = {"generator": {"model": model}}
+    strategy.load_checkpoint(tmp_path / "other.ckpt", state)
+    assert state == {"generator": None}
+
+    # strategies with their own checkpoint logic do not convert nested objects
+    converted = strategy._convert_stateful_objects_in_state({"generator": {"model": model}}, filter={})
+    assert converted["generator"]["model"] is model
+
 
 def test_load_checkpoint_strict_loading(tmp_path):
     """Test that an error is raised if a key is requested to be restored but does not exist in the checkpoint."""

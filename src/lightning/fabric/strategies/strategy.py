@@ -276,7 +276,7 @@ class Strategy(ABC):
                 state key, where its filter will be applied to the ``state_dict`` generated.
 
         """
-        state = self._convert_stateful_objects_in_state(state, filter=(filter or {}))
+        state = self._convert_stateful_objects_in_state(state, filter=(filter or {}), nested=True)
         if self.is_global_zero:
             self.checkpoint_io.save_checkpoint(checkpoint=state, path=path, storage_options=storage_options)
 
@@ -319,7 +319,7 @@ class Strategy(ABC):
                     self.load_module_state_dict(module=obj, state_dict=state_dict, strict=strict)
                 else:
                     obj.load_state_dict(state_dict)
-            elif isinstance(obj, dict):
+            elif isinstance(obj, dict) and isinstance(checkpoint[name], dict):
                 nested_checkpoint = checkpoint.pop(name)
                 self._recursively_load_state(state=state[name], checkpoint=nested_checkpoint, strict=strict)
                 if nested_checkpoint:
@@ -417,7 +417,10 @@ class Strategy(ABC):
         )
 
     def _convert_stateful_objects_in_state(
-        self, state: dict[str, Union[Module, Optimizer, Any]], filter: dict[str, Callable[[str, Any], bool]]
+        self,
+        state: dict[str, Union[Module, Optimizer, Any]],
+        filter: dict[str, Callable[[str, Any], bool]],
+        nested: bool = False,
     ) -> dict[str, Any]:
         converted_state: dict[str, Any] = {}
         for key, obj in state.items():
@@ -428,9 +431,9 @@ class Strategy(ABC):
                 converted = self.get_optimizer_state(optimizer=obj)
             elif isinstance(obj, _Stateful):
                 converted = obj.state_dict()
-            elif isinstance(obj, dict):
+            elif nested and isinstance(obj, dict):
                 # a filter belongs to its top-level key, where it is applied to the entries of this dictionary
-                converted = self._convert_stateful_objects_in_state(obj, filter={})
+                converted = self._convert_stateful_objects_in_state(obj, filter={}, nested=True)
             else:
                 converted = obj
             _apply_filter(key, filter, converted, converted_state)

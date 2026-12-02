@@ -88,7 +88,7 @@ def _recursively_update_state(old_state: dict[str, Any], new_unwrapped_state: di
         obj, _ = _unwrap_compiled(old_state[k])
         if isinstance(obj, (_FabricModule, _FabricOptimizer, _FabricDataLoader)):
             pass
-        elif isinstance(obj, dict):
+        elif isinstance(obj, dict) and isinstance(new_unwrapped_state[k], dict):
             _recursively_update_state(old_state[k], new_unwrapped_state[k])
         else:
             old_state[k] = new_unwrapped_state[k]
