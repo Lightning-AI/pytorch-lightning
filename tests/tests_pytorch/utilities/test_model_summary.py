@@ -81,8 +81,7 @@ class UnorderedModel(LightningModule):
         out1 = self.layer1(x)
         out2 = self.layer2(y)
         out = self.relu(torch.cat((out1, out2), 1))
-        out = self.combine(out)
-        return out
+        return self.combine(out)
 
 
 class MixedDtypeModel(LightningModule):
@@ -319,13 +318,16 @@ def test_empty_model_size(max_depth):
 
 
 @pytest.mark.parametrize(
-    "accelerator",
+    ("accelerator", "precision"),
     [
-        pytest.param("gpu", marks=RunIf(min_cuda_gpus=1)),
-        pytest.param("mps", marks=RunIf(mps=True)),
+        pytest.param("gpu", "16-true", marks=RunIf(min_cuda_gpus=1)),
+        pytest.param("gpu", "32-true", marks=RunIf(min_cuda_gpus=1)),
+        pytest.param("gpu", "64-true", marks=RunIf(min_cuda_gpus=1)),
+        pytest.param("mps", "16-true", marks=RunIf(mps=True)),
+        pytest.param("mps", "32-true", marks=RunIf(mps=True)),
+        # Note: "64-true" with "mps" is skipped because MPS does not support float64
     ],
 )
-@pytest.mark.parametrize("precision", ["16-true", "32-true", "64-true"])
 def test_model_size_precision(tmp_path, accelerator, precision):
     """Test model size for different precision types."""
     model = PreCalculatedModel(precision=int(precision.split("-")[0]))
@@ -345,7 +347,8 @@ def test_model_size_warning_on_unsupported_precision(tmp_path):
 
     # supported precision by lightning but not by the model summary
     trainer = Trainer(max_epochs=1, precision="16-mixed", default_root_dir=tmp_path)
-    trainer.fit(model)
+    # avoid `fit`: "16-mixed" autocasts to bfloat16 on CPU, which not every CI machine supports
+    model.trainer = trainer
 
     with pytest.warns(UserWarning, match="Precision .* is not supported by the model summary.*"):
         summary = summarize(model)

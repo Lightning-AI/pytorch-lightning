@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from contextlib import contextmanager
 from unittest.mock import ANY, MagicMock, Mock
 
 import pytest
@@ -21,19 +22,30 @@ from lightning.pytorch.plugins.precision.fsdp import FSDPPrecision
 from tests_pytorch.helpers.runif import RunIf
 
 
+# Pytest passes args/kwargs to the context manager used with `pytest.warns`.
+# `contextlib.nullcontext` doesn't accept them, so this no-op version does.
+@contextmanager
+def null_ctx(*args, **kwargs):
+    yield
+
+
 @pytest.mark.parametrize(
     ("precision", "expected"),
     [
         ("16-true", (torch.float16, torch.float16, torch.float16)),
         ("bf16-true", (torch.bfloat16, torch.bfloat16, torch.bfloat16)),
-        ("16-mixed", (torch.float32, torch.float16, torch.float16)),
-        ("bf16-mixed", (torch.float32, torch.bfloat16, torch.bfloat16)),
+        ("16-mixed", (torch.float16, torch.float16, torch.float16)),
+        ("bf16-mixed", (torch.bfloat16, torch.bfloat16, torch.bfloat16)),
         ("32-true", (torch.float32, torch.float32, torch.float32)),
     ],
 )
 def test_fsdp_precision_config(precision, expected):
     plugin = FSDPPrecision(precision=precision)
-    config = plugin.mixed_precision_config
+
+    warning_ctx = pytest.warns if precision in ("16-true", "bf16-true") else null_ctx
+
+    with warning_ctx(UserWarning, match="enables computation in lower precision"):
+        config = plugin.mixed_precision_config
 
     assert config.param_dtype == expected[0]
     assert config.buffer_dtype == expected[1]
@@ -58,6 +70,24 @@ def test_convert_module(precision, expected_dtype):
     assert module.weight.dtype == module.bias.dtype == expected_dtype
 
 
+@pytest.mark.parametrize(
+    ("precision", "expected_dtype"),
+    [
+        ("32-true", torch.float32),
+        ("bf16-mixed", torch.float32),
+        ("16-mixed", torch.float32),
+        ("bf16-true", torch.bfloat16),
+        ("16-true", torch.float16),
+    ],
+)
+def test_module_init_context(precision, expected_dtype):
+    plugin = FSDPPrecision(precision=precision)
+    assert torch.get_default_dtype() == torch.float32
+    with plugin.module_init_context():
+        assert torch.get_default_dtype() == expected_dtype
+    assert torch.get_default_dtype() == torch.float32
+
+
 def test_fsdp_precision_default_scaler():
     from torch.distributed.fsdp.sharded_grad_scaler import ShardedGradScaler
 
@@ -71,6 +101,13 @@ def test_fsdp_precision_scaler_with_bf16():
 
     precision = FSDPPrecision(precision="bf16-mixed")
     assert precision.scaler is None
+
+
+def test_fsdp_precision_scaler_with_16_mixed():
+    # a user-provided scaler is valid for 16-mixed and must be kept
+    scaler = Mock()
+    precision = FSDPPrecision(precision="16-mixed", scaler=scaler)
+    assert precision.scaler is scaler
 
 
 @RunIf(min_cuda_gpus=1)
@@ -125,9 +162,11 @@ def test_fsdp_precision_backward():
     model.backward.assert_called_once_with(tensor, "positional-arg", keyword="arg")
 
 
-def test_fsdp_precision_optimizer_step_with_scaler():
+@pytest.mark.parametrize(("next_scale", "skipped"), [(4.0, True), (8.0, False), (16.0, False)])
+def test_fsdp_precision_optimizer_step_with_scaler(next_scale, skipped):
     precision = FSDPPrecision(precision="16-mixed")
     precision.scaler = Mock()
+    precision.scaler.get_scale.side_effect = [8.0, next_scale]
     model = Mock(trainer=Mock(callbacks=[], profiler=MagicMock()))
     optimizer = Mock()
     closure = Mock()
@@ -135,6 +174,7 @@ def test_fsdp_precision_optimizer_step_with_scaler():
     precision.optimizer_step(optimizer, model, closure, keyword="arg")
     precision.scaler.step.assert_called_once_with(optimizer, keyword="arg")
     precision.scaler.update.assert_called_once()
+    assert precision.optimizer_step_was_skipped is skipped
 
 
 def test_fsdp_precision_optimizer_step_without_scaler():

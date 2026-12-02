@@ -34,8 +34,8 @@ class CUDAAccelerator(Accelerator):
         """
         if device.type != "cuda":
             raise ValueError(f"Device should be CUDA, got {device} instead.")
-        _check_cuda_matmul_precision(device)
         torch.cuda.set_device(device)
+        _check_cuda_matmul_precision(device)  # may initialize CUDA, set_device first
 
     @override
     def teardown(self) -> None:
@@ -66,11 +66,16 @@ class CUDAAccelerator(Accelerator):
     def is_available() -> bool:
         return num_cuda_devices() > 0
 
+    @staticmethod
+    @override
+    def name() -> str:
+        return "cuda"
+
     @classmethod
     @override
     def register_accelerators(cls, accelerator_registry: _AcceleratorRegistry) -> None:
         accelerator_registry.register(
-            "cuda",
+            cls.name(),
             cls,
             description=cls.__name__,
         )

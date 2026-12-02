@@ -87,15 +87,9 @@ class _Trainer(BasicTrainer):
 
         precision = self.fabric._precision
         assert isinstance(precision, FSDPPrecision)
-        if precision.precision == "16-mixed":
-            param_dtype = torch.float32
-            reduce_dtype = buffer_dtype = torch.float16
-        elif precision.precision == "bf16-mixed":
-            param_dtype = torch.float32
-            reduce_dtype = buffer_dtype = torch.bfloat16
-        elif precision.precision == "16-true":
+        if precision.precision in ("16-true", "16-mixed"):
             param_dtype = reduce_dtype = buffer_dtype = torch.float16
-        elif precision.precision == "bf16-true":
+        elif precision.precision in ("bf16-true", "bf16-mixed"):
             param_dtype = reduce_dtype = buffer_dtype = torch.bfloat16
         else:
             raise ValueError(f"Unknown precision {precision.precision}")
@@ -606,6 +600,22 @@ def test_clip_gradients(clip_type, precision):
 
     optimizer.step()
     optimizer.zero_grad()
+
+
+@RunIf(min_cuda_gpus=2, standalone=True)
+def test_clip_gradients_norm_error_if_nonfinite():
+    fabric = Fabric(accelerator="cuda", devices=2, strategy=FSDPStrategy())
+    fabric.launch()
+
+    model = torch.nn.Linear(2, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    model, optimizer = fabric.setup(model, optimizer)
+
+    loss = model(torch.ones(1, 2, device=fabric.device)).sum() * torch.tensor(float("nan"), device=fabric.device)
+    fabric.backward(loss)
+
+    with pytest.raises(RuntimeError, match="The total norm of order 2.0 for gradients.*is non-finite"):
+        fabric.clip_gradients(model, optimizer, max_norm=1.0, error_if_nonfinite=True)
 
 
 @pytest.mark.filterwarnings("ignore::FutureWarning")

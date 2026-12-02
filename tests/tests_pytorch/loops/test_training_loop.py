@@ -21,7 +21,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from lightning.fabric.utilities.warnings import PossibleUserWarning
-from lightning.pytorch import Trainer, seed_everything
+from lightning.pytorch import Callback, Trainer, seed_everything
 from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.loops import _FitLoop
 
@@ -110,6 +110,34 @@ def test_on_train_batch_start_return_minus_one(max_epochs, batch_idx_, tmp_path)
     else:
         assert trainer.fit_loop.batch_idx == batch_idx_
         assert trainer.global_step == batch_idx_ * max_epochs
+
+    assert trainer.is_last_batch
+
+
+@pytest.mark.parametrize(("max_epochs", "batch_idx_"), [(2, 5), (3, 8), (4, 12)])
+def test_callback_on_train_batch_start_return_minus_one(max_epochs, batch_idx_, tmp_path):
+    class CurrentCallback(Callback):
+        def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
+            if batch_idx == batch_idx_:
+                return -1
+            return None
+
+    callback = CurrentCallback()
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=max_epochs,
+        limit_train_batches=10,
+        callbacks=[callback],
+    )
+    trainer.fit(BoringModel())
+    if batch_idx_ > trainer.num_training_batches - 1:
+        assert trainer.fit_loop.batch_idx == trainer.num_training_batches - 1
+        assert trainer.global_step == trainer.num_training_batches * max_epochs
+    else:
+        assert trainer.fit_loop.batch_idx == batch_idx_
+        assert trainer.global_step == batch_idx_ * max_epochs
+
+    assert trainer.is_last_batch
 
 
 def test_should_stop_mid_epoch(tmp_path):
@@ -305,3 +333,41 @@ def test_eval_mode_warning(tmp_path, warn):
                 w for w in warning_list if issubclass(w.category, PossibleUserWarning) and "eval mode" in str(w.message)
             ]
             assert len(eval_warnings) == 0, "Expected no eval mode warnings"
+
+
+@pytest.mark.parametrize(("max_epochs", "batch_idx_"), [(2, 5), (3, 8)])
+def test_lr_updated_on_train_batch_start_returns_minus_one(tmp_path, max_epochs, batch_idx_):
+    """Test that when the rest of the epoch is skipped, due to on_train_batch_start returning -1, the learning rate is
+    still updated when it should, at the end of the epoch."""
+
+    class TestModel(BoringModel):
+        def on_train_batch_start(self, batch, batch_idx):
+            if batch_idx == batch_idx_:
+                return -1
+            return super().on_train_batch_start(batch, batch_idx)
+
+    model = TestModel()
+    init_lr = 0.1
+    trainer = Trainer(default_root_dir=tmp_path, limit_train_batches=10, max_epochs=max_epochs)
+    trainer.fit(model)
+
+    adjusted_lr = [pg["lr"] for pg in trainer.optimizers[0].param_groups]
+
+    assert len(trainer.lr_scheduler_configs) == 1
+    assert all(a == adjusted_lr[0] for a in adjusted_lr)
+    assert init_lr * 0.1**max_epochs == adjusted_lr[0]
+
+
+@pytest.mark.parametrize("limit_val_batches", [0, 0.0])
+def test_val_check_interval_with_limit_val_batches_zero(tmp_path, limit_val_batches):
+    """Test that val_check_interval > num training batches does not raise when limit_val_batches=0."""
+    model = BoringModel()
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=1,
+        limit_train_batches=5,
+        val_check_interval=10,  # greater than limit_train_batches
+        limit_val_batches=limit_val_batches,  # validation disabled
+    )
+    # Should not raise ValueError
+    trainer.fit(model)
