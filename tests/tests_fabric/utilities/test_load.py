@@ -11,6 +11,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from collections.abc import Mapping
+
 import pytest
 import torch
 import torch.nn as nn
@@ -42,6 +44,10 @@ def test_lazy_load_module(tmp_path):
 
 
 class ATensor(torch.Tensor):
+    pass
+
+
+class TensorWithState(torch.Tensor):
     pass
 
 
@@ -108,6 +114,72 @@ def test_materialize_tensors(tmp_path):
     assert torch.equal(materialized["nested"]["list"][0], collection["nested"]["list"][0])
     assert torch.equal(materialized["nested"]["list"][1], collection["nested"]["list"][1])
     assert materialized["nested"]["int"] == 1
+
+    # Shared tensor references and views sharing underlying storage
+    base = torch.arange(8, dtype=torch.float32)
+    shared = nn.Parameter(torch.ones(4))
+    shared_collection = {
+        "shared_a": shared,
+        "shared_b": shared,
+        "view_head": base[:4],
+        "view_tail": base[4:],
+    }
+    torch.save(shared_collection, tmp_path / "shared_collection.pt")
+    loaded_shared = _lazy_load(tmp_path / "shared_collection.pt")
+    materialized_shared = _materialize_tensors(loaded_shared)
+    assert materialized_shared["shared_a"] is materialized_shared["shared_b"]
+    assert isinstance(materialized_shared["shared_a"], nn.Parameter)
+    assert (
+        materialized_shared["view_head"].untyped_storage().data_ptr()
+        == materialized_shared["view_tail"].untyped_storage().data_ptr()
+    )
+    assert torch.equal(materialized_shared["view_head"], base[:4])
+    assert torch.equal(materialized_shared["view_tail"], base[4:])
+
+    # Tensor subclass with nested tensor attributes in state (including shared tensor identity)
+    sub = torch.Tensor._make_subclass(TensorWithState, torch.arange(4, dtype=torch.float32))
+    sub.extra = shared
+    sub.nested = {"aux": base[:4]}
+    subclass_collection = {"sub": sub, "shared": shared, "view": base[4:]}
+    torch.save(subclass_collection, tmp_path / "subclass_collection.pt")
+    loaded_sub = _lazy_load(tmp_path / "subclass_collection.pt")
+    materialized_sub = _materialize_tensors(loaded_sub)
+    assert isinstance(materialized_sub["sub"], TensorWithState)
+    assert not isinstance(materialized_sub["sub"].extra, _NotYetLoadedTensor)
+    assert not isinstance(materialized_sub["sub"].nested["aux"], _NotYetLoadedTensor)
+    assert materialized_sub["sub"].extra is materialized_sub["shared"]
+    assert (
+        materialized_sub["sub"].nested["aux"].untyped_storage().data_ptr()
+        == materialized_sub["view"].untyped_storage().data_ptr()
+    )
+
+    # Mapping yielding transient _NotYetLoadedTensor instances per key must not alias via reused id()
+    class TransientLazyMapping(Mapping):
+        def __init__(self, items):
+            self._items = dict(items)
+
+        def __getitem__(self, key):
+            val = self._items[key]
+            if isinstance(val, _NotYetLoadedTensor):
+                return _NotYetLoadedTensor(val.metatensor, val.archiveinfo, val.storageinfo, val.rebuild_args)
+            return val
+
+        def __iter__(self):
+            return iter(self._items)
+
+        def __len__(self):
+            return len(self._items)
+
+    t0 = torch.tensor([10.0, 20.0])
+    t1 = torch.tensor([30.0, 40.0])
+    torch.save(t0, tmp_path / "t0.pt")
+    torch.save(t1, tmp_path / "t1.pt")
+    transient_map = TransientLazyMapping({"t0": _lazy_load(tmp_path / "t0.pt"), "t1": _lazy_load(tmp_path / "t1.pt")})
+    materialized_map = _materialize_tensors(transient_map)
+    assert not isinstance(materialized_map["t0"], _NotYetLoadedTensor)
+    assert not isinstance(materialized_map["t1"], _NotYetLoadedTensor)
+    assert torch.equal(materialized_map["t0"], t0)
+    assert torch.equal(materialized_map["t1"], t1)
 
 
 def test_move_state_into():
