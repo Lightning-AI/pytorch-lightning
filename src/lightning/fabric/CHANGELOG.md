@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Removed
 
+- Removed support for Python 3.10 due to end-of-life status ([#PR_NUMBER](https://github.com/Lightning-AI/pytorch-lightning/pull/PR_NUMBER))
+
 - Removed dead code paths for PyTorch below 2.6 ([#21870](https://github.com/Lightning-AI/pytorch-lightning/pull/21870))
 
 ### Fixed
