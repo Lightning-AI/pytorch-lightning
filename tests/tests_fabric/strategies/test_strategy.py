@@ -19,6 +19,7 @@ import torch
 
 from lightning.fabric.plugins import DoublePrecision, HalfPrecision, Precision
 from lightning.fabric.strategies import SingleDeviceStrategy
+from lightning.fabric.strategies.strategy import _apply_filter
 from lightning.fabric.utilities.types import _Stateful
 from tests_fabric.helpers.runif import RunIf
 
@@ -46,6 +47,19 @@ def test_save_checkpoint_empty_state(tmp_path):
     state = {}
     strategy.save_checkpoint(tmp_path, state)
     save_checkpoint_mock.assert_called_with(checkpoint=state, path=tmp_path, storage_options=None)
+
+
+def test_apply_filter_preserves_state_dict_metadata_without_mutation():
+    source = torch.nn.Linear(2, 2).state_dict()
+    target = {}
+    _apply_filter("model", {"model": lambda name, value: name == "weight"}, source, target)
+
+    assert list(source) == ["weight", "bias"]
+    filtered = target["model"]
+    assert filtered is not source
+    assert list(filtered) == ["weight"]
+    assert filtered._metadata == source._metadata
+    assert filtered["weight"] is source["weight"]
 
 
 def test_save_checkpoint_convert_stateful_objects(tmp_path):
