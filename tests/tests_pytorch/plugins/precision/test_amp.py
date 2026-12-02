@@ -64,6 +64,24 @@ def test_clip_gradients():
     precision.clip_grad_by_norm.assert_called_once()
 
 
+def test_clip_gradients_unscales_once_per_step():
+    """Test that clipping before the optimizer step, as in manual optimization, unscales the gradients first, and that
+    the optimizer step does not unscale them a second time."""
+    optimizer = Mock(spec=Optimizer)
+    scaler = Mock()
+    precision = MixedPrecision(precision="16-mixed", device="cuda:0", scaler=scaler)
+    precision.clip_grad_by_norm = Mock()
+    precision._after_closure = Mock()
+    precision._scaler_step = Mock()
+    model = Mock(automatic_optimization=False)
+
+    for step in (1, 2):
+        precision.clip_gradients(optimizer, clip_val=1.0)
+        assert scaler.unscale_.call_count == step
+        precision.optimizer_step(optimizer, model, closure=Mock(return_value=None))
+        assert scaler.unscale_.call_count == step
+
+
 @pytest.mark.parametrize(
     ("precision", "scaler", "should_error"),
     [
