@@ -21,7 +21,7 @@ from typing import Any, Optional, Union
 from torch import Tensor
 from typing_extensions import override
 
-from lightning.fabric.loggers.logger import Logger, rank_zero_experiment
+from lightning.fabric.loggers.logger import Logger, _expand_path, rank_zero_experiment
 from lightning.fabric.utilities.cloud_io import _is_dir, get_filesystem
 from lightning.fabric.utilities.logger import _add_prefix
 from lightning.fabric.utilities.rank_zero import rank_zero_only, rank_zero_warn
@@ -125,9 +125,7 @@ class CSVLogger(Logger):
         log_dir = os.path.join(self.root_dir, self.name, version)
         if isinstance(self.sub_dir, str):
             log_dir = os.path.join(log_dir, self.sub_dir)
-        log_dir = os.path.expandvars(log_dir)
-        log_dir = os.path.expanduser(log_dir)
-        return log_dir
+        return _expand_path(log_dir)
 
     @property
     def sub_dir(self) -> Optional[str]:
@@ -152,7 +150,7 @@ class CSVLogger(Logger):
         if self._experiment is not None:
             return self._experiment
 
-        os.makedirs(self._root_dir, exist_ok=True)
+        os.makedirs(_expand_path(self._root_dir), exist_ok=True)
         self._experiment = _ExperimentWriter(log_dir=self.log_dir)
         return self._experiment
 
@@ -189,7 +187,7 @@ class CSVLogger(Logger):
         self.save()
 
     def _get_next_version(self) -> int:
-        versions_root = os.path.join(self._root_dir, self.name)
+        versions_root = _expand_path(os.path.join(self._root_dir, self.name))
 
         if not _is_dir(self._fs, versions_root, strict=True):
             return 0

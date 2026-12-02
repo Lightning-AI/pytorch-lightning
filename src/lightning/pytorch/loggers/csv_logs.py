@@ -27,7 +27,7 @@ from typing_extensions import override
 
 from lightning.fabric.loggers.csv_logs import CSVLogger as FabricCSVLogger
 from lightning.fabric.loggers.csv_logs import _ExperimentWriter as _FabricExperimentWriter
-from lightning.fabric.loggers.logger import rank_zero_experiment
+from lightning.fabric.loggers.logger import _expand_path, rank_zero_experiment
 from lightning.fabric.utilities.logger import _convert_params
 from lightning.fabric.utilities.types import _PATH
 from lightning.pytorch.core.saving import save_hparams_to_yaml
@@ -186,9 +186,7 @@ class CSVLogger(Logger, FabricCSVLogger):
         log_dir = os.path.join(self.root_dir, version)
         if isinstance(self.sub_dir, str):
             log_dir = os.path.join(log_dir, self.sub_dir)
-        log_dir = os.path.expandvars(log_dir)
-        log_dir = os.path.expanduser(log_dir)
-        return log_dir
+        return _expand_path(log_dir)
 
     @property
     @override
@@ -237,6 +235,6 @@ class CSVLogger(Logger, FabricCSVLogger):
         if self._experiment is not None:
             return self._experiment
 
-        self._fs.makedirs(self.root_dir, exist_ok=True)
+        self._fs.makedirs(_expand_path(self.root_dir), exist_ok=True)
         self._experiment = ExperimentWriter(log_dir=self.log_dir)
         return self._experiment

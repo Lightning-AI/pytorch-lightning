@@ -120,6 +120,21 @@ def test_tensorboard_expand_env_vars():
     assert logger.log_dir == os.path.join(explicit_root_dir, "name", "version", "sub_dir")
 
 
+def test_csv_expand_env_vars_when_logging(tmp_path, monkeypatch):
+    """Test that the expanded path is also used to create the directories and to find the next version."""
+    monkeypatch.setenv("TEST_ENV_DIR", str(tmp_path / "expanded"))
+    monkeypatch.chdir(tmp_path)
+
+    for expected_version in range(2):
+        logger = CSVLogger("$TEST_ENV_DIR/logs", name="name")
+        logger.log_metrics({"metric": 1.0}, step=0)
+        logger.save()
+        assert logger.version == expected_version
+
+    assert sorted(os.listdir(tmp_path / "expanded" / "logs" / "name")) == ["version_0", "version_1"]
+    assert os.listdir(tmp_path) == ["expanded"]
+
+
 @pytest.mark.parametrize("step_idx", [10, None])
 def test_log_metrics(tmp_path, step_idx):
     logger = CSVLogger(tmp_path)
