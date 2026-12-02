@@ -762,13 +762,15 @@ def test_step_method_redirection():
 
 
 @RunIf(dynamo=True)
-def test_unwrap_compiled():
+@pytest.mark.parametrize("keyword_model", [False, True])
+def test_unwrap_compiled(keyword_model):
     model = torch.nn.Linear(1, 1)
 
     # We wrap `torch.compile` on import of lightning in `wrappers.py`
     assert torch.compile.__wrapped__
 
-    compiled = torch.compile(model, fullgraph=True, dynamic=True, disable=False)
+    options = {"fullgraph": True, "dynamic": True, "disable": False}
+    compiled = torch.compile(model=model, **options) if keyword_model else torch.compile(model, **options)
     assert compiled._compile_kwargs == {"fullgraph": True, "dynamic": True, "disable": False}
     unwrapped, compile_kwargs = _unwrap_compiled(compiled)
     assert unwrapped is compiled._orig_mod
