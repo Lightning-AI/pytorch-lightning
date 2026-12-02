@@ -71,6 +71,29 @@ def test_unrepeated_distributed_sampler(shuffle):
     assert indices[3][-1] == 35 if shuffle else 99
 
 
+def test_unrepeated_distributed_sampler_seed():
+    """Test that the seed argument affects shuffled order in UnrepeatedDistributedSampler."""
+    dataset = range(50)
+    kwargs = {"num_replicas": 3, "rank": 0, "shuffle": True, "seed": 0}
+
+    sampler_seed0 = UnrepeatedDistributedSampler(dataset, **kwargs)
+    sampler_seed1 = UnrepeatedDistributedSampler(dataset, num_replicas=3, rank=0, shuffle=True, seed=99)
+
+    sampler_seed0.set_epoch(0)
+    sampler_seed1.set_epoch(0)
+
+    indices_seed0 = list(sampler_seed0)
+    indices_seed99 = list(sampler_seed1)
+
+    # Different seeds must produce different orderings.
+    assert indices_seed0 != indices_seed99
+
+    # Identical seeds and epochs must produce the same ordering (determinism).
+    sampler_seed0_copy = UnrepeatedDistributedSampler(dataset, **kwargs)
+    sampler_seed0_copy.set_epoch(0)
+    assert list(sampler_seed0_copy) == indices_seed0
+
+
 def test_index_batch_sampler():
     """Test `IndexBatchSampler` properly extracts indices."""
     dataset = range(15)
