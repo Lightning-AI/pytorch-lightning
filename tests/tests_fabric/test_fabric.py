@@ -27,7 +27,7 @@ from torch import nn
 from torch.utils.data import DataLoader, DistributedSampler, RandomSampler, Sampler, SequentialSampler, TensorDataset
 
 import lightning.fabric
-from lightning.fabric.fabric import Fabric
+from lightning.fabric.fabric import Fabric, _recursively_update_state
 from lightning.fabric.strategies import (
     DataParallelStrategy,
     DDPStrategy,
@@ -1162,6 +1162,11 @@ def test_save_load_wrapped_objects_nested(tmp_path):
     assert torch.equal(model.weight, saved_weight)
     assert nested["step"] == 3
     assert state["epoch"] == 1
+
+    # strategies with their own checkpoint logic can replace a nested dictionary with one that has more keys
+    state = {"metadata": {"epoch": 0}}
+    _recursively_update_state(state, {"metadata": {"epoch": 1, "step": 2}})
+    assert state == {"metadata": {"epoch": 1, "step": 2}}
 
 
 def test_load_raw():
