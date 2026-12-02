@@ -15,12 +15,6 @@
 default_language_version:
   python: python3
 
-ci:
-  autofix_prs: true
-  autoupdate_commit_msg: "[pre-commit.ci] pre-commit suggestions"
-  autoupdate_schedule: quarterly
-  # submodules: true
-
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -50,7 +44,7 @@ repos:
       - id: detect-private-key
 
   - repo: https://github.com/codespell-project/codespell
-    rev: v2.4.1
+    rev: v2.4.2
     hooks:
       - id: codespell
         additional_dependencies: [tomli]
@@ -60,6 +54,9 @@ repos:
     rev: v1.7.7
     hooks:
       - id: docformatter
+        # TODO: remove language_version pin once docformatter drops the `untokenize` dependency
+        # which uses `ast.Constant.s`, removed in Python 3.14.
+        language_version: python3.12
         additional_dependencies: [tomli]
         args: ["--in-place"]
 
@@ -69,7 +66,7 @@ repos:
       - id: sphinx-lint
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.10
+    rev: v0.15.9
     hooks:
       # try to fix what is possible
       - id: ruff
@@ -80,7 +77,7 @@ repos:
       - id: ruff
 
   - repo: https://github.com/executablebooks/mdformat
-    rev: 0.7.22
+    rev: 1.0.0
     hooks:
       - id: mdformat
         additional_dependencies:
@@ -95,7 +92,7 @@ repos:
           )$
 
   - repo: https://github.com/JoC0de/pre-commit-prettier
-    rev: v3.7.4
+    rev: v3.8.1
     hooks:
       - id: prettier
         # https://prettier.io/docs/en/options.html#print-width
