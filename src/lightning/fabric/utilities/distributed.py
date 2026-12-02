@@ -199,14 +199,14 @@ def _sync_ddp(result: Tensor, group: Optional[Any] = None, reduce_op: Optional[U
     op: Optional[ReduceOp]
     if isinstance(reduce_op, str):
         reduce_op = "avg" if reduce_op == "mean" else reduce_op
-        if reduce_op.lower() == "avg" and torch.distributed.get_backend(group) == "gloo":
-            # The GLOO backend does not support the `ReduceOp.AVG` operation
-            op = ReduceOp.SUM  # type: ignore[assignment]
-            divide_by_world_size = True
-        else:
-            op = getattr(ReduceOp, reduce_op.upper())
+        op = getattr(ReduceOp, reduce_op.upper())
     else:
         op = reduce_op
+
+    if op == ReduceOp.AVG and torch.distributed.get_backend(group) == "gloo":
+        # The GLOO backend does not support the `ReduceOp.AVG` operation
+        op = ReduceOp.SUM  # type: ignore[assignment]
+        divide_by_world_size = True
 
     # Sync all processes before reduction
     torch.distributed.barrier(group=group)
