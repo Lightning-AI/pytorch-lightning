@@ -35,7 +35,7 @@ from lightning.pytorch.accelerators import AcceleratorRegistry
 from lightning.pytorch.accelerators.accelerator import Accelerator
 from lightning.pytorch.accelerators.cuda import CUDAAccelerator
 from lightning.pytorch.accelerators.mps import MPSAccelerator
-from lightning.pytorch.accelerators.xla import XLAAccelerator
+from lightning.pytorch.accelerators.torch_tpu import TorchTPUAccelerator
 from lightning.pytorch.plugins import (
     _PLUGIN_INPUT,
     BitsandbytesPrecision,
@@ -47,7 +47,6 @@ from lightning.pytorch.plugins import (
     MixedPrecision,
     Precision,
     TransformerEnginePrecision,
-    XLAPrecision,
 )
 from lightning.pytorch.plugins.layer_sync import LayerSync, TorchSyncBatchNorm
 from lightning.pytorch.strategies import (
@@ -57,10 +56,8 @@ from lightning.pytorch.strategies import (
     ModelParallelStrategy,
     ParallelStrategy,
     SingleDeviceStrategy,
-    SingleDeviceXLAStrategy,
     Strategy,
     StrategyRegistry,
-    XLAStrategy,
 )
 from lightning.pytorch.strategies.ddp import _DDP_FORK_ALIASES
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
@@ -307,6 +304,13 @@ class _AcceleratorConnector:
                             f" but accelerator set to {self._accelerator_flag}, please choose one device type"
                         )
                     self._accelerator_flag = "cuda"
+                if self._strategy_flag.parallel_devices[0].type == "tpu":
+                    if self._accelerator_flag and self._accelerator_flag not in ("auto", "tpu"):
+                        raise MisconfigurationException(
+                            f"TPU parallel_devices set through {self._strategy_flag.__class__.__name__} class,"
+                            f" but accelerator set to {self._accelerator_flag}, please choose one device type"
+                        )
+                    self._accelerator_flag = "tpu"
                 self._parallel_devices = self._strategy_flag.parallel_devices
 
     def _check_device_config_and_set_final_flags(self, devices: Union[list[int], str, int], num_nodes: int) -> None:
@@ -340,6 +344,10 @@ class _AcceleratorConnector:
             return "cuda"
         raise MisconfigurationException("No supported gpu backend found!")
 
+    @staticmethod
+    def _is_registered_accelerator_available(accelerator_name: str) -> bool:
+        return AcceleratorRegistry[accelerator_name]["accelerator"].is_available()
+
     def _set_parallel_devices_and_init_accelerator(self) -> None:
         if isinstance(self._accelerator_flag, Accelerator):
             self.accelerator: Accelerator = self._accelerator_flag
@@ -349,9 +357,7 @@ class _AcceleratorConnector:
 
         if not accelerator_cls.is_available():
             available_accelerator = [
-                acc_str
-                for acc_str in self._accelerator_types
-                if AcceleratorRegistry[acc_str]["accelerator"].is_available()
+                acc_str for acc_str in self._accelerator_types if self._is_registered_accelerator_available(acc_str)
             ]
             raise MisconfigurationException(
                 f"`{accelerator_cls.__qualname__}` can not run on your system"
@@ -370,14 +376,14 @@ class _AcceleratorConnector:
             return
         if (
             _IS_INTERACTIVE
-            and isinstance(self.accelerator, CUDAAccelerator)
+            and isinstance(self.accelerator, (CUDAAccelerator, TorchTPUAccelerator))
             and self.accelerator.auto_device_count() > 1
         ):
             self._devices_flag = 1
             rank_zero_info(
-                f"Trainer will use only 1 of {self.accelerator.auto_device_count()} GPUs because it is running inside"
-                " an interactive / notebook environment. You may try to set `Trainer(devices="
-                f"{self.accelerator.auto_device_count()})` but please note that multi-GPU inside interactive /"
+                f"Trainer will use only 1 of {self.accelerator.auto_device_count()} devices in this interactive /"
+                " notebook environment. You may try to set `Trainer(devices="
+                f"{self.accelerator.auto_device_count()})` but please note that multi-device inside interactive /"
                 " notebook environments is considered experimental and unstable. Your mileage may vary."
             )
         else:
@@ -401,16 +407,11 @@ class _AcceleratorConnector:
         if self._accelerator_flag == "hpu":
             raise MisconfigurationException("HPU is currently not supported. Please contact developer@lightning.ai")
 
-        if self._accelerator_flag == "tpu" or isinstance(self._accelerator_flag, XLAAccelerator):
-            if self._parallel_devices and len(self._parallel_devices) > 1:
-                return XLAStrategy.strategy_name
-            # TODO: lazy initialized device, then here could be self._strategy_flag = "single_xla"
-            return SingleDeviceXLAStrategy(device=self._parallel_devices[0])
         if self._num_nodes_flag > 1:
             return "ddp"
         if len(self._parallel_devices) <= 1:
-            if isinstance(self._accelerator_flag, (CUDAAccelerator, MPSAccelerator)) or (
-                isinstance(self._accelerator_flag, str) and self._accelerator_flag in ("cuda", "gpu", "mps")
+            if isinstance(self.accelerator, (CUDAAccelerator, MPSAccelerator, TorchTPUAccelerator)) or (
+                isinstance(self._accelerator_flag, str) and self._accelerator_flag in ("cuda", "gpu", "mps", "tpu")
             ):
                 device = _determine_root_gpu_device(self._parallel_devices)
             else:
@@ -418,7 +419,7 @@ class _AcceleratorConnector:
             # TODO: lazy initialized device, then here could be self._strategy_flag = "single_device"
             return SingleDeviceStrategy(device=device)  # type: ignore
         if len(self._parallel_devices) > 1 and _IS_INTERACTIVE:
-            return "ddp_fork"
+            return "ddp_spawn" if isinstance(self.accelerator, TorchTPUAccelerator) else "ddp_fork"
         return "ddp"
 
     def _check_strategy_and_fallback(self) -> None:
@@ -441,6 +442,10 @@ class _AcceleratorConnector:
                 f"You selected `Trainer(strategy='{strategy_flag}')` but process forking is not supported on this"
                 f" platform. We recommend `Trainer(strategy='ddp_spawn')` instead."
             )
+        if isinstance(self.accelerator, TorchTPUAccelerator) and (
+            strategy_flag.startswith("deepspeed") or isinstance(self._strategy_flag, DeepSpeedStrategy)
+        ):
+            raise MisconfigurationException("DeepSpeed is not supported on TPU. Use `strategy='ddp'` instead.")
         if strategy_flag:
             self._strategy_flag = strategy_flag
 
@@ -458,8 +463,6 @@ class _AcceleratorConnector:
         if isinstance(self._precision_plugin_flag, Precision):
             return self._precision_plugin_flag
 
-        if isinstance(self.strategy, (SingleDeviceXLAStrategy, XLAStrategy)):
-            return XLAPrecision(self._precision_flag)  # type: ignore
         if isinstance(self.strategy, DeepSpeedStrategy):
             return DeepSpeedPrecision(self._precision_flag)  # type: ignore[arg-type]
         if isinstance(self.strategy, FSDPStrategy):
@@ -486,7 +489,12 @@ class _AcceleratorConnector:
             rank_zero_info(
                 f"Using {'16bit' if self._precision_flag == '16-mixed' else 'bfloat16'} Automatic Mixed Precision (AMP)"
             )
-            device = self._accelerator_flag if self._accelerator_flag in ("cpu", "mps") else "cuda"
+            if isinstance(self.accelerator, TorchTPUAccelerator):
+                device = "tpu"
+            elif self._accelerator_flag in ("cpu", "mps"):
+                device = self._accelerator_flag
+            else:
+                device = "cuda"
             return MixedPrecision(self._precision_flag, device)
 
         raise RuntimeError("No precision set")
@@ -497,6 +505,11 @@ class _AcceleratorConnector:
             self.accelerator, CUDAAccelerator
         ):
             raise RuntimeError("Bitsandbytes is only supported on CUDA GPUs.")
+        if self._precision_flag == "16-mixed" and isinstance(self.accelerator, TorchTPUAccelerator):
+            raise MisconfigurationException(
+                "Automatic Mixed Precision with float16 (`precision='16-mixed'`) is not supported on TPU because "
+                "`GradScaler` operations are unavailable in TorchTPU. Use `precision='bf16-mixed'` instead."
+            )
         mp_precision_supported = ("32-true", "bf16-mixed", "bf16-true", "16-true")
         if (
             isinstance(self._strategy_flag, ModelParallelStrategy)
@@ -532,6 +545,12 @@ class _AcceleratorConnector:
         self.strategy._configure_launcher()
 
         if _IS_INTERACTIVE and self.strategy.launcher and not self.strategy.launcher.is_interactive_compatible:
+            if isinstance(self.accelerator, TorchTPUAccelerator):
+                raise MisconfigurationException(
+                    f"`Trainer(strategy={self._strategy_flag!r})` is not compatible with an interactive"
+                    " environment on TPU. Run multi-device TPU code as a script (e.g., via `torchrun`), or use"
+                    " single-device execution (`Trainer(accelerator='tpu', devices=1)`)."
+                )
             raise MisconfigurationException(
                 f"`Trainer(strategy={self._strategy_flag!r})` is not compatible with an interactive"
                 " environment. Run your code as a script, or choose a notebook-compatible strategy:"
@@ -542,13 +561,6 @@ class _AcceleratorConnector:
 
         # TODO: should be moved to _check_strategy_and_fallback().
         # Current test check precision first, so keep this check here to meet error order
-        if isinstance(self.accelerator, XLAAccelerator) and not isinstance(
-            self.strategy, (SingleDeviceXLAStrategy, XLAStrategy)
-        ):
-            raise ValueError(
-                "The `XLAAccelerator` can only be used with a `SingleDeviceXLAStrategy` or `XLAStrategy`,"
-                f" found {self.strategy.__class__.__name__}."
-            )
 
     @property
     def is_distributed(self) -> bool:
@@ -557,7 +569,6 @@ class _AcceleratorConnector:
             FSDPStrategy,
             DeepSpeedStrategy,
             ModelParallelStrategy,
-            XLAStrategy,
         ]
 
         if isinstance(self.strategy, tuple(distributed_strategies)):

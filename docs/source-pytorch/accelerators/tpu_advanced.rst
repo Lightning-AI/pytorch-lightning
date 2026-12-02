@@ -10,18 +10,12 @@ TPU training (Advanced)
 
 Weight Sharing/Tying
 --------------------
-Weight Tying/Sharing is a technique where in the module weights are shared among two or more layers.
-This is a common method to reduce memory consumption and is utilized in many State of the Art
+Weight Tying/Sharing is a technique where module weights are shared among two or more layers.
+This is a common method to reduce memory consumption and is utilized in many state-of-the-art
 architectures today.
 
-PyTorch XLA requires these weights to be tied/shared after moving the model to the XLA device.
-To support this requirement, Lightning automatically finds these weights and ties them after
-the modules are moved to the XLA device under the hood. It will ensure that the weights among
-the modules are shared but not copied independently.
-
-PyTorch Lightning has an inbuilt check which verifies that the model parameter lengths
-match once the model is moved to the device. If the lengths do not match Lightning
-throws a warning message.
+With TorchTPU (``torch_tpu``), TPUs use PyTorch's native ``PrivateUse1`` ``"tpu"`` device backend, so tied
+weights remain shared cleanly when the model is moved to the TPU device.
 
 Example:
 
@@ -38,8 +32,6 @@ Example:
             self.layer_1 = nn.Linear(32, 10, bias=False)
             self.layer_2 = nn.Linear(10, 32, bias=False)
             self.layer_3 = nn.Linear(32, 10, bias=False)
-            # Lightning automatically ties these weights after moving to the XLA device,
-            # so all you need is to write the following just like on other accelerators.
             self.layer_3.weight = self.layer_1.weight
 
         def forward(self, x):
@@ -52,13 +44,13 @@ Example:
     model = WeightSharingModule()
     trainer = Trainer(max_epochs=1, accelerator="tpu")
 
-See `XLA Documentation <https://github.com/pytorch/xla/blob/v2.5.0/TROUBLESHOOTING.md#xla-tensor-quirks>`_
-
 ----
 
-XLA
----
-XLA is the library that interfaces PyTorch with the TPUs.
-For more information check out `XLA <https://github.com/pytorch/xla>`_.
+TorchTPU
+--------
+Lightning integrates with TPUs via TorchTPU (``torch_tpu``), which registers the ``"tpu"`` device through
+PyTorch's native ``PrivateUse1`` backend.
 
-Guide for `troubleshooting XLA <https://github.com/pytorch/xla/blob/v2.5.0/TROUBLESHOOTING.md>`_
+- :class:`~lightning.pytorch.accelerators.TorchTPUAccelerator` handles TPU device discovery, selection, and stats monitoring when ``accelerator="tpu"`` is configured.
+- Standard Lightning strategies work directly on TPUs: :class:`~lightning.pytorch.strategies.SingleDeviceStrategy` for single-core execution and :class:`~lightning.pytorch.strategies.DDPStrategy` (``strategy="ddp"`` or ``strategy="ddp_spawn"``) for multi-core distributed training.
+- Use ``torch.compile`` on your model or module components alongside static input shapes to minimize compilation overhead and maximize throughput on TPUs (see :doc:`../advanced/compile`).
