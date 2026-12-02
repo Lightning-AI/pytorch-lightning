@@ -273,8 +273,8 @@ def _configure_global_step_increments(optim_conf: Any, optimizers: list, model: 
     elif len(optimizers) > 1 and not is_set:
         rank_zero_info(
             f"You are using manual optimization with {len(optimizers)} optimizers. `trainer.global_step` increases"
-            " with every `optimizer.step()` call of any of them, which affects everything that counts steps, such as"
-            " `max_steps`, `val_check_interval`, `log_every_n_steps` and `ModelCheckpoint(every_n_train_steps=...)`."
+            " with every `optimizer.step()` call of any of them, which affects everything that reads it, such as"
+            " `min_steps`, `max_steps` and `ModelCheckpoint(every_n_train_steps=...)`."
             ' To exclude an optimizer from the count, return `{"optimizer": optimizer, "increments_global_step":'
             " False}` for it from `configure_optimizers`."
         )
