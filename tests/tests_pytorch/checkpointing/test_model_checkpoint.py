@@ -1697,6 +1697,59 @@ def test_ckpt_version_after_rerun_new_trainer(tmp_path):
     assert actual == {"epoch=0.ckpt", "epoch=1.ckpt", "epoch=0-v1.ckpt", "epoch=1-v1.ckpt"}
 
 
+def test_model_checkpoint_reused_for_new_run_follows_logger(tmp_path):
+    """Test that a callback without ``dirpath`` that is reused in a new run saves into the new run's directory and does
+    not compare against the scores of the previous run."""
+
+    class ScoreModel(BoringModel):
+        def __init__(self, score):
+            super().__init__()
+            self.score = score
+
+        def validation_step(self, batch, batch_idx):
+            self.log("val_loss", self.score)
+
+    checkpoint = ModelCheckpoint(monitor="val_loss", mode="min", save_top_k=1)
+
+    def fit(version, score):
+        trainer = Trainer(
+            default_root_dir=tmp_path,
+            logger=CSVLogger(tmp_path, name="cv", version=version),
+            callbacks=[checkpoint],
+            max_epochs=1,
+            limit_train_batches=2,
+            limit_val_batches=1,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+        trainer.fit(ScoreModel(score))
+
+    fit("fold_0", 1.0)
+    first_dir = tmp_path / "cv" / "fold_0" / "checkpoints"
+    assert checkpoint.dirpath == str(first_dir)
+    assert checkpoint.best_model_score == 1.0
+
+    # the second run scores worse and ends on the same global step as the first one
+    fit("fold_1", 5.0)
+    second_dir = tmp_path / "cv" / "fold_1" / "checkpoints"
+    assert checkpoint.dirpath == str(second_dir)
+    assert checkpoint.best_model_score == 5.0
+    assert checkpoint.best_model_path == str(second_dir / "epoch=0-step=2.ckpt")
+    assert os.listdir(first_dir) == os.listdir(second_dir) == ["epoch=0-step=2.ckpt"]
+
+    # evaluating in a new trainer keeps pointing at the checkpoints of the last fit
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        logger=CSVLogger(tmp_path, name="cv", version="eval"),
+        callbacks=[checkpoint],
+        limit_val_batches=1,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.validate(ScoreModel(5.0), ckpt_path="best")
+    assert trainer.ckpt_path == checkpoint.best_model_path == str(second_dir / "epoch=0-step=2.ckpt")
+
+
 def test_ckpt_version_after_rerun_same_trainer(tmp_path):
     """Check that previous checkpoints are renamed to have the correct version suffix when the same trainer instance is
     used."""

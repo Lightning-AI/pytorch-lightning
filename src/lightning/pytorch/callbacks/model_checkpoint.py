@@ -297,6 +297,8 @@ class ModelCheckpoint(Checkpoint):
         self.best_model_path = ""
         self.last_model_path = ""
         self._last_checkpoint_saved = ""
+        # the `dirpath` derived from the trainer (logger or `default_root_dir`) when the user did not pass one
+        self._auto_dirpath: Optional[_PATH] = None
         # When using step/time-based checkpointing with a validation-only monitored metric,
         # defer the save until validation has produced the metric
         self._defer_save_until_validation: bool = False
@@ -322,8 +324,18 @@ class ModelCheckpoint(Checkpoint):
 
     @override
     def setup(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule", stage: str) -> None:
-        dirpath = self.__resolve_ckpt_dir(trainer)
+        # A `dirpath` that was derived from the trainer is derived again when fitting, so that an instance reused in
+        # a new run follows that run. Other stages keep it: they often run in a new `Trainer` to evaluate the
+        # checkpoints of the previous fit.
+        derive_from_trainer = self.dirpath is None or (self.dirpath == self._auto_dirpath and stage == "fit")
+        dirpath = self.__ckpt_dir_from_trainer(trainer) if derive_from_trainer else self.__resolve_ckpt_dir(trainer)
         dirpath = trainer.strategy.broadcast(dirpath)
+        if derive_from_trainer:
+            if self._auto_dirpath is not None and dirpath != self._auto_dirpath:
+                # new run (different logger version or root dir): the scores, paths and step counter tracked for
+                # the previous run must not leak into this one
+                self.__reset_tracking_state()
+            self._auto_dirpath = dirpath
         self.dirpath = dirpath
         self._fs = get_filesystem(self.dirpath or "")
         if trainer.is_global_zero and stage == "fit":
@@ -715,6 +727,18 @@ class ModelCheckpoint(Checkpoint):
                 " configuration. No quantity for top_k to track."
             )
 
+    def __reset_tracking_state(self) -> None:
+        self._last_global_step_saved = 0
+        self.current_score = None
+        self.best_k_models = {}
+        self.kth_best_model_path = ""
+        self.best_model_score = None
+        self.best_model_path = ""
+        self.last_model_path = ""
+        self._last_checkpoint_saved = ""
+        self._defer_save_until_validation = False
+        self.__init_monitor_mode(self.mode)
+
     def __init_ckpt_dir(self, dirpath: Optional[_PATH], filename: Optional[str]) -> None:
         self._fs = get_filesystem(dirpath if dirpath else "")
 
@@ -873,7 +897,10 @@ class ModelCheckpoint(Checkpoint):
         if self.dirpath is not None:
             # short circuit if dirpath was passed to ModelCheckpoint
             return self.dirpath
+        return self.__ckpt_dir_from_trainer(trainer)
 
+    @staticmethod
+    def __ckpt_dir_from_trainer(trainer: "pl.Trainer") -> _PATH:
         if len(trainer.loggers) > 0:
             if trainer.loggers[0].save_dir is not None:
                 save_dir = trainer.loggers[0].save_dir
