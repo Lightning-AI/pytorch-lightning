@@ -67,23 +67,31 @@ def test_clip_gradients():
 
 
 def test_clip_gradients_in_manual_optimization(tmp_path):
-    """Test that ``LightningModule.clip_gradients`` clips the unscaled gradients in manual optimization, and that the
-    optimizer step does not unscale them a second time."""
+    """Test that ``LightningModule.clip_gradients`` clips the unscaled gradients in manual optimization, also when
+    several optimizers are clipped before they are stepped, and that the optimizer step does not unscale them a second
+    time."""
 
     class Model(BoringModel):
         def __init__(self):
             super().__init__()
             self.automatic_optimization = False
+            self.layers = nn.ModuleList([self.layer, nn.Linear(32, 2)])
+            self.grad_norms = []
 
         def training_step(self, batch, batch_idx):
-            optimizer = self.optimizers()
-            optimizer.zero_grad()
-            self.manual_backward(self.layer(batch).sum())
-            self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
-            optimizer.step()
+            optimizers = self.optimizers()
+            self.manual_backward(sum(layer(batch).sum() for layer in self.layers))
+            for optimizer in optimizers:
+                self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+            for optimizer in optimizers:
+                optimizer.step()
 
         def on_before_optimizer_step(self, optimizer):
-            self.grad_norm = torch.cat([p.grad.flatten() for p in self.parameters()]).norm()
+            grads = [p.grad.flatten() for group in optimizer.param_groups for p in group["params"]]
+            self.grad_norms.append(torch.cat(grads).norm())
+
+        def configure_optimizers(self):
+            return [torch.optim.SGD(layer.parameters(), lr=0.1) for layer in self.layers]
 
     model = Model()
     precision = MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu", init_scale=16.0))
@@ -101,7 +109,7 @@ def test_clip_gradients_in_manual_optimization(tmp_path):
     )
     trainer.fit(model)
 
-    assert torch.isclose(model.grad_norm, torch.tensor(0.5))
+    assert torch.allclose(torch.stack(model.grad_norms), torch.tensor(0.5))
 
 
 @pytest.mark.parametrize(

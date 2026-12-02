@@ -76,7 +76,7 @@ class MixedPrecision(Precision):
         self.device = device
         self.scaler = scaler
         # optimizers whose gradients were unscaled since their last step
-        self._unscaled_optimizers: set[int] = set()
+        self._unscaled_optimizers: dict[int, Optimizer] = {}
 
     @override
     def pre_backward(self, tensor: Tensor, module: "pl.LightningModule") -> Tensor:  # type: ignore[override]
@@ -113,10 +113,11 @@ class MixedPrecision(Precision):
 
         # in manual optimization, the closure does not return a value
         if not skip_unscaling:
-            # `GradScaler.update()`, called after the step, resets this for all optimizers
-            self._unscaled_optimizers.clear()
+            self._unscaled_optimizers.pop(id(optimizer), None)
             # note: the scaler will skip the `optimizer.step` if nonfinite gradients are found
-            return self._scaler_step(self.scaler, optimizer, **kwargs)
+            output = self._scaler_step(self.scaler, optimizer, **kwargs)
+            self._rescale_gradients()
+            return output
         self._optimizer_step_was_skipped = model.automatic_optimization
         return closure_result
 
@@ -144,7 +145,23 @@ class MixedPrecision(Precision):
         if self.scaler is None or _optimizer_handles_unscaling(optimizer) or id(optimizer) in self._unscaled_optimizers:
             return
         self.scaler.unscale_(optimizer)
-        self._unscaled_optimizers.add(id(optimizer))
+        self._unscaled_optimizers[id(optimizer)] = optimizer
+
+    def _rescale_gradients(self) -> None:
+        """Scales the gradients of the optimizers that were unscaled but not stepped yet.
+
+        The scaler update that follows every optimizer step makes the scaler treat the gradients of all optimizers as
+        scaled again. This applies to manual optimization when gradients are clipped for several optimizers before
+        stepping them.
+
+        """
+        assert self.scaler is not None
+        scale = self.scaler.get_scale()
+        for optimizer in self._unscaled_optimizers.values():
+            for param in self.main_params(optimizer):
+                if param.grad is not None:
+                    param.grad.mul_(scale)
+        self._unscaled_optimizers.clear()
 
     def autocast_context_manager(self) -> torch.autocast:
         dtype = torch.bfloat16 if self.precision == "bf16-mixed" else torch.half
