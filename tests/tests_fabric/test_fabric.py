@@ -1163,10 +1163,13 @@ def test_save_load_wrapped_objects_nested(tmp_path):
     assert nested["step"] == 3
     assert state["epoch"] == 1
 
-    # strategies with their own checkpoint logic can replace a nested dictionary with one that has more keys
-    state = {"metadata": {"epoch": 0}}
-    _recursively_update_state(state, {"metadata": {"epoch": 1, "step": 2}})
-    assert state == {"metadata": {"epoch": 1, "step": 2}}
+    # an object in a nested dictionary that the strategy did not restore in-place is replaced by the loaded one
+    loaded_optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    dataloader = fabric.setup_dataloaders(DataLoader(range(2)))
+    state = {"generator": {"optimizer": optimizer, "step": 0}, "metadata": {"epoch": 0}, "dataloader": dataloader}
+    loaded = {"generator": {"optimizer": loaded_optimizer}, "metadata": {"epoch": 1}, "dataloader": None}
+    _recursively_update_state(state, loaded)
+    assert state == {"generator": {"optimizer": loaded_optimizer}, "metadata": {"epoch": 1}, "dataloader": dataloader}
 
 
 def test_load_raw():

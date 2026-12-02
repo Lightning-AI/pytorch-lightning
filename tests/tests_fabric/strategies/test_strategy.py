@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from collections import OrderedDict
 from unittest import mock
 from unittest.mock import Mock, PropertyMock
 
@@ -220,12 +221,13 @@ def test_save_load_checkpoint_nested_state(tmp_path):
     with pytest.raises(KeyError, match="contains a key 'missing' that does not exist"):
         strategy.load_checkpoint(tmp_path / "checkpoint.ckpt", state, strict=True)
 
-    # a filter only applies to the entries of its own top-level key
-    state = {"model": saved_model, "generator": {"model": {"weight": 1, "bias": 2}}}
-    strategy.save_checkpoint(tmp_path / "filtered.ckpt", state=state, filter={"model": lambda k, v: k != "bias"})
+    # a filter only applies to its own top-level key, where it selects the entries of a nested dictionary
+    state = {"model": saved_model, "generator": {"model": saved_model, "step": 3}}
+    filter = {"model": lambda k, v: k != "bias", "generator": lambda k, v: not isinstance(v, torch.nn.Module)}
+    strategy.save_checkpoint(tmp_path / "filtered.ckpt", state=state, filter=filter)
     checkpoint = torch.load(tmp_path / "filtered.ckpt", weights_only=True)
     assert checkpoint["model"].keys() == {"weight"}
-    assert checkpoint["generator"]["model"] == {"weight": 1, "bias": 2}
+    assert checkpoint["generator"] == {"step": 3}
 
     # nested objects used to be pickled as they are, such checkpoints can still be loaded
     torch.save({"generator": {"model": saved_model}}, tmp_path / "pickled.ckpt")
@@ -239,7 +241,16 @@ def test_save_load_checkpoint_nested_state(tmp_path):
     strategy.load_checkpoint(tmp_path / "other.ckpt", state)
     assert state == {"generator": None}
 
-    # strategies with their own checkpoint logic do not convert nested objects
+    # a dictionary without stateful objects is saved as it is and restored as a whole, classes are not stateful
+    metadata = OrderedDict(a=1, model_class=torch.nn.Linear)
+    metadata.version = 2
+    strategy.save_checkpoint(tmp_path / "metadata.ckpt", state={"metadata": metadata})
+    assert torch.load(tmp_path / "metadata.ckpt", weights_only=False)["metadata"].version == 2
+    state = {"metadata": {"a": 0, "b": 0}}
+    assert not strategy.load_checkpoint(tmp_path / "metadata.ckpt", state, strict=True, weights_only=False)
+    assert state == {"metadata": {"a": 1, "model_class": torch.nn.Linear}}
+
+    # nested objects are only converted on request, which strategies with their own checkpoint logic do not do
     converted = strategy._convert_stateful_objects_in_state({"generator": {"model": model}}, filter={})
     assert converted["generator"]["model"] is model
 

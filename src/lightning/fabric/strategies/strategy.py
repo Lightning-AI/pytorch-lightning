@@ -305,23 +305,24 @@ class Strategy(ABC):
         # for optimizers that are not sharded, we return the state dict on all ranks
         return optimizer.state_dict()
 
-    def _recursively_load_state(self, state: dict[str, Any], checkpoint: dict[str, Any], strict: bool = True) -> None:
-        _validate_keys_for_strict_loading(state.keys(), checkpoint.keys(), strict=strict)
+    def _recursively_load_state(
+        self, state: dict[str, Any], checkpoint: dict[str, Any], strict: bool = True, nested: bool = False
+    ) -> None:
         for name, obj in state.copy().items():
             if name not in checkpoint:
                 continue
-            if isinstance(obj, _Stateful):
+            if _is_stateful(obj):
                 state_dict = checkpoint.pop(name)
-                if isinstance(state_dict, _Stateful):
+                if nested and _is_stateful(state_dict):
                     # nested objects used to be pickled as they are
                     state_dict = state_dict.state_dict()
                 if isinstance(obj, Module):
                     self.load_module_state_dict(module=obj, state_dict=state_dict, strict=strict)
                 else:
                     obj.load_state_dict(state_dict)
-            elif isinstance(obj, dict) and isinstance(checkpoint[name], dict):
+            elif isinstance(obj, dict) and isinstance(checkpoint[name], dict) and _contains_stateful(obj):
                 nested_checkpoint = checkpoint.pop(name)
-                self._recursively_load_state(state=state[name], checkpoint=nested_checkpoint, strict=strict)
+                self._recursively_load_state(state[name], nested_checkpoint, strict=strict, nested=True)
                 if nested_checkpoint:
                     # keep the remaining, unrequested items under the same key in the remainder
                     checkpoint[name] = nested_checkpoint
@@ -371,6 +372,7 @@ class Strategy(ABC):
             state.load_state_dict(checkpoint)
             return {}
 
+        _validate_nested_keys_for_strict_loading(state, checkpoint, strict=strict)
         self._recursively_load_state(state, checkpoint, strict=strict)
         return checkpoint
 
@@ -429,11 +431,15 @@ class Strategy(ABC):
                 converted = self.get_module_state_dict(module=obj)
             elif isinstance(obj, Optimizer):
                 converted = self.get_optimizer_state(optimizer=obj)
-            elif isinstance(obj, _Stateful):
+            elif _is_stateful(obj):
                 converted = obj.state_dict()
-            elif nested and isinstance(obj, dict):
-                # a filter belongs to its top-level key, where it is applied to the entries of this dictionary
-                converted = self._convert_stateful_objects_in_state(obj, filter={}, nested=True)
+            elif nested and isinstance(obj, dict) and _contains_stateful(obj):
+                if key in filter:
+                    # the filter of a dictionary selects its entries, as for a dictionary without stateful objects
+                    obj = {k: v for k, v in obj.items() if filter[key](k, v)}
+                if obj:
+                    converted_state[key] = self._convert_stateful_objects_in_state(obj, filter={}, nested=True)
+                continue
             else:
                 converted = obj
             _apply_filter(key, filter, converted, converted_state)
@@ -480,6 +486,31 @@ def _validate_keys_for_strict_loading(
             f"The requested state contains a key '{invalid_keys[0]}' that does not exist in the loaded checkpoint."
             f" To disable strict loading, set `strict=False`."
         )
+
+
+def _validate_nested_keys_for_strict_loading(state: dict[str, Any], checkpoint: dict[str, Any], strict: bool) -> None:
+    """Also checks the keys of the nested dictionaries that hold stateful objects, before anything is loaded."""
+    _validate_keys_for_strict_loading(state.keys(), checkpoint.keys(), strict=strict)
+    for name, obj in state.items():
+        nested_checkpoint = checkpoint.get(name)
+        if isinstance(obj, dict) and isinstance(nested_checkpoint, dict) and _contains_stateful(obj):
+            _validate_nested_keys_for_strict_loading(obj, nested_checkpoint, strict=strict)
+
+
+def _is_stateful(obj: object) -> bool:
+    # a class also has the methods of the protocol
+    return isinstance(obj, _Stateful) and not isinstance(obj, type)
+
+
+def _contains_stateful(obj: object, _seen: Optional[set[int]] = None) -> bool:
+    """Whether the object is stateful, or a dictionary that contains a stateful object at any level."""
+    if not isinstance(obj, dict):
+        return _is_stateful(obj)
+    _seen = set() if _seen is None else _seen
+    if id(obj) in _seen:
+        return False
+    _seen.add(id(obj))
+    return any(_contains_stateful(value, _seen) for value in obj.values())
 
 
 def _apply_filter(
