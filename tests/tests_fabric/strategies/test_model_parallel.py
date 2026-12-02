@@ -127,9 +127,11 @@ def test_no_backward_sync():
         fsdp_layer.set_requires_gradient_sync.assert_called_with(False, recurse=False)
     fsdp_layer.set_requires_gradient_sync.assert_called_with(True, recurse=False)
 
+    # disabled: the modules are left alone, so gradient sync stays on after the block
+    fsdp_layer.reset_mock()
     with strategy._backward_sync_control.no_backward_sync(module, False):
-        fsdp_layer.set_requires_gradient_sync.assert_called_with(True, recurse=False)
-    fsdp_layer.set_requires_gradient_sync.assert_called_with(False, recurse=False)
+        pass
+    fsdp_layer.set_requires_gradient_sync.assert_not_called()
 
 
 @RunIf(min_torch="2.4")
