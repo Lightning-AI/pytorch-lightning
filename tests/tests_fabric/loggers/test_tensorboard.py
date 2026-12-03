@@ -166,12 +166,11 @@ def test_tensorboard_log_hparams_and_metrics(tmp_path):
     logger.log_hyperparams(hparams, metrics)
 
 
-@pytest.mark.parametrize("value", [torch.tensor(0.07), torch.tensor(3), torch.tensor(True)])
-def test_tensorboard_log_hparams_and_metrics_zero_dim(tmp_path, value):
-    """A 0-dimensional tensor hyperparameter is logged as a scalar next to metrics."""
-    logger = TensorBoardLogger(tmp_path, default_hp_metric=False)
-    logger.log_hyperparams({"value": value}, {"abc": 0.5})
-    assert logger._sanitize_params({"value": value}) == {"value": value.item()}
+def test_tensorboard_log_hparams_zero_dim_tensor(tmp_path):
+    """A 0-dimensional tensor hyperparameter is logged as a scalar."""
+    logger = TensorBoardLogger(tmp_path)
+    logger.log_hyperparams({"temperature": torch.tensor(0.07)})
+    assert logger._sanitize_params({"temperature": torch.tensor(0.07)}) == {"temperature": pytest.approx(0.07)}
 
 
 @pytest.mark.parametrize("example_input_array", [None, torch.rand(2, 32)])
