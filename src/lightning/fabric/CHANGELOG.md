@@ -64,6 +64,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed the `scheduler` type hint on `Fabric.setup` and `Strategy.setup_module_and_optimizers` to use the public `LRScheduler` instead of the private `_LRScheduler` ([#21934](https://github.com/Lightning-AI/pytorch-lightning/pull/21934))
 
+- Fixed `TensorBoardLogger.log_hyperparams` raising an `IndexError` for 0-dimensional tensor hyperparameters; they are now logged as Python scalars ([#22317](https://github.com/Lightning-AI/pytorch-lightning/pull/22317))
+
 ---
 
 ## [2.6.5] - 2026-05-27
