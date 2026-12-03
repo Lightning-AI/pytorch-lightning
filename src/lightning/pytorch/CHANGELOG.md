@@ -40,6 +40,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed a step-interval LR scheduler's `frequency` being silently ignored under gradient accumulation (`accumulate_grad_batches > 1`), by counting real optimizer steps instead of raw batches ([#22145](https://github.com/Lightning-AI/pytorch-lightning/pull/22145))
 
+- Fixed step-interval schedulers, including `ReduceLROnPlateau`, firing on a batch with no optimizer step (a `None` batch from the dataloader, or the epoch ending early) by skipping the update instead of re-using the previous `global_step` ([#22145](https://github.com/Lightning-AI/pytorch-lightning/pull/22145))
+
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
 - Fixed `WeightAveraging` losing the non-averaged training weights in checkpoints saved at or after normal training completion ([#22156](https://github.com/Lightning-AI/pytorch-lightning/pull/22156))
