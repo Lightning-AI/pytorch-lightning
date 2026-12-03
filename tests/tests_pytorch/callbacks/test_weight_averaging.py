@@ -23,7 +23,7 @@ from torch.optim.swa_utils import get_swa_avg_fn
 from torch.utils.data import DataLoader, Dataset
 
 from lightning.pytorch import LightningModule, Trainer
-from lightning.pytorch.callbacks import EMAWeightAveraging, WeightAveraging
+from lightning.pytorch.callbacks import Callback, EMAWeightAveraging, ModelCheckpoint, WeightAveraging
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset, RandomIterableDataset
 from lightning.pytorch.plugins.precision import MixedPrecision
 from tests_pytorch.helpers.runif import RunIf
@@ -168,15 +168,16 @@ class SWATestCallback(WeightAveraging):
         else:
             assert self._average_model.n_averaged == 3
         # The model is only swapped during validation once the average model has been updated. The first update happens
-        # at the end of epoch 3, so the validation epochs that swap are those from epoch 4 onwards (two swaps each).
-        assert self.swap_calls == max(0, trainer.current_epoch - 3) * 2
+        # before the validation at the end of epoch 3, so the validation epochs that swap are those from epoch 3 onwards
+        # (two swaps each).
+        assert self.swap_calls == max(0, trainer.current_epoch - 2) * 2
         assert self.copy_calls == 0
 
     def on_train_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
         super().on_train_end(trainer, pl_module)
         assert self._average_model.n_averaged == 3
-        # Two swaps per validation after epoch 3 and one final swap at the end of training.
-        assert self.swap_calls == max(0, trainer.max_epochs - 1 - 3) * 2 + 1
+        # Two swaps per validation from epoch 3 onwards and one final swap at the end of training.
+        assert self.swap_calls == max(0, trainer.max_epochs - 3) * 2 + 1
         assert self.copy_calls == 0
 
 
@@ -590,3 +591,204 @@ def test_ema_does_not_update_on_grad_scaler_skip(tmp_path, device, fused):
     assert callback.latest_update_step == [0, 2]
     assert any(not torch.equal(actual, initial) for actual, initial in zip(callback.model_params[1], initial_params))
     assert any(not torch.equal(actual, initial) for actual, initial in zip(callback.ema_params[1], initial_params))
+
+
+class _RecordValidatedWeights(Callback):
+    """Records the weights that each validation epoch scored.
+
+    It must be placed before the weight averaging callback, so that ``on_validation_epoch_end`` runs while the module
+    still holds the average.
+
+    """
+
+    def __init__(self) -> None:
+        self.weights: dict[int, dict[str, Tensor]] = {}
+
+    def on_validation_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+        if not trainer.sanity_checking:
+            self.weights[trainer.current_epoch] = deepcopy(pl_module.state_dict())
+
+
+@pytest.mark.parametrize("save_on_train_epoch_end", [None, False])
+def test_epoch_end_checkpoint_matches_validated_average(tmp_path, save_on_train_epoch_end):
+    """The checkpoints saved at the end of an epoch contain the average that the epoch's validation scored.
+
+    See https://github.com/Lightning-AI/pytorch-lightning/issues/22310.
+
+    """
+    model = TestModel(batch_norm=False)
+    probe = _RecordValidatedWeights()
+    callback = EMAWeightAveraging(decay=0.9, update_every_n_steps=0, update_starting_at_epoch=0)
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path,
+        filename="{epoch}",
+        save_top_k=-1,
+        save_last=True,
+        save_on_train_epoch_end=save_on_train_epoch_end,
+    )
+    trainer = Trainer(
+        accelerator="cpu",
+        callbacks=[probe, callback, checkpoint],
+        max_epochs=3,
+        num_sanity_val_steps=0,
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        deterministic=True,
+        default_root_dir=tmp_path,
+    )
+    dataloader = DataLoader(RandomDataset(32, 16), batch_size=4, shuffle=False)
+    trainer.fit(model, dataloader, dataloader)
+
+    assert sorted(probe.weights) == [0, 1, 2]
+    for epoch, validated in probe.weights.items():
+        saved = torch.load(tmp_path / f"epoch={epoch}.ckpt", weights_only=True)
+        torch.testing.assert_close(saved["state_dict"], validated, rtol=0, atol=0)
+
+    # The last checkpoint contains the same weights as the model after training.
+    last = torch.load(tmp_path / "last.ckpt", weights_only=True)
+    torch.testing.assert_close(last["state_dict"], model.state_dict(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("save_on_train_epoch_end", [None, False])
+def test_epoch_based_average_resume(tmp_path, save_on_train_epoch_end):
+    """Resuming from a checkpoint saved at the end of an epoch gives the same average as uninterrupted training,
+    whether the checkpoint was saved before or after the epoch-end update."""
+
+    def fit(model: TestModel, callback: WeightAveraging, root: Path, will_crash: bool = False, **kwargs: Any) -> None:
+        callbacks: list[Callback] = [callback]
+        if will_crash:
+            callbacks.append(ModelCheckpoint(dirpath=root, save_on_train_epoch_end=save_on_train_epoch_end))
+        trainer = Trainer(
+            accelerator="cpu",
+            callbacks=callbacks,
+            max_epochs=4,
+            num_sanity_val_steps=0,
+            logger=False,
+            enable_checkpointing=will_crash,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            deterministic=True,
+            default_root_dir=root,
+        )
+        dataloader = DataLoader(dataset, batch_size=4, shuffle=False)
+        if will_crash:
+            with pytest.raises(Exception, match="CRASH"):
+                trainer.fit(model, dataloader, dataloader, **kwargs)
+        else:
+            trainer.fit(model, dataloader, dataloader, **kwargs)
+
+    dataset = RandomDataset(32, 16)
+    model1 = TestModel(batch_norm=False)
+    model2 = deepcopy(model1)
+    callback1 = EMAWeightAveraging(decay=0.9, update_every_n_steps=0, update_starting_at_epoch=0)
+    fit(model1, callback1, tmp_path / "uninterrupted")
+
+    model2.crash_on_epoch = 2
+    fit(model2, EMAWeightAveraging(decay=0.9, update_every_n_steps=0, update_starting_at_epoch=0), tmp_path, True)
+    (checkpoint_path,) = tmp_path.glob("*.ckpt")
+    model2 = TestModel(batch_norm=False)
+    callback2 = EMAWeightAveraging(decay=0.9, update_every_n_steps=0, update_starting_at_epoch=0)
+    fit(model2, callback2, tmp_path, ckpt_path=checkpoint_path)
+
+    assert callback1._average_model.n_averaged == 4
+    assert callback2._average_model.n_averaged == 4
+    torch.testing.assert_close(model2.state_dict(), model1.state_dict())
+
+
+@pytest.mark.parametrize(
+    ("trainer_kwargs", "stop_on_epoch", "expected_n_averaged"),
+    [
+        # Neither the sanity check nor the validation in the middle of an epoch applies the epoch-end update.
+        ({"max_epochs": 2, "val_check_interval": 0.5, "num_sanity_val_steps": 1}, None, [0, 0, 1, 1, 2]),
+        # The epochs without validation are updated at the end of the epoch.
+        ({"max_epochs": 4, "check_val_every_n_epoch": 2, "num_sanity_val_steps": 0}, None, [2, 4]),
+        # Stopping in the middle of an epoch runs the last validation before the epoch ends.
+        ({"max_epochs": 3, "num_sanity_val_steps": 0}, 1, [1, 2]),
+    ],
+)
+def test_epoch_based_average_updated_before_epoch_end_validation(
+    tmp_path, trainer_kwargs, stop_on_epoch, expected_n_averaged
+):
+    """The epoch-end update is applied before the validation that runs at the end of the epoch, and only then."""
+
+    class RecordNumAveraged(Callback):
+        def __init__(self, callback: WeightAveraging) -> None:
+            self.callback = callback
+            self.n_averaged: list[int] = []
+
+        def on_train_batch_end(self, trainer: Trainer, *args: Any) -> None:
+            if trainer.current_epoch == stop_on_epoch:
+                trainer.should_stop = True
+
+        def on_validation_epoch_end(self, trainer: Trainer, pl_module: LightningModule) -> None:
+            self.n_averaged.append(int(self.callback._average_model.n_averaged))
+
+    callback = EMAWeightAveraging(decay=0.9, update_every_n_steps=0, update_starting_at_epoch=0)
+    probe = RecordNumAveraged(callback)
+    trainer = Trainer(
+        accelerator="cpu",
+        callbacks=[probe, callback],
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        default_root_dir=tmp_path,
+        **trainer_kwargs,
+    )
+    dataloader = DataLoader(RandomDataset(32, 16), batch_size=4, shuffle=False)
+    trainer.fit(TestModel(batch_norm=False), dataloader, dataloader)
+
+    assert probe.n_averaged == expected_n_averaged
+    assert callback._average_model.n_averaged == expected_n_averaged[-1]
+
+
+def test_should_update_called_once_per_epoch(tmp_path):
+    """``should_update(epoch_idx=...)`` is called once per epoch, also when it returns ``False`` before the validation
+    at the end of the epoch, and also when resuming from a checkpoint saved at the end of that validation."""
+
+    class CountingWeightAveraging(WeightAveraging):
+        def __init__(self) -> None:
+            super().__init__()
+            self.epoch_calls: list[int] = []
+
+        def should_update(self, step_idx: Optional[int] = None, epoch_idx: Optional[int] = None) -> bool:
+            if epoch_idx is None:
+                return False
+            self.epoch_calls.append(epoch_idx)
+            return epoch_idx >= 2
+
+    def fit(model: TestModel, callback: WeightAveraging, **kwargs: Any) -> None:
+        trainer = Trainer(
+            accelerator="cpu",
+            callbacks=[callback, ModelCheckpoint(dirpath=tmp_path / "checkpoints", save_on_train_epoch_end=False)],
+            max_epochs=4,
+            num_sanity_val_steps=0,
+            logger=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            default_root_dir=tmp_path,
+        )
+        trainer.fit(model, dataloader, dataloader, **kwargs)
+
+    dataloader = DataLoader(RandomDataset(32, 16), batch_size=4, shuffle=False)
+    callback = CountingWeightAveraging()
+    fit(TestModel(batch_norm=False), callback)
+    assert callback.epoch_calls == [0, 1, 2, 3]
+    assert callback._average_model.n_averaged == 2
+
+    # Crash at the start of epoch 2 and resume from the checkpoint saved at the end of the validation of epoch 1. The
+    # training epoch end of epoch 1 runs again after resuming.
+    for path in (tmp_path / "checkpoints").glob("*.ckpt"):
+        path.unlink()
+    model = TestModel(batch_norm=False)
+    model.crash_on_epoch = 2
+    callback = CountingWeightAveraging()
+    with pytest.raises(Exception, match="CRASH"):
+        fit(model, callback)
+    assert callback.epoch_calls == [0, 1]
+    (checkpoint_path,) = (tmp_path / "checkpoints").glob("*.ckpt")
+    callback = CountingWeightAveraging()
+    fit(TestModel(batch_norm=False), callback, ckpt_path=checkpoint_path)
+    assert callback.epoch_calls == [2, 3]
+    assert callback._average_model.n_averaged == 2

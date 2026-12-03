@@ -32,11 +32,15 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - `LearningRateMonitor` no longer raises an error when the `Trainer` has no logger; values are still tracked and added to `trainer.callback_metrics` ([#22083](https://github.com/Lightning-AI/pytorch-lightning/pull/22083))
 
+- `WeightAveraging` now applies the epoch-end update of the average before the validation that runs at the end of the epoch, and calls `should_update(epoch_idx=...)` before that validation. With epoch-based updates, the validation of epoch `k` now scores an average that includes the weights after epoch `k` instead of epoch `k - 1`, so the logged validation metrics and the metrics monitored by `EarlyStopping` and `ModelCheckpoint` shift by one epoch ([#22324](https://github.com/Lightning-AI/pytorch-lightning/pull/22324))
+
 ### Removed
 
 - Removed dead code paths for PyTorch below 2.6 ([#21870](https://github.com/Lightning-AI/pytorch-lightning/pull/21870))
 
 ### Fixed
+
+- Fixed `WeightAveraging` checkpoints saved at the end of an epoch containing a different average than the one that the epoch's validation scored, when the average is updated at the end of the epoch. The epoch-end update is now applied before the validation at the end of the epoch ([#22324](https://github.com/Lightning-AI/pytorch-lightning/pull/22324))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
