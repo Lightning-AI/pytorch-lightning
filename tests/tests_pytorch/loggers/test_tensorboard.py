@@ -33,6 +33,17 @@ if _OMEGACONF_AVAILABLE:
     from omegaconf import OmegaConf
 
 
+def test_tensorboard_zero_dim_tensor_hparam(tmp_path):
+    class CustomModel(BoringModel):
+        def __init__(self, temperature=torch.tensor(0.07)):
+            super().__init__()
+            self.save_hyperparameters()
+
+    logger = TensorBoardLogger(tmp_path)
+    trainer = Trainer(max_steps=1, default_root_dir=tmp_path, logger=logger, enable_checkpointing=False)
+    trainer.fit(CustomModel())
+
+
 def test_tensorboard_hparams_reload(tmp_path):
     class CustomModel(BoringModel):
         def __init__(self, b1=0.5, b2=0.999):
