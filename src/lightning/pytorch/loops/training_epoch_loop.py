@@ -358,7 +358,14 @@ class _TrainingEpochLoop(loops._Loop):
 
         # update non-plateau LR schedulers
         # update epoch-interval ones only when we are at the end of training epoch
-        self.update_lr_schedulers("step", update_plateau_schedulers=False)
+        # only step the step-interval schedulers when a real optimizer step ran this
+        # batch: a skipped batch (``batch is None`` or ``on_train_batch_start``
+        # returning -1) never advances ``self.global_step``, so stepping here would
+        # either fire before any optimizer step happened or fire twice for the same
+        # step.
+        ran_optimizer_step = not (batch is None and not using_dataloader_iter) and not should_skip_rest_of_epoch
+        if ran_optimizer_step:
+            self.update_lr_schedulers("step", update_plateau_schedulers=False)
         if self._num_ready_batches_reached():
             self.update_lr_schedulers("epoch", update_plateau_schedulers=False)
 
@@ -491,8 +498,9 @@ class _TrainingEpochLoop(loops._Loop):
             else:
                 current_idx = trainer.current_epoch + 1  # account for epoch starts from 0
             # Take step if call to update_learning_rates matches the interval key and
-            # the current step modulo the schedulers frequency is zero
-            if config.interval == interval and current_idx % config.frequency == 0:
+            # the current step modulo the schedulers frequency is zero. current_idx == 0
+            # for the step interval means no optimizer step has run yet, so never fire.
+            if config.interval == interval and current_idx > 0 and current_idx % config.frequency == 0:
                 monitor_val = None
                 if config.reduce_on_plateau:
                     monitor_key = config.monitor

@@ -506,6 +506,48 @@ def test_lr_scheduler_step_frequency_with_grad_accumulation(mocked_sched, tmp_pa
     assert mocked_sched.call_count == 3
 
 
+@mock.patch("torch.optim.lr_scheduler.StepLR.step")
+def test_lr_scheduler_step_frequency_skips_none_batch(mocked_sched, tmp_path):
+    """A ``None`` batch from the dataloader never reaches an optimizer step, so
+    ``self.global_step`` does not advance for it. Before the fix, the step-interval
+    scheduler was still updated using ``current_idx == self.global_step == 0`` on that
+    batch, and ``0 % frequency == 0`` is always true, so it fired with no optimizer
+    step having run yet.
+    """
+
+    class TestModel(BoringModel):
+        def configure_optimizers(self):
+            optimizer = torch.optim.SGD(self.parameters(), lr=0.1)
+            lr_scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1)
+            return [optimizer], [{"scheduler": lr_scheduler, "interval": "step", "frequency": 1}]
+
+    def collate_allow_none(batch):
+        return None if batch[0] is None else torch.utils.data.dataloader.default_collate(batch)
+
+    class NoneFirstDataset(torch.utils.data.Dataset):
+        def __len__(self):
+            return 4
+
+        def __getitem__(self, idx):
+            return None if idx == 0 else torch.randn(32)
+
+    model = TestModel()
+    train_dataloader = torch.utils.data.DataLoader(NoneFirstDataset(), batch_size=1, collate_fn=collate_allow_none)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=1,
+        limit_val_batches=0,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        logger=False,
+    )
+    trainer.fit(model, train_dataloader)
+
+    # 4 batches, batch 0 is None -> 3 real optimizer steps, frequency=1 -> 3 calls,
+    # plus the one call every LRScheduler gets at init.
+    assert mocked_sched.call_count == 4
+
+
 def test_lr_scheduler_step_frequency_across_epochs(tmp_path):
     class TestModel(BoringModel):
         def configure_optimizers(self):
