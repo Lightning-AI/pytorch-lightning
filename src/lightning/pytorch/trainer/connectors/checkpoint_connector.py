@@ -14,6 +14,7 @@
 import logging
 import os
 import re
+from collections.abc import Iterable
 from typing import Any, Optional
 
 import torch
@@ -128,14 +129,16 @@ class _CheckpointConnector:
         ft_checkpoints = [cb for cb in self.trainer.callbacks if isinstance(cb, OnExceptionCheckpoint)]
         fn = state_fn.value
         if ckpt_path is None and ft_checkpoints and self.trainer.state.fn == TrainerFn.FITTING:
-            ckpt_path = "last"
-            rank_zero_warn(
-                f"`.{fn}(ckpt_path=None)` was called without a model."
-                " The last model of the previous `fit` call will be used."
-                f" You can pass `{fn}(ckpt_path='best')` to use the best model or"
-                f" `{fn}(ckpt_path='last')` to use the last model."
-                " If you pass a value, this warning will be silenced."
-            )
+            # only resume from a checkpoint saved by `OnExceptionCheckpoint` when a previous run failed, never from
+            # another checkpoint such as `ModelCheckpoint`'s last checkpoint
+            ckpt_path = self._newest_existing_checkpoint({getattr(ft, "ckpt_path", None) for ft in ft_checkpoints})
+            if ckpt_path is not None:
+                rank_zero_warn(
+                    f"`.{fn}(ckpt_path=None)` was called and a checkpoint saved by `OnExceptionCheckpoint` was found"
+                    f" at {ckpt_path!r}. Training will resume from the checkpoint saved by `OnExceptionCheckpoint`."
+                    " To train from scratch instead, delete this file. To resume from another checkpoint, pass its"
+                    " path or `'last'` as `ckpt_path`."
+                )
 
         if model_provided and ckpt_path is None:
             # use passed model to function without loading weights
@@ -185,16 +188,14 @@ class _CheckpointConnector:
             for callback in self.trainer.checkpoint_callbacks:
                 if isinstance(callback, ModelCheckpoint):
                     candidates |= callback._find_last_checkpoints(self.trainer)
-            candidates_fs = {path: get_filesystem(path) for path in candidates if path}
-            candidates_ts = {path: fs.modified(path) for path, fs in candidates_fs.items() if fs.exists(path)}
-            if not candidates_ts:
+            ckpt_path = self._newest_existing_checkpoint(candidates)
+            if ckpt_path is None:
                 # not an error so it can be set and forget before the first `fit` run
                 rank_zero_warn(
                     f'.{fn}(ckpt_path="last") is set, but there is no last checkpoint available.'
                     " No checkpoint will be loaded. HINT: Set `ModelCheckpoint(..., save_last=True)`."
                 )
                 return None
-            ckpt_path = max(candidates_ts, key=candidates_ts.get)  # type: ignore[arg-type]
 
         elif ckpt_path == "hpc":
             if not self._hpc_resume_path:
@@ -217,6 +218,15 @@ class _CheckpointConnector:
                 f" specify a path for a checkpoint `.{fn}(ckpt_path=PATH)`"
             )
         return ckpt_path
+
+    @staticmethod
+    def _newest_existing_checkpoint(candidates: Iterable[Optional[_PATH]]) -> Optional[_PATH]:
+        """Returns the most recently modified of the given checkpoint paths that exist, or ``None`` if none exist."""
+        candidates_fs = {path: get_filesystem(path) for path in candidates if path}
+        candidates_ts = {path: fs.modified(path) for path, fs in candidates_fs.items() if fs.exists(path)}
+        if not candidates_ts:
+            return None
+        return max(candidates_ts, key=candidates_ts.get)  # type: ignore[arg-type]
 
     def resume_end(self) -> None:
         """Signal the connector that all states have resumed and memory for the checkpoint object can be released."""
