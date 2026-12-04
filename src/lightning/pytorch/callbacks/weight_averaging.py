@@ -26,6 +26,7 @@ from typing_extensions import override
 
 import lightning.pytorch as pl
 from lightning.pytorch.callbacks.callback import Callback
+from lightning.pytorch.trainer.states import TrainerFn
 from lightning.pytorch.utilities.model_helpers import is_overridden
 from lightning.pytorch.utilities.rank_zero import rank_zero_info, rank_zero_warn
 from lightning.pytorch.utilities.types import STEP_OUTPUT
@@ -47,7 +48,10 @@ class WeightAveraging(Callback):
 
     You can customize when the average model is updated by overriding the ``should_update()`` method. The callback calls
     it with either ``step_idx`` or ``epoch_idx`` and the method returns a boolean indicating whether to update after the
-    given step or epoch. The default is to update after every step.
+    given step or epoch. The default is to update after every step. If validation runs at the end of a training epoch,
+    the epoch-end update is applied before that validation, so that the validation and the checkpoints saved at the
+    end of the epoch use the same average. This means that with epoch-based updates, the validation of epoch ``k``
+    scores an average that already includes the weights after epoch ``k``.
 
     During validation and after the training finishes, the current model parameters will be replaced with the averaged
     values.
@@ -113,10 +117,16 @@ class WeightAveraging(Callback):
         # negative value means that if self.should_update(epoch_idx=0) returns True, the first update is after the first
         # epoch.
         self._latest_update_epoch = -1
+        # The epoch for which self.should_update(epoch_idx=...) was last called, so that it's called once per epoch.
+        self._latest_checked_epoch = -1
 
     def should_update(self, step_idx: Optional[int] = None, epoch_idx: Optional[int] = None) -> bool:
         """Called after every optimizer step and after every training epoch to check whether the average model should
         be updated.
+
+        The check with ``epoch_idx`` is done once per epoch. If validation runs at the end of the epoch, the check is
+        done before that validation starts, so metrics logged by that validation are not available yet. Otherwise, it
+        is done when the training epoch ends.
 
         One of the arguments is set to the zero-based index of the last training step or epoch. The default
         implementation returns ``True`` when any ``step_idx`` is provided. The user can customize when the average model
@@ -160,6 +170,7 @@ class WeightAveraging(Callback):
                 model=pl_module, device=device, use_buffers=self._use_buffers, **self._kwargs
             )
             self._weights_finalized = False
+            self._latest_checked_epoch = -1
 
     @override
     def on_train_batch_end(
@@ -193,17 +204,15 @@ class WeightAveraging(Callback):
     def on_train_epoch_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
         """Called when a training epoch ends.
 
-        Updates the :class:`AveragedModel` parameters, if requested by ``self.should_update()``.
+        Updates the :class:`AveragedModel` parameters, if requested by ``self.should_update()`` and not already done
+        before the validation at the end of the epoch.
 
         Args:
             trainer: The current :class:`~lightning.pytorch.trainer.trainer.Trainer` instance.
             pl_module: The current :class:`~lightning.pytorch.core.LightningModule` instance.
 
         """
-        if (trainer.current_epoch > self._latest_update_epoch) and self.should_update(epoch_idx=trainer.current_epoch):
-            assert self._average_model is not None
-            self._average_model.update_parameters(pl_module)
-            self._latest_update_epoch = trainer.current_epoch
+        self._update_average_at_epoch_end(trainer, pl_module)
 
     @override
     def on_train_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
@@ -225,14 +234,26 @@ class WeightAveraging(Callback):
     def on_validation_epoch_start(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
         """Called when a validation epoch begins.
 
-        Transfers parameter values from the :class:`AveragedModel` to the current model.
+        If the validation runs at the end of a training epoch, first applies the epoch-end update of the
+        :class:`AveragedModel`, so that the validation scores the same average that the checkpoints saved at the end of
+        the epoch will contain. Then transfers parameter values from the :class:`AveragedModel` to the current model.
 
         Args:
             trainer: The current :class:`~lightning.pytorch.trainer.trainer.Trainer` instance.
             pl_module: The current :class:`~lightning.pytorch.core.LightningModule` instance.
 
         """
-        if self._average_model is not None and not self._weights_finalized and self._average_model.n_averaged > 0:
+        if self._average_model is None or self._weights_finalized:
+            return
+        # When validation runs after the last training batch of the epoch, the model will not change before
+        # `on_train_epoch_end`. Update the average now, so that the validated weights match the checkpoint.
+        if (
+            trainer.state.fn == TrainerFn.FITTING
+            and not trainer.sanity_checking
+            and self._is_training_epoch_done(trainer)
+        ):
+            self._update_average_at_epoch_end(trainer, pl_module)
+        if self._average_model.n_averaged > 0:
             self._swap_models(pl_module)
 
     @override
@@ -259,7 +280,11 @@ class WeightAveraging(Callback):
             A dictionary containing the callback state.
 
         """
-        return {"latest_update_step": self._latest_update_step}
+        return {
+            "latest_update_step": self._latest_update_step,
+            "latest_update_epoch": self._latest_update_epoch,
+            "latest_checked_epoch": self._latest_checked_epoch,
+        }
 
     @override
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
@@ -272,6 +297,10 @@ class WeightAveraging(Callback):
 
         """
         self._latest_update_step = state_dict["latest_update_step"]
+        # A checkpoint saved at the end of validation can already contain the update of the epoch.
+        self._latest_update_epoch = state_dict.get("latest_update_epoch", -1)
+        # A checkpoint saved at the end of validation can also contain the check of the epoch, which returned False.
+        self._latest_checked_epoch = state_dict.get("latest_checked_epoch", -1)
 
     @override
     def on_save_checkpoint(
@@ -348,6 +377,36 @@ class WeightAveraging(Callback):
             )
             self._average_model.module.load_state_dict(deepcopy(checkpoint["state_dict"]), strict=False)
             self._weights_finalized = False
+
+    def _update_average_at_epoch_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
+        """Updates the :class:`AveragedModel` parameters at the end of a training epoch, if requested by
+        ``self.should_update()``. ``self.should_update()`` is called at most once per epoch.
+
+        Args:
+            trainer: The current :class:`~lightning.pytorch.trainer.trainer.Trainer` instance.
+            pl_module: The current :class:`~lightning.pytorch.core.LightningModule` instance.
+
+        """
+        epoch = trainer.current_epoch
+        if epoch <= self._latest_checked_epoch:
+            return
+        self._latest_checked_epoch = epoch
+        if (epoch > self._latest_update_epoch) and self.should_update(epoch_idx=epoch):
+            assert self._average_model is not None
+            self._average_model.update_parameters(pl_module)
+            self._latest_update_epoch = epoch
+
+    @staticmethod
+    def _is_training_epoch_done(trainer: "pl.Trainer") -> bool:
+        """Checks whether the current training epoch will run no more training batches.
+
+        This is the case when the validation that is about to run is the one at the end of the epoch, or when training
+        stops before the epoch ends. The second condition is the one that the training epoch loop uses to run validation
+        before stopping early.
+
+        """
+        fit_loop = trainer.fit_loop
+        return fit_loop.epoch_loop._is_training_done or (trainer.should_stop and fit_loop._can_stop_early)
 
     def _swap_models(self, pl_module: "pl.LightningModule") -> None:
         """Swaps the parameter values of the current model and the :class:`AveragedModel`.
