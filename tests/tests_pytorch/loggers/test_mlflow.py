@@ -92,10 +92,14 @@ def test_mlflow_logger_exists(mlflow_mock, tmp_path):
     assert logger3.run_id == "run-id-3"
 
 
-def test_mlflow_run_name_setting(tmp_path):
+@pytest.mark.filterwarnings("ignore:The filesystem tracking backend:FutureWarning")
+def test_mlflow_run_name_setting(tmp_path, monkeypatch):
     """Test that the run_name argument makes the MLFLOW_RUN_NAME tag."""
     if not _MLFLOW_AVAILABLE:
         pytest.skip("test for explicit file creation requires mlflow dependency to be installed.")
+
+    # mlflow>=3.13 refuses the filesystem backend (used here through `file:<tmp_path>`) unless explicitly allowed
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
 
     from mlflow.utils.mlflow_tags import MLFLOW_RUN_NAME
 
@@ -112,12 +116,14 @@ def test_mlflow_run_name_setting(tmp_path):
 
     # run_name overrides tags[MLFLOW_RUN_NAME]
     logger = MLFlowLogger("test", run_name="run-name-1", tags={MLFLOW_RUN_NAME: "run-name-2"}, save_dir=str(tmp_path))
+    logger._mlflow_client = client = Mock()
     logger = mock_mlflow_run_creation(logger, experiment_id="exp-id")
     _ = logger.experiment
     client.create_run.assert_called_with(experiment_id="exp-id", tags=tags)
 
     # default run_name (= None) does not append new tag
     logger = MLFlowLogger("test", save_dir=str(tmp_path))
+    logger._mlflow_client = client = Mock()
     logger = mock_mlflow_run_creation(logger, experiment_id="exp-id")
     _ = logger.experiment
     default_tags = resolve_tags(None)
@@ -126,10 +132,14 @@ def test_mlflow_run_name_setting(tmp_path):
     # passing a caller-owned tags dict with run_name does not mutate caller's dict in place
     shared_tags = {"env": "staging"}
     logger = MLFlowLogger("test", run_name="run-name-1", tags=shared_tags, save_dir=str(tmp_path))
+    logger._mlflow_client = client = Mock()
     logger = mock_mlflow_run_creation(logger, experiment_id="exp-id")
     _ = logger.experiment
     assert shared_tags == {"env": "staging"}
     assert MLFLOW_RUN_NAME not in shared_tags
+    client.create_run.assert_called_with(
+        experiment_id="exp-id", tags=resolve_tags({"env": "staging", MLFLOW_RUN_NAME: "run-name-1"})
+    )
 
 
 @mock.patch("lightning.pytorch.loggers.mlflow._get_resolve_tags", Mock(return_value=lambda tags: tags))
@@ -201,10 +211,14 @@ def test_mlflow_log_dir(mlflow_mock, tmp_path):
     assert trainer.log_dir == logger.save_dir
 
 
-def test_mlflow_logger_dirs_creation(tmp_path):
+@pytest.mark.filterwarnings("ignore:The filesystem tracking backend:FutureWarning")
+def test_mlflow_logger_dirs_creation(tmp_path, monkeypatch):
     """Test that the logger creates the folders and files in the right place."""
     if not _MLFLOW_AVAILABLE:
         pytest.skip("test for explicit file creation requires mlflow dependency to be installed.")
+
+    # mlflow>=3.13 refuses the filesystem backend (used here through `file:<tmp_path>`) unless explicitly allowed
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
 
     assert not os.listdir(tmp_path)
     logger = MLFlowLogger("test", save_dir=str(tmp_path))

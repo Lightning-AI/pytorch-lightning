@@ -140,12 +140,15 @@ def test_loggers_fit_test_all(logger_class, mlflow_mock, wandb_mock, comet_mock,
 
 @mock.patch.dict(os.environ, {})
 @pytest.mark.parametrize("logger_class", ALL_LOGGER_CLASSES)  # WandbLogger gets tested separately
+@pytest.mark.filterwarnings("ignore:The filesystem tracking backend:FutureWarning")
 def test_loggers_pickle_all(tmp_path, monkeypatch, logger_class):
     """Test that the logger objects can be pickled.
 
     This test only makes sense if the packages are installed.
 
     """
+    # mlflow>=3.13 refuses the filesystem backend used by `MLFlowLogger(save_dir=...)` unless explicitly allowed
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
     _patch_comet_atexit(monkeypatch)
     try:
         _test_loggers_pickle(tmp_path, monkeypatch, logger_class)
@@ -243,9 +246,12 @@ class CustomLoggerWithoutExperiment(Logger):
 @mock.patch.dict(os.environ, {})
 @pytest.mark.parametrize("logger_class", [*ALL_LOGGER_CLASSES, CustomLoggerWithoutExperiment])
 @RunIf(skip_windows=True)
+@pytest.mark.filterwarnings("ignore:The filesystem tracking backend:FutureWarning")
 def test_logger_initialization(tmp_path, monkeypatch, logger_class):
     """Test that loggers get replaced by dummy loggers on global rank > 0 and that the experiment object is available
     at the right time in Trainer."""
+    # mlflow>=3.13 refuses the filesystem backend used by `MLFlowLogger(save_dir=...)` unless explicitly allowed
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
     _patch_comet_atexit(monkeypatch)
     try:
         _test_logger_initialization(tmp_path, logger_class)
