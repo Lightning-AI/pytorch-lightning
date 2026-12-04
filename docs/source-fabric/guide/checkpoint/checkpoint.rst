@@ -15,6 +15,9 @@ To save and resume your training, you need to define which variables in your pro
 Put everything into a dictionary, including models and optimizers and whatever metadata you have:
 
 .. code-block:: python
+    :emphasize-lines: 1
+
+    # اینجا بقیه کدها هستن...
 
     # Define the state of your program/loop
     state = {"model1": model1, "model2": model2, "optimizer": optimizer, "iteration": iteration, "hparams": ...}
