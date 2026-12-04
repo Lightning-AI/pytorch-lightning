@@ -12,17 +12,13 @@ python3 -m wget https://raw.githubusercontent.com/Lightning-AI/utilities/main/sc
 for fpath in `ls requirements/**/*.txt`; do
   python3 adjust-torch-versions.py $fpath {PYTORCH_VERSION};
 done
+pip3 install torch_tpu
 pip3 install .[fabric-test] pytest-timeout
 pip3 list
 
-# https://cloud.google.com/tpu/docs/v4-users-guide#train_ml_workloads_with_pytorch_xla
-export ALLOW_MULTIPLE_LIBTPU_LOAD=1
-export PJRT_DEVICE=TPU
-
 echo "--- Sanity check TPU availability ---"
-python3 -c "import torch_xla; print(torch_xla)"
-python3 -c "from lightning.fabric.accelerators.xla import _XLA_AVAILABLE; print(str(_XLA_AVAILABLE))"
-python3 -c "from lightning.fabric.accelerators import XLAAccelerator; assert XLAAccelerator.is_available()"
+python3 -c "import torch, torch_tpu; print(torch_tpu, torch.accelerator.current_accelerator())"
+python3 -c "from lightning.fabric.accelerators import TorchTPUAccelerator; assert TorchTPUAccelerator.is_available()"
 echo "Sanity check passed!"
 
 echo "--- Running Fabric tests ---"

@@ -127,4 +127,4 @@ Accelerator API
     CPUAccelerator
     CUDAAccelerator
     MPSAccelerator
-    XLAAccelerator
+    TorchTPUAccelerator

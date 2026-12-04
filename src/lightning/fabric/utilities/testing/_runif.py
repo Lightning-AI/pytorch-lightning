@@ -20,7 +20,7 @@ import torch
 from lightning_utilities.core.imports import compare_version
 from packaging.version import Version
 
-from lightning.fabric.accelerators import XLAAccelerator
+from lightning.fabric.accelerators import TorchTPUAccelerator
 from lightning.fabric.accelerators.cuda import num_cuda_devices
 from lightning.fabric.accelerators.mps import MPSAccelerator
 from lightning.fabric.strategies.deepspeed import _DEEPSPEED_AVAILABLE
@@ -97,7 +97,7 @@ def _runif_reasons(
         reasons.append("unimplemented on Windows")
 
     if tpu:
-        if not XLAAccelerator.is_available():
+        if not TorchTPUAccelerator.is_available():
             reasons.append("TPU")
         kwargs["tpu"] = True
 

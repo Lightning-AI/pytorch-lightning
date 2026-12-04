@@ -35,7 +35,6 @@ from lightning.fabric.strategies import (
     ParallelStrategy,
     SingleDeviceStrategy,
     Strategy,
-    XLAStrategy,
 )
 from lightning.fabric.strategies.strategy import _Sharded
 from lightning.fabric.utilities.exceptions import MisconfigurationException
@@ -278,7 +277,7 @@ def test_setup_optimizers_twice_fails():
         fabric.setup_optimizers(fabric_optimizer)
 
 
-@pytest.mark.parametrize("strategy_cls", [DeepSpeedStrategy, XLAStrategy])
+@pytest.mark.parametrize("strategy_cls", [DeepSpeedStrategy])
 def test_setup_optimizers_not_supported(strategy_cls):
     """Test that `setup_optimizers` validates the strategy supports setting up model and optimizers independently."""
     fabric = Fabric()
@@ -566,7 +565,7 @@ def test_setup_dataloaders_replace_standard_sampler(shuffle, strategy):
         ("cpu", "cpu"),
         pytest.param("cuda", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
         pytest.param("gpu", "cuda:0", marks=RunIf(min_cuda_gpus=1)),
-        pytest.param("tpu", "xla:0", marks=RunIf(tpu=True, standalone=True)),
+        pytest.param("tpu", "tpu:0", marks=RunIf(tpu=True, standalone=True)),
         pytest.param("mps", "mps:0", marks=RunIf(mps=True)),
         pytest.param("gpu", "mps:0", marks=RunIf(mps=True)),
     ],
@@ -774,11 +773,6 @@ def test_no_backward_sync():
     with fabric.no_backward_sync(model):
         pass
     fabric._strategy._backward_sync_control.no_backward_sync.assert_not_called()
-    # same for XLA
-    fabric._strategy = Mock(spec=XLAStrategy, _backward_sync_control=MagicMock())
-    with fabric.no_backward_sync(model):
-        pass
-    fabric._strategy._backward_sync_control.no_backward_sync.assert_not_called()
 
     # pretend that the strategy supports skipping backward sync
     fabric._strategy = Mock(_backward_sync_control=MagicMock())
@@ -839,8 +833,8 @@ def test_launch_and_cli_not_allowed():
 
 
 @RunIf(mps=False)
-@pytest.mark.parametrize("strategy", ["xla", "ddp_spawn"])
-def test_launch_and_strategies_unsupported_combinations(strategy, xla_available):
+@pytest.mark.parametrize("strategy", ["ddp_spawn"])
+def test_launch_and_strategies_unsupported_combinations(strategy):
     fabric = Fabric(strategy=strategy)
     with pytest.raises(TypeError, match=r"launch\(\)` needs to be called with a function"):
         fabric.launch()
