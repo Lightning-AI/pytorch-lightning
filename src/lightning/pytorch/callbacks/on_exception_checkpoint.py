@@ -19,7 +19,8 @@ Automatically save a checkpoints on exception.
 """
 
 import os
-from typing import Any
+import weakref
+from typing import Any, Optional
 
 from typing_extensions import override
 
@@ -56,7 +57,8 @@ class OnExceptionCheckpoint(Checkpoint):
         # not optional because an exception could occur at any moment, so we cannot wait until the `setup` hook
         self.dirpath = dirpath
         self.filename = filename
-        self._training_started = False
+        # the `Trainer` instance that reached `on_train_start` in the current run, if any
+        self._trained_trainer: Optional[weakref.ref] = None
 
     @property
     def ckpt_path(self) -> str:
@@ -65,29 +67,30 @@ class OnExceptionCheckpoint(Checkpoint):
     @override
     def setup(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
         # Reset at the start of every run: callback `teardown` hooks do not run on the exception
-        # path, so if an earlier callback raises inside `on_exception`, this flag would otherwise
-        # stay set from the previous run. `setup` runs at the start of every `fit()` before
-        # `LightningModule.setup` can fail, so the flag always reflects training started in the
-        # current run, even when the callback is reused across retries.
-        self._training_started = False
+        # path, so if an earlier callback raises inside `on_exception`, the recorded trainer would
+        # otherwise stay set from the previous run.
+        self._trained_trainer = None
 
     @override
     def on_train_start(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
-        self._training_started = True
+        self._trained_trainer = weakref.ref(trainer)
 
     @override
     def on_exception(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
-        if not self._training_started:
-            # The exception occurred before training started, for example in `setup()` or another hook
-            # that runs before the checkpoint is restored. The trainer still holds the un-restored
-            # initial state (global step 0), and saving it would overwrite a resumable checkpoint:
-            # `ckpt_path="last"` would then pick this file and silently restart from step 0.
+        if self._trained_trainer is None or self._trained_trainer() is not trainer:
+            # The exception occurred before training started in this run, for example in
+            # `prepare_data()`, `setup()` or another hook that runs before the checkpoint is
+            # restored. The trainer still holds the un-restored initial state (global step 0), and
+            # saving it would overwrite a resumable checkpoint: `ckpt_path="last"` would then pick
+            # this file and silently restart from step 0. Binding the check to the `Trainer`
+            # instance also covers a retry that fails before this callback's `setup()` hook runs,
+            # where a plain flag would still be set from the previous run.
             return
-        self._training_started = False
+        self._trained_trainer = None
         # overwrite if necessary
         trainer.save_checkpoint(self.ckpt_path)
 
     @override
     def teardown(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
-        self._training_started = False
+        self._trained_trainer = None
         trainer.strategy.remove_checkpoint(self.ckpt_path)

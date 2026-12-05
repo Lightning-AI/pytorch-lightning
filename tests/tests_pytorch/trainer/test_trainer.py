@@ -866,6 +866,111 @@ def test_on_exception_checkpoint_reused_callback_after_failed_handler(
     assert recovered.restored == before_retry
 
 
+@pytest.mark.parametrize(
+    "failure_point", ["prepare_data", "earlier_setup"], ids=["prepare-data", "earlier-callback-setup"]
+)
+def test_on_exception_checkpoint_reused_callback_fails_before_setup(tmp_path, failure_point):
+    """A reused `OnExceptionCheckpoint` must not overwrite a resumable checkpoint when the retry
+    fails before this callback's `setup` hook runs.
+
+    If an earlier callback raises inside `on_exception`, this callback's `on_exception` is skipped
+    and its recorded trainer stays set from the previous run. A retry that then fails before
+    `setup()` — in `prepare_data()`, which the trainer calls before the setup hooks, or in an
+    earlier callback's `setup()` — must not save either: the trainer identity check in
+    `on_exception` rejects the stale record, where a plain flag would still be set.
+    """
+
+    class _Interrupted(RuntimeError):
+        pass
+
+    class _ReportFailed(RuntimeError):
+        pass
+
+    class _Model(LightningModule):
+        def __init__(self, interruption=None, initial_weight=2.0):
+            super().__init__()
+            self.weight = nn.Parameter(torch.tensor(initial_weight))
+            self.interruption = interruption
+            self.restored = None
+
+        def prepare_data(self):
+            if self.interruption == "prepare_data":
+                raise _Interrupted("prepare_data")
+
+        def on_train_start(self):
+            self.restored = (self.global_step, self.weight.item())
+
+        def on_train_batch_start(self, batch, batch_idx):
+            if self.interruption == "train" and self.global_step == 3:
+                raise _Interrupted("train")
+            if self.interruption == "train4" and self.global_step == 4:
+                raise _Interrupted("train")
+
+        def training_step(self, batch, batch_idx):
+            (x,) = batch
+            return (x * self.weight).square().mean()
+
+        def configure_optimizers(self):
+            return SGD(self.parameters(), lr=0.1)
+
+    class _FailedReporter(Callback):
+        def on_exception(self, trainer, pl_module, exception):
+            raise _ReportFailed("error reporter failed")
+
+    class _SetupBomber(Callback):
+        def setup(self, trainer, pl_module, stage):
+            raise _Interrupted("earlier_setup")
+
+    def _fit(model, callbacks):
+        trainer = Trainer(
+            accelerator="cpu",
+            devices=1,
+            max_steps=5,
+            logger=False,
+            enable_model_summary=False,
+            enable_progress_bar=False,
+            num_sanity_val_steps=0,
+            default_root_dir=tmp_path,
+            callbacks=callbacks,
+        )
+        data = DataLoader(TensorDataset(torch.ones(8)), batch_size=1)
+        trainer.fit(model, data, ckpt_path="last", weights_only=True)
+
+    def _saved_state(path):
+        payload = torch.load(path, map_location="cpu", weights_only=True)
+        return payload["global_step"], payload["state_dict"]["weight"].item()
+
+    ckpt_file = tmp_path / "on_exception.ckpt"
+    # run 1: a genuine training exception saves the state at global step 3
+    with pytest.raises(_Interrupted, match="^train$"):
+        _fit(_Model(interruption="train"), [OnExceptionCheckpoint(tmp_path)])
+    saved_state = _saved_state(ckpt_file)
+    assert saved_state[0] == 3
+    saved_bytes = ckpt_file.read_bytes()
+
+    # run 2: training fails again at step 4, but the error reporter ahead of the checkpoint
+    # callback raises inside `on_exception`, so this callback never handles the exception and its
+    # recorded trainer stays set
+    reused_callback = OnExceptionCheckpoint(tmp_path)
+    with pytest.raises(_ReportFailed):
+        _fit(_Model(interruption="train4", initial_weight=41.0), [_FailedReporter(), reused_callback])
+    assert ckpt_file.read_bytes() == saved_bytes
+
+    # run 3: the retry reuses the callback and fails before its `setup()` hook runs
+    retry_callbacks = [reused_callback]
+    if failure_point == "earlier_setup":
+        retry_callbacks = [_SetupBomber(), reused_callback]
+    with pytest.raises(_Interrupted, match=f"^{failure_point}$"):
+        _fit(_Model(interruption=failure_point, initial_weight=72.0), retry_callbacks)
+    assert _saved_state(ckpt_file) == saved_state
+    assert ckpt_file.read_bytes() == saved_bytes
+
+    # run 4: resumes the preserved checkpoint, not the un-restored step-0 state
+    recovered = _Model(interruption=None, initial_weight=99.0)
+    _fit(recovered, [OnExceptionCheckpoint(tmp_path)])
+    assert recovered.restored == saved_state
+
+
 @pytest.mark.parametrize("ckpt_path", [None, "last"])
 @pytest.mark.parametrize("save_last", [True, False])
 @pytest.mark.parametrize("fn", ["fit", "validate"])
