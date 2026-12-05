@@ -17,6 +17,7 @@ Weight Averaging Callback
 """
 
 import itertools
+import math
 from copy import deepcopy
 from typing import Any, Optional, Union
 
@@ -397,13 +398,15 @@ class _EMAWarmupAverage:
 
     def __call__(self, ema_param: Tensor, current_param: Tensor, num_averaged: Union[Tensor, int]) -> Tensor:
         # AveragedModel copies the weights in the first update and passes the number of updates so far, so this is
-        # update number num_averaged + 1. AveragedModel calls this function for every tensor, so the decay is computed
-        # on the device of the tensors, without reading num_averaged back.
-        update = torch.as_tensor(num_averaged, device=ema_param.device) + 1
-        decay = self.decay * (1 - torch.exp(-update / self.tau))
-        averaged = decay * ema_param + (1 - decay) * current_param
-        # With a decay of exactly one or zero, one term is multiplied by zero, which is NaN for an infinite value.
-        return torch.where(decay < 1, torch.where(decay > 0, averaged, current_param), ema_param)
+        # update number num_averaged + 1.
+        decay = self.decay * -math.expm1(-(int(num_averaged) + 1) / self.tau)
+        # With a decay of exactly one or zero, one term of the weighted sum is multiplied by zero, which is NaN for an
+        # infinite value.
+        if decay >= 1:
+            return ema_param
+        if decay <= 0:
+            return current_param
+        return decay * ema_param + (1 - decay) * current_param
 
 
 class EMAWeightAveraging(WeightAveraging):

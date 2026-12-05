@@ -649,11 +649,41 @@ def test_ema_weight_averaging_decay_warmup_infinite_values(decay, expected):
     This also holds for infinite values, for which the weighted sum is NaN.
 
     """
-    avg_fn = EMAWeightAveraging(decay=decay, decay_warmup_tau=1e-3)._kwargs["avg_fn"]
-    average = torch.tensor([-torch.inf, 1.0])
-    current = torch.tensor([-torch.inf, 3.0])
-    result = avg_fn(average, current, torch.tensor(5))
-    assert torch.equal(result, average if expected == "average" else current)
+    model = BoringModel()
+    model.register_buffer("mask", torch.tensor([-torch.inf, 1.0]))
+    # The warm-up is over after the first update, so the second update uses the decay itself.
+    callback = EMAWeightAveraging(decay=decay, decay_warmup_tau=1e-3)
+    callback.setup(Mock(), model, "fit")
+    callback._average_model.update_parameters(model)
+    with torch.no_grad():
+        model.mask[1] = 3.0
+    callback._average_model.update_parameters(model)
+
+    expected_mask = torch.tensor([-torch.inf, 1.0 if expected == "average" else 3.0])
+    assert torch.equal(callback._average_model.module.mask, expected_mask)
+
+
+def test_ema_weight_averaging_decay_warmup_model_precision():
+    """The warm-up works with a model that is converted to half precision after ``setup()``, as the Trainer does with
+    ``precision="16-true"``.
+
+    The average keeps the data type that the model had when the callback copied it.
+
+    """
+    model = BoringModel()
+    callback = EMAWeightAveraging(decay=0.9, decay_warmup_tau=2.0)
+    callback.setup(Mock(), model, "fit")
+    model.half()
+    callback._average_model.update_parameters(model)
+    initial = model.layer.weight.detach().float()
+    with torch.no_grad():
+        model.layer.weight.add_(1)
+    callback._average_model.update_parameters(model)
+
+    decay = 0.9 * (1 - math.exp(-2 / 2.0))
+    average = callback._average_model.module.layer.weight
+    assert average.dtype == torch.float32
+    torch.testing.assert_close(average, initial + (1 - decay), rtol=0, atol=2e-3)
 
 
 @pytest.mark.parametrize("decay_warmup_tau", [0.0, -1.0, float("nan")])
@@ -663,11 +693,18 @@ def test_ema_weight_averaging_decay_warmup_invalid(decay_warmup_tau):
 
 
 def test_ema_weight_averaging_decay_warmup_pickle():
-    """The averaging function can be pickled, which the strategies that spawn processes require."""
-    avg_fn = EMAWeightAveraging(decay=0.9, decay_warmup_tau=2.0)._kwargs["avg_fn"]
-    restored = pickle.loads(pickle.dumps(avg_fn))
-    average, current = torch.tensor(1.0), torch.tensor(0.0)
-    torch.testing.assert_close(restored(average, current, 1), avg_fn(average, current, 1))
+    """The callback can be pickled, which the strategies that spawn processes require."""
+    callback = pickle.loads(pickle.dumps(EMAWeightAveraging(decay=0.9, decay_warmup_tau=2.0)))
+    model = BoringModel()
+    callback.setup(Mock(), model, "fit")
+    callback._average_model.update_parameters(model)
+    initial = model.layer.weight.detach().clone()
+    with torch.no_grad():
+        model.layer.weight.add_(1)
+    callback._average_model.update_parameters(model)
+
+    decay = 0.9 * (1 - math.exp(-2 / 2.0))
+    torch.testing.assert_close(callback._average_model.module.layer.weight, initial + (1 - decay))
 
 
 @RunIf(skip_windows=True)
