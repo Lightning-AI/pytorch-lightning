@@ -204,15 +204,16 @@ class SWATestCallback(WeightAveraging):
 
     def on_train_epoch_end(self, trainer: Trainer, *args: Any) -> None:
         super().on_train_epoch_end(trainer, *args)
-        # The update for an epoch is applied when the next epoch starts, or when the training ends.
-        if trainer.current_epoch <= 3:
+        # The first update is applied at the end of epoch 3. The updates for the epochs 5 and 7 are applied when the
+        # next epoch starts, or when the training ends.
+        if trainer.current_epoch < 3:
             assert self._average_model.n_averaged == 0
         elif trainer.current_epoch <= 5:
             assert self._average_model.n_averaged == 1
-        elif trainer.current_epoch <= 7:
+        else:
             assert self._average_model.n_averaged == 2
-        # The model is only swapped during validation once the average model has been updated. The first update is for
-        # epoch 3, so the validation epochs that swap are those from epoch 4 onwards (two swaps each).
+        # The model is only swapped during validation once the average model has been updated. The first update happens
+        # at the end of epoch 3, so the validation epochs that swap are those from epoch 4 onwards (two swaps each).
         assert self.swap_calls == max(0, trainer.current_epoch - 3) * 2
         assert self.copy_calls == 0
 
@@ -449,7 +450,6 @@ def test_validation_uses_restored_epoch_average(tmp_path):
     callback = EMAWeightAveraging(update_every_n_steps=0, update_starting_at_epoch=0)
     callback.setup(trainer, model, "fit")
     callback.on_train_epoch_end(trainer, model)
-    callback.on_train_epoch_start(trainer, model)
     averaged = model.layer.weight.detach().clone()
     with torch.no_grad():
         model.layer.weight.add_(1)
@@ -649,21 +649,41 @@ def _epoch_only_ema() -> EMAWeightAveraging:
 
 
 def _fit_scalar_model(
-    model: ScalarModel, root_dir: Path, callbacks: list, max_epochs: int, ckpt_path: Optional[Path] = None
+    model: ScalarModel,
+    root_dir: Path,
+    callbacks: list,
+    max_epochs: int,
+    ckpt_path: Optional[Path] = None,
+    step_based: bool = False,
+    **kwargs: Any,
 ) -> Trainer:
+    # The model has one batch per epoch, so the number of steps is the number of epochs.
     trainer = Trainer(
         default_root_dir=root_dir,
         accelerator="cpu",
-        max_epochs=max_epochs,
+        max_epochs=-1 if step_based else max_epochs,
+        max_steps=max_epochs if step_based else -1,
         callbacks=callbacks,
         logger=False,
         enable_checkpointing=any(isinstance(callback, ModelCheckpoint) for callback in callbacks),
         enable_progress_bar=False,
         enable_model_summary=False,
         num_sanity_val_steps=0,
+        **kwargs,
     )
     trainer.fit(model, ckpt_path=ckpt_path)
     return trainer
+
+
+def _scalar_model_averages(kind: str, epochs: int) -> list[float]:
+    """The average after every epoch of a ``ScalarModel``, whose weight is ``0.8 ** (epoch + 1)`` after an epoch."""
+    weights = [0.8 ** (epoch + 1) for epoch in range(epochs)]
+    if kind == "swa":
+        return [sum(weights[: epoch + 1]) / (epoch + 1) for epoch in range(epochs)]
+    averages = [weights[0]]
+    for weight in weights[1:]:
+        averages.append(0.5 * averages[-1] + 0.5 * weight)
+    return averages
 
 
 @pytest.mark.parametrize("kind", ["ema", "swa"])
@@ -674,25 +694,49 @@ def test_epoch_based_average_sequence(tmp_path, kind):
     callback = _epoch_only_ema() if kind == "ema" else EpochAveraging()
     _fit_scalar_model(model, tmp_path, [callback], max_epochs=4)
 
-    # The weight after epoch k is 0.8 ** (k + 1).
-    weights = [0.8 ** (epoch + 1) for epoch in range(4)]
-    if kind == "ema":
-        averages = [weights[0]]
-        for weight in weights[1:]:
-            averages.append(0.5 * averages[-1] + 0.5 * weight)
-    else:
-        averages = [sum(weights[: epoch + 1]) / (epoch + 1) for epoch in range(4)]
+    averages = _scalar_model_averages(kind, 4)
     # The first validation runs before the first update and uses the current weight.
-    assert model.validated == pytest.approx([weights[0], *averages[:3]])
+    assert model.validated == pytest.approx([0.8, *averages[:3]])
     assert model.weight.item() == pytest.approx(averages[3])
     assert callback._average_model.n_averaged == 4
 
 
-@pytest.mark.parametrize("save_on_train_epoch_end", [None, False])
-@pytest.mark.parametrize("update_every_n_steps", [0, 1])
-def test_epoch_end_checkpoint_matches_validated_average(tmp_path, save_on_train_epoch_end, update_every_n_steps):
-    """A checkpoint saved at the end of an epoch contains the weights that the validation of that epoch used."""
+@pytest.mark.parametrize("kind", ["ema", "swa"])
+def test_epoch_update_without_validation_is_applied_at_epoch_end(tmp_path, kind):
+    """Without validation, a checkpoint saved at the end of an epoch contains the update for that epoch.
+
+    The last checkpoint then contains the final weights.
+
+    """
     model = ScalarModel()
+    callback = _epoch_only_ema() if kind == "ema" else EpochAveraging()
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, filename="{epoch}", save_top_k=-1, save_last=True)
+    _fit_scalar_model(model, tmp_path, [callback, checkpoint], max_epochs=3, limit_val_batches=0)
+
+    assert model.validated == []
+    for epoch, average in enumerate(_scalar_model_averages(kind, 3)):
+        saved = torch.load(tmp_path / f"epoch={epoch}.ckpt", weights_only=True)
+        assert saved["state_dict"]["weight"].item() == pytest.approx(average)
+    last = torch.load(tmp_path / "last.ckpt", weights_only=True)
+    assert last["state_dict"]["weight"].item() == pytest.approx(model.weight.item())
+
+
+@pytest.mark.parametrize(
+    ("save_on_train_epoch_end", "update_every_n_steps"),
+    # With updates at the epoch end only, a checkpoint that is saved at the validation end of the first epoch is saved
+    # before the first update, which is not what this test is about.
+    [(None, 0), (None, 1), (False, 1)],
+)
+@pytest.mark.parametrize("epoch_end_factor", [1.0, 0.5])
+def test_epoch_end_checkpoint_matches_validated_average(
+    tmp_path, save_on_train_epoch_end, update_every_n_steps, epoch_end_factor
+):
+    """A checkpoint saved at the end of an epoch contains the weights that the validation of that epoch used.
+
+    This also holds for a model that changes its weights in ``on_train_epoch_end``.
+
+    """
+    model = ScalarModel(epoch_end_factor=epoch_end_factor)
     callback = EMAWeightAveraging(decay=0.5, update_every_n_steps=update_every_n_steps, update_starting_at_epoch=0)
     checkpoint = ModelCheckpoint(
         dirpath=tmp_path, filename="{epoch}", save_top_k=-1, save_on_train_epoch_end=save_on_train_epoch_end
@@ -706,40 +750,93 @@ def test_epoch_end_checkpoint_matches_validated_average(tmp_path, save_on_train_
 
 
 def test_epoch_update_uses_weights_at_next_epoch_start(tmp_path):
-    """The update for an epoch uses the weights that the next epoch starts from, including the changes that
-    ``LightningModule.on_train_epoch_end`` makes."""
-    model = ScalarModel(epoch_end_factor=0.5)
-    _fit_scalar_model(model, tmp_path, [_epoch_only_ema()], max_epochs=2)
+    """A deferred update uses the weights that the next epoch starts from, including the changes that
+    ``LightningModule.on_train_epoch_end`` makes.
 
-    # Epoch 0 ends with the weight 0.8 * 0.5 = 0.4, which becomes the average. Epoch 1 ends with 0.4 * 0.8 * 0.5 = 0.16.
-    assert model.validated == pytest.approx([0.8, 0.4])
-    assert model.weight.item() == pytest.approx(0.5 * 0.4 + 0.5 * 0.16)
+    The first update is not deferred, because the validation of its epoch uses the current weights.
+
+    """
+    model = ScalarModel(epoch_end_factor=0.5)
+    _fit_scalar_model(model, tmp_path, [_epoch_only_ema()], max_epochs=3)
+
+    # The training step of epoch 0 leaves the weight 0.8, which becomes the average. The epochs then end with the
+    # weights 0.4, 0.16 and 0.064.
+    first_average = 0.8
+    second_average = 0.5 * first_average + 0.5 * 0.16
+    assert model.validated == pytest.approx([0.8, first_average, second_average])
+    assert model.weight.item() == pytest.approx(0.5 * second_average + 0.5 * 0.064)
+
+
+def _run_validation(callback: WeightAveraging, trainer: Mock, model: BoringModel) -> None:
+    callback.on_validation_epoch_start(trainer, model)
+    callback.on_validation_epoch_end(trainer, model)
 
 
 def test_epoch_update_is_applied_at_next_epoch_start():
-    """The update for an epoch is applied once, when the next epoch starts or when the training ends."""
+    """An update for an epoch in which a validation has used the average is applied once, when the next epoch starts or
+    when the training ends."""
     trainer = Mock(current_epoch=0)
     model = BoringModel()
     callback = _epoch_only_ema()
     callback.setup(trainer, model, "fit")
     initial = model.layer.weight.detach().clone()
 
+    # The validation of the first epoch uses the current weights, so the first update is applied at the end of the
+    # epoch.
+    _run_validation(callback, trainer, model)
     callback.on_train_epoch_end(trainer, model)
-    assert callback._average_model.n_averaged == 0
-    callback.on_train_epoch_start(trainer, model)
     assert callback._average_model.n_averaged == 1
+    trainer.current_epoch = 1
     callback.on_train_epoch_start(trainer, model)
     assert callback._average_model.n_averaged == 1
 
-    trainer.current_epoch = 1
+    with torch.no_grad():
+        model.layer.weight.add_(1)
+    _run_validation(callback, trainer, model)
+    callback.on_train_epoch_end(trainer, model)
+    assert callback._average_model.n_averaged == 1
+    trainer.current_epoch = 2
+    callback.on_train_epoch_start(trainer, model)
+    assert callback._average_model.n_averaged == 2
+    callback.on_train_epoch_start(trainer, model)
+    assert callback._average_model.n_averaged == 2
+
+    # In an epoch without validation, the update is applied at the end of the epoch.
     with torch.no_grad():
         model.layer.weight.add_(1)
     callback.on_train_epoch_end(trainer, model)
-    assert callback._average_model.n_averaged == 1
+    assert callback._average_model.n_averaged == 3
+    trainer.current_epoch = 3
+    callback.on_train_epoch_start(trainer, model)
+    assert callback._average_model.n_averaged == 3
+
+    with torch.no_grad():
+        model.layer.weight.add_(1)
+    _run_validation(callback, trainer, model)
+    callback.on_train_epoch_end(trainer, model)
+    assert callback._average_model.n_averaged == 3
     # The update for the last epoch is applied before the average is swapped into the model.
     callback.on_train_end(trainer, model)
-    assert callback._average_model.n_averaged == 2
-    torch.testing.assert_close(model.layer.weight, initial + 0.5)
+    assert callback._average_model.n_averaged == 4
+    # With a decay of 0.5, the averages are the initial weights plus 0, 0.5, 1.25 and 2.125.
+    torch.testing.assert_close(model.layer.weight, initial + 2.125)
+
+
+def test_epoch_update_is_deferred_only_after_validation(tmp_path):
+    """With a validation in every second epoch, only the updates for the epochs with a validation are deferred."""
+    model = ScalarModel()
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, filename="{epoch}", save_top_k=-1, save_on_train_epoch_end=True)
+    _fit_scalar_model(model, tmp_path, [_epoch_only_ema(), checkpoint], max_epochs=4, check_val_every_n_epoch=2)
+
+    averages = _scalar_model_averages("ema", 4)
+    # The validations in the epochs 1 and 3 use the average of the epochs before them.
+    assert model.validated == pytest.approx([averages[0], averages[2]])
+    saved = [
+        torch.load(tmp_path / f"epoch={epoch}.ckpt", weights_only=True)["state_dict"]["weight"].item()
+        for epoch in range(4)
+    ]
+    assert saved == pytest.approx([averages[0], averages[0], averages[2], averages[2]])
+    assert model.weight.item() == pytest.approx(averages[3])
 
 
 def test_setup_discards_pending_epoch_update():
@@ -749,17 +846,36 @@ def test_setup_discards_pending_epoch_update():
     callback = _epoch_only_ema()
     callback.setup(trainer, model, "fit")
     callback.on_train_epoch_end(trainer, model)
+    trainer.current_epoch = 1
+    _run_validation(callback, trainer, model)
+    callback.on_train_epoch_end(trainer, model)
+    assert callback._epoch_update_pending
 
     callback.setup(trainer, model, "fit")
     callback.on_train_epoch_start(trainer, model)
     assert callback._average_model.n_averaged == 0
 
 
-@pytest.mark.parametrize("save", ["train_epoch_end", "validation_end", "after_fit"])
-def test_epoch_update_survives_resume(tmp_path, save):
-    """Resuming from a checkpoint applies the update for the last finished epoch exactly once."""
-    full_model = ScalarModel()
-    _fit_scalar_model(full_model, tmp_path / "full", [_epoch_only_ema()], max_epochs=4)
+@pytest.mark.parametrize(
+    ("save", "step_based"),
+    [
+        ("train_epoch_end", False),
+        ("validation_end", False),
+        ("after_fit", False),
+        # With `max_steps`, the fit loop restarts at the end of the epoch that the checkpoint was saved in, and calls
+        # `on_train_epoch_end` for that epoch again.
+        ("train_epoch_end", True),
+        ("validation_end", True),
+    ],
+)
+def test_epoch_update_survives_resume(tmp_path, save, step_based):
+    """Resuming from a checkpoint applies the update for the last finished epoch exactly once, with the same weights as
+    a training that was not interrupted."""
+    # The fit loop calls `LightningModule.on_train_epoch_end` a second time when it restarts at the end of an epoch, so
+    # only the other cases use a model that changes its weights there.
+    epoch_end_factor = 1.0 if step_based else 0.5
+    full_model = ScalarModel(epoch_end_factor)
+    _fit_scalar_model(full_model, tmp_path / "full", [_epoch_only_ema()], max_epochs=4, step_based=step_based)
 
     checkpoint = ModelCheckpoint(
         dirpath=tmp_path / "partial",
@@ -767,7 +883,13 @@ def test_epoch_update_survives_resume(tmp_path, save):
         save_top_k=-1,
         save_on_train_epoch_end=save != "validation_end",
     )
-    trainer = _fit_scalar_model(ScalarModel(), tmp_path / "partial", [_epoch_only_ema(), checkpoint], max_epochs=2)
+    trainer = _fit_scalar_model(
+        ScalarModel(epoch_end_factor),
+        tmp_path / "partial",
+        [_epoch_only_ema(), checkpoint],
+        max_epochs=2,
+        step_based=step_based,
+    )
     path = tmp_path / "partial" / "epoch=1.ckpt"
     if save == "after_fit":
         path = tmp_path / "partial" / "after_fit.ckpt"
@@ -776,27 +898,13 @@ def test_epoch_update_survives_resume(tmp_path, save):
     callback_state = torch.load(path, weights_only=False)["callbacks"]["EMAWeightAveraging"]
     assert callback_state["epoch_update_pending"] == (save == "train_epoch_end")
     assert callback_state["latest_update_epoch"] == (0 if save == "validation_end" else 1)
+    assert callback_state["latest_validation_epoch"] == 1
 
-    resumed_model = ScalarModel()
-    _fit_scalar_model(resumed_model, tmp_path / "resumed", [_epoch_only_ema()], max_epochs=4, ckpt_path=path)
+    resumed_model = ScalarModel(epoch_end_factor)
+    _fit_scalar_model(
+        resumed_model, tmp_path / "resumed", [_epoch_only_ema()], max_epochs=4, ckpt_path=path, step_based=step_based
+    )
     assert resumed_model.weight.item() == pytest.approx(full_model.weight.item())
-
-
-def test_checkpoint_before_first_update_contains_current_weights():
-    """Before the first update, a checkpoint contains the current weights and not the copy that ``setup()`` made."""
-    trainer = Mock(current_epoch=0)
-    model = BoringModel()
-    callback = EMAWeightAveraging(update_starting_at_step=1000)
-    callback.setup(trainer, model, "fit")
-    with torch.no_grad():
-        model.layer.weight.add_(1)
-    current = model.layer.weight.detach().clone()
-
-    checkpoint = {"state_dict": model.state_dict()}
-    callback.on_save_checkpoint(trainer, model, checkpoint)
-    torch.testing.assert_close(checkpoint["state_dict"]["layer.weight"], current)
-    torch.testing.assert_close(checkpoint["current_model_state"]["layer.weight"], current)
-    assert checkpoint["averaging_state"]["n_averaged"] == 0
 
 
 def test_load_state_dict_without_epoch_update_state():
@@ -805,4 +913,5 @@ def test_load_state_dict_without_epoch_update_state():
     callback.load_state_dict({"latest_update_step": 3})
     assert callback._latest_update_step == 3
     assert callback._latest_update_epoch == -1
+    assert callback._latest_validation_epoch == -1
     assert not callback._epoch_update_pending

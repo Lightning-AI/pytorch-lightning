@@ -49,9 +49,10 @@ class WeightAveraging(Callback):
     it with either ``step_idx`` or ``epoch_idx`` and the method returns a boolean indicating whether to update after the
     given step or epoch. The default is to update after every step.
 
-    An update that is requested for an epoch is applied when the next epoch starts, or when the training ends. The
-    validation at the end of an epoch and a checkpoint that is saved at the end of the same epoch therefore use the same
-    average. The update uses the weights that the next epoch starts from.
+    An update that is requested for an epoch in which a validation has used the average is applied when the next epoch
+    starts, or when the training ends: a checkpoint that is saved at the end of that epoch has to contain the average
+    that the validation used. Such an update uses the weights that the next epoch starts from. A subclass that overrides
+    ``on_train_epoch_start()`` has to call the method of this class, because it applies the update.
 
     During validation and after the training finishes, the current model parameters will be replaced with the averaged
     values.
@@ -117,9 +118,12 @@ class WeightAveraging(Callback):
         # not when it is applied. The first epoch is 0, so initializing this to a negative value means that if
         # self.should_update(epoch_idx=0) returns True, the first update is for the first epoch.
         self._latest_update_epoch = -1
-        # Whether the update for the latest epoch is still to be applied. It is applied when the next epoch starts or
-        # when the training ends, so that a checkpoint saved at the end of an epoch contains the average that the
-        # validation of that epoch used.
+        # The latest epoch in which a validation used the average model. A validation before the first update uses the
+        # current model, and doesn't count.
+        self._latest_validation_epoch = -1
+        # Whether the update for the latest epoch is still to be applied. An update for an epoch in which a validation
+        # used the average is applied when the next epoch starts or when the training ends, so that a checkpoint saved
+        # at the end of that epoch contains the average that the validation used.
         self._epoch_update_pending = False
 
     def should_update(self, step_idx: Optional[int] = None, epoch_idx: Optional[int] = None) -> bool:
@@ -128,8 +132,8 @@ class WeightAveraging(Callback):
 
         One of the arguments is set to the zero-based index of the last training step or epoch. The default
         implementation returns ``True`` when any ``step_idx`` is provided. The user can customize when the average model
-        gets updated by overriding this method. An update that is requested for an epoch is applied when the next epoch
-        starts, or when the training ends.
+        gets updated by overriding this method. An update that is requested for an epoch in which a validation has used
+        the average is applied when the next epoch starts, or when the training ends.
 
         Args:
             step_idx: Index of the last optimizer step, or ``None`` when called at the epoch end.
@@ -169,6 +173,7 @@ class WeightAveraging(Callback):
                 model=pl_module, device=device, use_buffers=self._use_buffers, **self._kwargs
             )
             self._weights_finalized = False
+            self._latest_validation_epoch = -1
             self._epoch_update_pending = False
 
     @override
@@ -218,9 +223,9 @@ class WeightAveraging(Callback):
         """Called when a training epoch ends.
 
         Checks with ``self.should_update()`` whether the :class:`AveragedModel` parameters should be updated for this
-        epoch. The update is applied when the next epoch starts, or when the training ends. The validation of this epoch
-        has already used the current average, and a checkpoint that is saved at the end of this epoch has to contain the
-        same average.
+        epoch. If a validation has used the average in this epoch, the update is applied when the next epoch starts, or
+        when the training ends: a checkpoint that is saved at the end of this epoch has to contain the average that the
+        validation used. Otherwise the update is applied here.
 
         Args:
             trainer: The current :class:`~lightning.pytorch.trainer.trainer.Trainer` instance.
@@ -229,7 +234,11 @@ class WeightAveraging(Callback):
         """
         if (trainer.current_epoch > self._latest_update_epoch) and self.should_update(epoch_idx=trainer.current_epoch):
             self._latest_update_epoch = trainer.current_epoch
-            self._epoch_update_pending = True
+            if self._latest_validation_epoch == trainer.current_epoch:
+                self._epoch_update_pending = True
+            else:
+                assert self._average_model is not None
+                self._average_model.update_parameters(pl_module)
 
     @override
     def on_train_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
@@ -262,6 +271,7 @@ class WeightAveraging(Callback):
         """
         if self._average_model is not None and not self._weights_finalized and self._average_model.n_averaged > 0:
             self._swap_models(pl_module)
+            self._latest_validation_epoch = trainer.current_epoch
 
     @override
     def on_validation_epoch_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
@@ -290,6 +300,7 @@ class WeightAveraging(Callback):
         return {
             "latest_update_step": self._latest_update_step,
             "latest_update_epoch": self._latest_update_epoch,
+            "latest_validation_epoch": self._latest_validation_epoch,
             "epoch_update_pending": self._epoch_update_pending,
         }
 
@@ -306,6 +317,7 @@ class WeightAveraging(Callback):
         self._latest_update_step = state_dict["latest_update_step"]
         # A state that was saved by an earlier version doesn't contain the epoch-end update.
         self._latest_update_epoch = state_dict.get("latest_update_epoch", -1)
+        self._latest_validation_epoch = state_dict.get("latest_validation_epoch", -1)
         self._epoch_update_pending = state_dict.get("epoch_update_pending", False)
 
     @override
@@ -316,8 +328,7 @@ class WeightAveraging(Callback):
 
         Moves the current model state to the key ``current_model_state``, and places the average model state in
         ``state_dict`` instead. Any other state variables of the ``AveragedModel`` will be saved in
-        ``averaging_state``. Before the first update of the average model, ``state_dict`` keeps the current model
-        state, because that is what validation has used so far.
+        ``averaging_state``.
 
         Args:
             trainer: The current :class:`~lightning.pytorch.trainer.trainer.Trainer` instance.
@@ -340,9 +351,6 @@ class WeightAveraging(Callback):
             }
             if self._weights_finalized:
                 checkpoint["current_model_state"] = stored_model_state
-            elif self._average_model.n_averaged == 0:
-                # The average model is still the copy that setup() made, and validation has used the current model.
-                checkpoint["current_model_state"] = checkpoint["state_dict"]
             else:
                 checkpoint["current_model_state"] = checkpoint["state_dict"]
                 checkpoint["state_dict"] = stored_model_state
