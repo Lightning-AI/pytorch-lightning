@@ -11,10 +11,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import math
 import os
+import pickle
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Optional
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -590,3 +593,86 @@ def test_ema_does_not_update_on_grad_scaler_skip(tmp_path, device, fused):
     assert callback.latest_update_step == [0, 2]
     assert any(not torch.equal(actual, initial) for actual, initial in zip(callback.model_params[1], initial_params))
     assert any(not torch.equal(actual, initial) for actual, initial in zip(callback.ema_params[1], initial_params))
+
+
+def test_ema_weight_averaging_decay_warmup():
+    """With ``decay_warmup_tau``, update number ``n`` uses the decay ``decay * (1 - exp(-n / tau))``."""
+    model = BoringModel()
+    callback = EMAWeightAveraging(decay=0.9, decay_warmup_tau=2.0)
+    callback.setup(Mock(), model, "fit")
+
+    average = None
+    for update in range(1, 5):
+        with torch.no_grad():
+            model.layer.weight.add_(1)
+        callback._average_model.update_parameters(model)
+        current = model.layer.weight.detach().clone()
+        if update == 1:
+            # The first update copies the weights.
+            average = current
+        else:
+            decay = 0.9 * (1 - math.exp(-update / 2.0))
+            average = decay * average + (1 - decay) * current
+        torch.testing.assert_close(callback._average_model.module.layer.weight, average)
+
+
+def test_ema_weight_averaging_decay_warmup_resume():
+    """The warm-up continues from the number of updates that the checkpoint contains."""
+    trainer = Mock()
+    model = BoringModel()
+    callback = EMAWeightAveraging(decay=0.9, decay_warmup_tau=2.0)
+    callback.setup(trainer, model, "fit")
+    for _ in range(2):
+        with torch.no_grad():
+            model.layer.weight.add_(1)
+        callback._average_model.update_parameters(model)
+    checkpoint = {"state_dict": deepcopy(model.state_dict())}
+    callback.on_save_checkpoint(trainer, model, checkpoint)
+    average = checkpoint["state_dict"]["layer.weight"].clone()
+
+    restored = EMAWeightAveraging(decay=0.9, decay_warmup_tau=2.0)
+    restored.setup(trainer, model, "fit")
+    restored.on_load_checkpoint(trainer, model, checkpoint)
+    with torch.no_grad():
+        model.layer.weight.add_(1)
+    restored._average_model.update_parameters(model)
+
+    decay = 0.9 * (1 - math.exp(-3 / 2.0))
+    expected = decay * average + (1 - decay) * model.layer.weight.detach()
+    torch.testing.assert_close(restored._average_model.module.layer.weight, expected)
+
+
+@pytest.mark.parametrize(("decay", "expected"), [(1.0, "average"), (0.0, "current")])
+def test_ema_weight_averaging_decay_warmup_infinite_values(decay, expected):
+    """A decay of exactly one keeps the average and a decay of zero takes the current values.
+
+    This also holds for infinite values, for which the weighted sum is NaN.
+
+    """
+    avg_fn = EMAWeightAveraging(decay=decay, decay_warmup_tau=1e-3)._kwargs["avg_fn"]
+    average = torch.tensor([-torch.inf, 1.0])
+    current = torch.tensor([-torch.inf, 3.0])
+    result = avg_fn(average, current, torch.tensor(5))
+    assert torch.equal(result, average if expected == "average" else current)
+
+
+@pytest.mark.parametrize("decay_warmup_tau", [0.0, -1.0, float("nan")])
+def test_ema_weight_averaging_decay_warmup_invalid(decay_warmup_tau):
+    with pytest.raises(ValueError, match="decay_warmup_tau"):
+        EMAWeightAveraging(decay_warmup_tau=decay_warmup_tau)
+
+
+def test_ema_weight_averaging_decay_warmup_pickle():
+    """The averaging function can be pickled, which the strategies that spawn processes require."""
+    avg_fn = EMAWeightAveraging(decay=0.9, decay_warmup_tau=2.0)._kwargs["avg_fn"]
+    restored = pickle.loads(pickle.dumps(avg_fn))
+    average, current = torch.tensor(1.0), torch.tensor(0.0)
+    torch.testing.assert_close(restored(average, current, 1), avg_fn(average, current, 1))
+
+
+@RunIf(skip_windows=True)
+def test_ema_weight_averaging_decay_warmup_ddp_spawn_cpu(tmp_path):
+    model = TestModel()
+    dataset = RandomDataset(32, 32)
+    callback = EMAWeightAveraging(decay=0.9, decay_warmup_tau=10.0)
+    _train(model, dataset, tmp_path, callback, strategy="ddp_spawn", accelerator="cpu", devices=2)
