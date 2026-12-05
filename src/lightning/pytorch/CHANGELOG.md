@@ -42,6 +42,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed `WeightAveraging` losing the non-averaged training weights in checkpoints saved at or after normal training completion ([#22156](https://github.com/Lightning-AI/pytorch-lightning/pull/22156))
 
+- Fixed `WeightAveraging` updating the average between the validation of an epoch and a checkpoint saved at the end of that epoch, so that the checkpoint did not contain the validated weights. Such an update is now applied when the next epoch starts, and a subclass that overrides `on_train_epoch_start` has to call `super().on_train_epoch_start()` ([#22330](https://github.com/Lightning-AI/pytorch-lightning/pull/22330))
+
 - Fixed `ModelCheckpoint` manual-optimization pre-step state restoration to support whole-module state dicts, current `batch_idx` lookup across epochs, and cached warnings ([#21842](https://github.com/Lightning-AI/pytorch-lightning/issues/21842))
 
 - Fixed `ModelCheckpoint(save_last=True)` no longer updating `last.ckpt` at epoch end when the monitored metric does not reach the top k, a regression in 2.6.0 that made resuming from `ckpt_path="last"` lose progress ([#22060](https://github.com/Lightning-AI/pytorch-lightning/pull/22060))
