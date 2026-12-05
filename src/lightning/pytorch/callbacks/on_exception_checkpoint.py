@@ -56,16 +56,29 @@ class OnExceptionCheckpoint(Checkpoint):
         # not optional because an exception could occur at any moment, so we cannot wait until the `setup` hook
         self.dirpath = dirpath
         self.filename = filename
+        self._training_started = False
 
     @property
     def ckpt_path(self) -> str:
         return os.path.join(self.dirpath, self.filename + self.FILE_EXTENSION)
 
     @override
+    def on_train_start(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
+        self._training_started = True
+
+    @override
     def on_exception(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
+        if not self._training_started:
+            # The exception occurred before training started, for example in `setup()` or another hook
+            # that runs before the checkpoint is restored. The trainer still holds the un-restored
+            # initial state (global step 0), and saving it would overwrite a resumable checkpoint:
+            # `ckpt_path="last"` would then pick this file and silently restart from step 0.
+            return
+        self._training_started = False
         # overwrite if necessary
         trainer.save_checkpoint(self.ckpt_path)
 
     @override
     def teardown(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
+        self._training_started = False
         trainer.strategy.remove_checkpoint(self.ckpt_path)
