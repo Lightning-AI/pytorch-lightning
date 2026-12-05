@@ -63,6 +63,15 @@ class OnExceptionCheckpoint(Checkpoint):
         return os.path.join(self.dirpath, self.filename + self.FILE_EXTENSION)
 
     @override
+    def setup(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
+        # Reset at the start of every run: callback `teardown` hooks do not run on the exception
+        # path, so if an earlier callback raises inside `on_exception`, this flag would otherwise
+        # stay set from the previous run. `setup` runs at the start of every `fit()` before
+        # `LightningModule.setup` can fail, so the flag always reflects training started in the
+        # current run, even when the callback is reused across retries.
+        self._training_started = False
+
+    @override
     def on_train_start(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
         self._training_started = True
 
