@@ -65,6 +65,15 @@ class OnExceptionCheckpoint(Checkpoint):
         return os.path.join(self.dirpath, self.filename + self.FILE_EXTENSION)
 
     @override
+    def __getstate__(self) -> dict[str, Any]:
+        state = self.__dict__.copy()
+        # the recorded trainer is per-run state: a `weakref` cannot be pickled (for example when
+        # the trainer is sent to spawned processes), and a deserialized callback belongs to a new
+        # run in which training has not started yet
+        state["_trained_trainer"] = None
+        return state
+
+    @override
     def setup(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
         # Reset at the start of every run: callback `teardown` hooks do not run on the exception
         # path, so if an earlier callback raises inside `on_exception`, the recorded trainer would

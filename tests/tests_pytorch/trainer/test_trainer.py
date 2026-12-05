@@ -971,6 +971,45 @@ def test_on_exception_checkpoint_reused_callback_fails_before_setup(tmp_path, fa
     assert recovered.restored == saved_state
 
 
+def test_on_exception_checkpoint_pickle_and_deepcopy_reset_trained_trainer(tmp_path):
+    """An `OnExceptionCheckpoint` whose recorded trainer is still set — for example because an
+    earlier callback raised inside `on_exception` — must stay picklable and deepcopyable.
+
+    The recorded trainer is a `weakref`, which cannot be pickled: sending the trainer to spawned
+    processes (``strategy="ddp_spawn"``) would raise ``TypeError``. The serialized state resets it
+    to ``None``, which is also the correct value for the deserialized callback: training has not
+    started in its run, so it must not save on exception until it does.
+    """
+    callback = OnExceptionCheckpoint(tmp_path)
+    trainer = Trainer(
+        callbacks=[callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        default_root_dir=tmp_path,
+    )
+    callback.on_train_start(trainer)
+    assert callback._trained_trainer is not None
+
+    unpickled = pickle.loads(pickle.dumps(callback))
+    assert unpickled._trained_trainer is None
+
+    copied = deepcopy(callback)
+    assert copied._trained_trainer is None
+
+    # the deserialized callbacks must not save on exception for a different trainer ...
+    other_trainer = Mock()
+    unpickled.on_exception(other_trainer, Mock(), RuntimeError("boom"))
+    copied.on_exception(other_trainer, Mock(), RuntimeError("boom"))
+    other_trainer.save_checkpoint.assert_not_called()
+
+    # ... but stay functional: once training starts in their own run, they save as usual
+    own_trainer = Mock()
+    unpickled.on_train_start(own_trainer)
+    unpickled.on_exception(own_trainer, Mock(), RuntimeError("boom"))
+    own_trainer.save_checkpoint.assert_called_once_with(unpickled.ckpt_path)
+
+
 @pytest.mark.parametrize("ckpt_path", [None, "last"])
 @pytest.mark.parametrize("save_last", [True, False])
 @pytest.mark.parametrize("fn", ["fit", "validate"])
