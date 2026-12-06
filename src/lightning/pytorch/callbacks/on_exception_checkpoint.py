@@ -95,6 +95,17 @@ class OnExceptionCheckpoint(Checkpoint):
             # instance also covers a retry that fails before this callback's `setup()` hook runs,
             # where a plain flag would still be set from the previous run.
             return
+        if trainer.train_dataloader is None:
+            # The exception occurred before the current `fit()` call set up its training data.
+            # Attaching the data at the start of every `fit()` call resets the fit loop's
+            # combined loader, and it is only rebuilt by `FitLoop.setup_data()`, which runs
+            # before `on_train_start`. The trainer identity check above cannot rule this case
+            # out on its own: on a retry that reuses the same `Trainer` and fails in
+            # `prepare_data()` — which runs before the `setup()` hooks — the recorded trainer
+            # still matches if it stayed set from the previous call, which happens when an
+            # earlier callback raised inside its `on_exception` and this callback never got to
+            # handle that exception and clear the record.
+            return
         self._trained_trainer = None
         # overwrite if necessary
         trainer.save_checkpoint(self.ckpt_path)
