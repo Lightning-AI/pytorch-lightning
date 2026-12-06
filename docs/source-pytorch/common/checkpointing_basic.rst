@@ -256,6 +256,15 @@ Correct usage:
 
 .. warning::
 
+   When resuming from an older checkpoint in the same directory as ``last.ckpt``, that file still
+   belongs to the previous run until the new run writes its first ``last.ckpt``. If the new run stops
+   before that write, restarting with ``ckpt_path="last"`` resumes the previous run. To make
+   ``ckpt_path="last"`` restore the selected checkpoint after an interruption, replace ``last.ckpt``
+   with a copy of the older checkpoint before starting the rollback run, or use a separate
+   ``ModelCheckpoint(dirpath=...)`` directory for that run.
+
+.. warning::
+
    The argument `resume_from_checkpoint` has been deprecated in versions of PyTorch Lightning >= 1.0.0.
    To resume training from a checkpoint, use the `ckpt_path` argument in the `fit()` method instead.
 
