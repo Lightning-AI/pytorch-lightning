@@ -592,6 +592,16 @@ class Trainer:
         self.state.status = TrainerStatus.RUNNING
         self.training = True
         self.should_stop = False
+        # Clear the training loader attached by a previous `fit()` call. It is rebuilt by
+        # `FitLoop.setup_data()` once the current call reaches the training loop, and
+        # `attach_data()` clears it again for every valid call, so this only affects calls
+        # that are rejected before data setup. Without it, a call rejected in `_fit_impl`
+        # (for example passing both `train_dataloaders` and `datamodule`) leaves the
+        # previous run's loader attached, so `trainer.train_dataloader` is still set and
+        # `OnExceptionCheckpoint` cannot tell that the current call never set up its
+        # training data: it would overwrite a resumable checkpoint with the stale step
+        # counter from the previous run.
+        self.fit_loop._combined_loader = None
         call._call_and_handle_interrupt(
             self,
             self._fit_impl,
