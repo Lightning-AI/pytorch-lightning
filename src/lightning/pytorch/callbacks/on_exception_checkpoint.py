@@ -59,6 +59,8 @@ class OnExceptionCheckpoint(Checkpoint):
         self.filename = filename
         # the `Trainer` instance that reached `on_train_start` in the current run, if any
         self._trained_trainer: Optional[weakref.ref] = None
+        # the `LightningModule` that reached `on_train_start` in the current run, if any
+        self._trained_module: Optional[weakref.ref] = None
 
     @property
     def ckpt_path(self) -> str:
@@ -67,25 +69,32 @@ class OnExceptionCheckpoint(Checkpoint):
     @override
     def __getstate__(self) -> dict[str, Any]:
         state = self.__dict__.copy()
-        # the recorded trainer is per-run state: a `weakref` cannot be pickled (for example when
-        # the trainer is sent to spawned processes), and a deserialized callback belongs to a new
-        # run in which training has not started yet
+        # the recorded trainer and module are per-run state: a `weakref` cannot be pickled (for
+        # example when the trainer is sent to spawned processes), and a deserialized callback
+        # belongs to a new run in which training has not started yet
         state["_trained_trainer"] = None
+        state["_trained_module"] = None
         return state
 
     @override
     def setup(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
         # Reset at the start of every run: callback `teardown` hooks do not run on the exception
-        # path, so if an earlier callback raises inside `on_exception`, the recorded trainer would
-        # otherwise stay set from the previous run.
+        # path, so if an earlier callback raises inside `on_exception`, the recorded trainer and
+        # module would otherwise stay set from the previous run.
         self._trained_trainer = None
+        self._trained_module = None
 
     @override
-    def on_train_start(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
+    def on_train_start(
+        self, trainer: "pl.Trainer", pl_module: Optional["pl.LightningModule"] = None, *_: Any, **__: Any
+    ) -> None:
         self._trained_trainer = weakref.ref(trainer)
+        self._trained_module = weakref.ref(pl_module) if pl_module is not None else None
 
     @override
-    def on_exception(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
+    def on_exception(
+        self, trainer: "pl.Trainer", pl_module: Optional["pl.LightningModule"] = None, *_: Any, **__: Any
+    ) -> None:
         if self._trained_trainer is None or self._trained_trainer() is not trainer:
             # The exception occurred before training started in this run, for example in
             # `prepare_data()`, `setup()` or another hook that runs before the checkpoint is
@@ -94,6 +103,18 @@ class OnExceptionCheckpoint(Checkpoint):
             # this file and silently restart from step 0. Binding the check to the `Trainer`
             # instance also covers a retry that fails before this callback's `setup()` hook runs,
             # where a plain flag would still be set from the previous run.
+            return
+        if self._trained_module is not None and self._trained_module() is not pl_module:
+            # The exception occurred in a `fit()` call that never started training with the module
+            # recorded at `on_train_start`. For example, a retry that reuses the same `Trainer`
+            # after an earlier callback raised inside `on_exception` and is passed both
+            # `train_dataloaders` and `datamodule`: `_fit_impl` rejects the arguments before
+            # `attach_data()` clears the previous loader, so the trainer identity still matches
+            # and `train_dataloader` is still set — but the module attached to the trainer is the
+            # new, untrained one. Saving it would overwrite the resumable checkpoint with the
+            # stale step counter and the new model's weights. The module check only applies when
+            # a module was recorded at `on_train_start`; when `on_train_start` was invoked
+            # without one, the trainer and dataloader checks above still apply.
             return
         if trainer.train_dataloader is None:
             # The exception occurred before the current `fit()` call set up its training data.
@@ -107,10 +128,12 @@ class OnExceptionCheckpoint(Checkpoint):
             # handle that exception and clear the record.
             return
         self._trained_trainer = None
+        self._trained_module = None
         # overwrite if necessary
         trainer.save_checkpoint(self.ckpt_path)
 
     @override
     def teardown(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
         self._trained_trainer = None
+        self._trained_module = None
         trainer.strategy.remove_checkpoint(self.ckpt_path)

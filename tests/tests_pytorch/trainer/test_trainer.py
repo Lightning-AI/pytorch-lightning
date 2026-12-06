@@ -1085,6 +1085,122 @@ def test_on_exception_checkpoint_same_trainer_retry_fails_before_setup(tmp_path,
     assert recovered.restored == saved_state
 
 
+def test_on_exception_checkpoint_same_trainer_retry_with_both_dataloaders_and_datamodule(tmp_path):
+    """A reused `OnExceptionCheckpoint` must not overwrite a resumable checkpoint when the retry
+    calls `fit()` on the *same* trainer with both `train_dataloaders` and `datamodule`.
+
+    If an earlier callback raises inside `on_exception`, this callback's `on_exception` is skipped
+    and its recorded trainer stays set. Unlike a retry that fails in `prepare_data()`, a retry
+    that passes both `train_dataloaders` and `datamodule` is rejected by `_fit_impl` before
+    `attach_data()` clears the previous loader, so the trainer identity still matches and
+    `train_dataloader` is still set. The save is rejected because the module attached to the
+    trainer is the new, untrained one, not the module recorded at `on_train_start`.
+    """
+
+    class _Interrupted(RuntimeError):
+        pass
+
+    class _ReportFailed(RuntimeError):
+        pass
+
+    class _Model(LightningModule):
+        def __init__(self, interruption=None, initial_weight=2.0):
+            super().__init__()
+            self.weight = nn.Parameter(torch.tensor(initial_weight))
+            self.interruption = interruption
+            self.restored = None
+
+        def on_train_start(self):
+            self.restored = (self.global_step, self.weight.item())
+
+        def on_train_batch_start(self, batch, batch_idx):
+            if self.interruption == "train" and self.global_step == 3:
+                raise _Interrupted("train")
+            if self.interruption == "train4" and self.global_step == 4:
+                raise _Interrupted("train")
+
+        def training_step(self, batch, batch_idx):
+            (x,) = batch
+            return (x * self.weight).square().mean()
+
+        def configure_optimizers(self):
+            return SGD(self.parameters(), lr=0.1)
+
+    class _FailOnceReporter(Callback):
+        def __init__(self):
+            super().__init__()
+            self.armed = True
+
+        def on_exception(self, trainer, pl_module, exception):
+            if self.armed:
+                self.armed = False
+                raise _ReportFailed("error reporter failed")
+
+    class _DataModule(LightningDataModule):
+        def train_dataloader(self):
+            return DataLoader(TensorDataset(torch.ones(8)), batch_size=1)
+
+    def _make_trainer(callbacks):
+        return Trainer(
+            accelerator="cpu",
+            devices=1,
+            max_steps=5,
+            logger=False,
+            enable_model_summary=False,
+            enable_progress_bar=False,
+            num_sanity_val_steps=0,
+            default_root_dir=tmp_path,
+            callbacks=callbacks,
+        )
+
+    def _fit(trainer, model):
+        data = DataLoader(TensorDataset(torch.ones(8)), batch_size=1)
+        trainer.fit(model, data, ckpt_path="last", weights_only=True)
+
+    def _saved_state(path):
+        payload = torch.load(path, map_location="cpu", weights_only=True)
+        return payload["global_step"], payload["state_dict"]["weight"].item()
+
+    ckpt_file = tmp_path / "on_exception.ckpt"
+    # run 1: a genuine training exception saves the state at global step 3
+    with pytest.raises(_Interrupted, match="^train$"):
+        _fit(_make_trainer([OnExceptionCheckpoint(tmp_path)]), _Model(interruption="train"))
+    saved_state = _saved_state(ckpt_file)
+    assert saved_state[0] == 3
+    saved_bytes = ckpt_file.read_bytes()
+
+    # run 2: training fails again at step 4, but the error reporter ahead of the checkpoint
+    # callback raises inside `on_exception`, so this callback never handles the exception and its
+    # recorded trainer stays set
+    reused_callback = OnExceptionCheckpoint(tmp_path)
+    trainer = _make_trainer([_FailOnceReporter(), reused_callback])
+    with pytest.raises(_ReportFailed):
+        _fit(trainer, _Model(interruption="train4", initial_weight=41.0))
+    assert trainer.global_step == 4
+    assert ckpt_file.read_bytes() == saved_bytes
+
+    # run 3: the retry calls `fit()` on the same trainer with both `train_dataloaders` and
+    # `datamodule`; `_fit_impl` rejects the arguments before `attach_data()` runs, so the
+    # recorded trainer matches and `train_dataloader` is still set — yet the checkpoint must
+    # still be preserved because the attached module is the new, untrained one
+    data = DataLoader(TensorDataset(torch.ones(8)), batch_size=1)
+    with pytest.raises(MisconfigurationException, match="datamodule"):
+        trainer.fit(
+            _Model(interruption=None, initial_weight=72.0),
+            data,
+            datamodule=_DataModule(),
+            ckpt_path="last",
+            weights_only=True,
+        )
+    assert _saved_state(ckpt_file) == saved_state
+    assert ckpt_file.read_bytes() == saved_bytes
+
+    # run 4: resumes the preserved checkpoint, not the failed retry's state
+    recovered = _Model(interruption=None, initial_weight=99.0)
+    _fit(_make_trainer([OnExceptionCheckpoint(tmp_path)]), recovered)
+    assert recovered.restored == saved_state
+
+
 def test_on_exception_checkpoint_pickle_and_deepcopy_reset_trained_trainer(tmp_path):
     """An `OnExceptionCheckpoint` whose recorded trainer is still set — for example because an
     earlier callback raised inside `on_exception` — must stay picklable and deepcopyable.
