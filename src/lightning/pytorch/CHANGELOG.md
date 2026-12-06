@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Fixed `OnExceptionCheckpoint` overwriting a resumable checkpoint with the un-restored state (global step 0) when a restarted `fit()` failed before the checkpoint was restored, which made the next restart silently train from step 0 ([#22319](https://github.com/Lightning-AI/pytorch-lightning/issues/22319))
+
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
 - Fixed `WeightAveraging` losing the non-averaged training weights in checkpoints saved at or after normal training completion ([#22156](https://github.com/Lightning-AI/pytorch-lightning/pull/22156))
