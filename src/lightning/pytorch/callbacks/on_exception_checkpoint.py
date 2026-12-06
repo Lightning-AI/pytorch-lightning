@@ -61,6 +61,11 @@ class OnExceptionCheckpoint(Checkpoint):
         self._trained_trainer: Optional[weakref.ref] = None
         # the `LightningModule` that reached `on_train_start` in the current run, if any
         self._trained_module: Optional[weakref.ref] = None
+        # the trainer's per-run token recorded at `on_train_start`, if any. `Trainer`
+        # increments `_run_token` on every `fit()` / `validate()` / `test()` /
+        # `predict()` entry, so a mismatch means the exception belongs to a later
+        # entry than the run that trained.
+        self._trained_run_token: Optional[int] = None
 
     @property
     def ckpt_path(self) -> str:
@@ -74,6 +79,7 @@ class OnExceptionCheckpoint(Checkpoint):
         # belongs to a new run in which training has not started yet
         state["_trained_trainer"] = None
         state["_trained_module"] = None
+        state["_trained_run_token"] = None
         return state
 
     @override
@@ -83,6 +89,7 @@ class OnExceptionCheckpoint(Checkpoint):
         # module would otherwise stay set from the previous run.
         self._trained_trainer = None
         self._trained_module = None
+        self._trained_run_token = None
 
     @override
     def on_train_start(
@@ -90,11 +97,35 @@ class OnExceptionCheckpoint(Checkpoint):
     ) -> None:
         self._trained_trainer = weakref.ref(trainer)
         self._trained_module = weakref.ref(pl_module) if pl_module is not None else None
+        self._trained_run_token = trainer._run_token
 
     @override
     def on_exception(
         self, trainer: "pl.Trainer", pl_module: Optional["pl.LightningModule"] = None, *_: Any, **__: Any
     ) -> None:
+        # Imported here to avoid a circular import: `trainer.states` pulls in the
+        # `trainer` package while `callbacks` is still initializing.
+        from lightning.pytorch.trainer.states import TrainerFn
+
+        if not isinstance(trainer.state.fn, TrainerFn) or trainer.state.fn is not TrainerFn.FITTING:
+            # The exception did not interrupt a training run: `validate()`, `test()` and
+            # `predict()` set `state.fn` to their own function and do not clear the
+            # previous run's training loader, so without this check a `MisconfigurationException`
+            # raised before `attach_data()` (for example passing both `dataloaders` and
+            # `datamodule`) would be mistaken for a training failure and overwrite the
+            # resumable checkpoint with the previous run's stale step counter.
+            return
+        if self._trained_run_token is None or self._trained_run_token != trainer._run_token:
+            # The exception belongs to a later `fit()` / `validate()` / `test()` /
+            # `predict()` entry than the run that reached `on_train_start`. For example,
+            # a retry on the same `Trainer` whose `datamodule.setup()` or an earlier
+            # callback's `setup()` reads `trainer.estimated_stepping_batches` — which
+            # calls `fit_loop.setup_data()` and repopulates the training loader — and
+            # then raises before this callback's `setup()` runs: the trainer and module
+            # identities still match and the loader is populated again, but training
+            # never started in this entry, so the state on disk would be overwritten
+            # with the previous run's un-restored state.
+            return
         if self._trained_trainer is None or self._trained_trainer() is not trainer:
             # The exception occurred before training started in this run, for example in
             # `prepare_data()`, `setup()` or another hook that runs before the checkpoint is
@@ -129,6 +160,7 @@ class OnExceptionCheckpoint(Checkpoint):
             return
         self._trained_trainer = None
         self._trained_module = None
+        self._trained_run_token = None
         # overwrite if necessary
         trainer.save_checkpoint(self.ckpt_path)
 
@@ -136,4 +168,5 @@ class OnExceptionCheckpoint(Checkpoint):
     def teardown(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
         self._trained_trainer = None
         self._trained_module = None
+        self._trained_run_token = None
         trainer.strategy.remove_checkpoint(self.ckpt_path)

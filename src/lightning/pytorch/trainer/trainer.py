@@ -500,6 +500,12 @@ class Trainer:
 
         self.should_stop = False
         self.state = TrainerState()
+        # Counts every `fit()` / `validate()` / `test()` / `predict()` entry on this trainer.
+        # Callbacks can compare it against the value recorded when training started to tell
+        # whether the current run reached `on_train_start`: an exception in a later entry
+        # (for example a retry that fails before setup, or a `validate()` call after a
+        # failed `fit()`) must not be mistaken for an exception in the run that trained.
+        self._run_token = 0
 
         # configure profiler
         setup._init_profiler(self, profiler)
@@ -589,6 +595,7 @@ class Trainer:
         self.strategy._lightning_module = model
         _verify_strategy_supports_compile(model, self.strategy)
         self.state.fn = TrainerFn.FITTING
+        self._run_token += 1
         self.state.status = TrainerStatus.RUNNING
         self.training = True
         self.should_stop = False
@@ -718,6 +725,7 @@ class Trainer:
             self.strategy._lightning_module = model
         _verify_strategy_supports_compile(self.lightning_module, self.strategy)
         self.state.fn = TrainerFn.VALIDATING
+        self._run_token += 1
         self.state.status = TrainerStatus.RUNNING
         self.validating = True
         return call._call_and_handle_interrupt(
@@ -837,6 +845,7 @@ class Trainer:
             self.strategy._lightning_module = model
         _verify_strategy_supports_compile(self.lightning_module, self.strategy)
         self.state.fn = TrainerFn.TESTING
+        self._run_token += 1
         self.state.status = TrainerStatus.RUNNING
         self.testing = True
         return call._call_and_handle_interrupt(
@@ -957,6 +966,7 @@ class Trainer:
             self.strategy._lightning_module = model
         _verify_strategy_supports_compile(self.lightning_module, self.strategy)
         self.state.fn = TrainerFn.PREDICTING
+        self._run_token += 1
         self.state.status = TrainerStatus.RUNNING
         self.predicting = True
         return call._call_and_handle_interrupt(
