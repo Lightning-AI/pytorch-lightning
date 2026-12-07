@@ -67,6 +67,8 @@ def test_tensorboard_automatic_versioning(tmp_path):
     (root_dir / "version_0").mkdir()
     (root_dir / "version_1").mkdir()
     (root_dir / "version_nonumber").mkdir()
+    (root_dir / "version_9_backup").mkdir()
+    (root_dir / "version_²").mkdir()
     (root_dir / "other").mkdir()
 
     logger = TensorBoardLogger(save_dir=tmp_path, name="tb_versioning")
