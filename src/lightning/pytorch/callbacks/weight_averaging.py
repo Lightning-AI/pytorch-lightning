@@ -209,7 +209,8 @@ class WeightAveraging(Callback):
     def on_train_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
         """Called when training ends.
 
-        Swaps the average into the current model, preserving training weights for later checkpoints.
+        Swaps the average into the current model, preserving training weights for later checkpoints. If the average
+        model was never updated, the current model keeps the training weights.
 
         Args:
             trainer: The current :class:`~lightning.pytorch.trainer.trainer.Trainer` instance.
@@ -217,7 +218,8 @@ class WeightAveraging(Callback):
 
         """
         assert self._average_model is not None
-        if not self._weights_finalized:
+        # Before the first update, the average model is still the copy of the initial weights that setup() made.
+        if not self._weights_finalized and self._average_model.n_averaged > 0:
             self._swap_models(pl_module)
             self._weights_finalized = True
 
@@ -281,7 +283,8 @@ class WeightAveraging(Callback):
 
         Moves the current model state to the key ``current_model_state``, and places the average model state in
         ``state_dict`` instead. Any other state variables of the ``AveragedModel`` will be saved in
-        ``averaging_state``.
+        ``averaging_state``. Before the first update of the average model, ``state_dict`` keeps the current model
+        state, because that is what validation has used so far.
 
         Args:
             trainer: The current :class:`~lightning.pytorch.trainer.trainer.Trainer` instance.
@@ -304,6 +307,9 @@ class WeightAveraging(Callback):
             }
             if self._weights_finalized:
                 checkpoint["current_model_state"] = stored_model_state
+            elif self._average_model.n_averaged == 0:
+                # The average model is still the copy that setup() made, and validation has used the current model.
+                checkpoint["current_model_state"] = checkpoint["state_dict"]
             else:
                 checkpoint["current_model_state"] = checkpoint["state_dict"]
                 checkpoint["state_dict"] = stored_model_state
