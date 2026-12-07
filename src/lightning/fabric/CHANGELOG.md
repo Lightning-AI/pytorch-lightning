@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Fixed `Fabric.save` / `Fabric.load` not handling modules and optimizers nested in dictionaries: they are now converted to state dicts on save and restored in-place on load, instead of being pickled and replaced ([#20210](https://github.com/Lightning-AI/pytorch-lightning/pull/20210))
+
 - Fixed `_atomic_save` staging local checkpoints through `$TMPDIR`, which caused "no space left on device" on SLURM/HPC setups with a small `/tmp` ([#21744](https://github.com/Lightning-AI/pytorch-lightning/pull/21744))
 
 - Fixed Transformer Engine precision failing on `LayerNorm` layers without weight or bias by keeping those layers in PyTorch ([#21756](https://github.com/Lightning-AI/pytorch-lightning/pull/21756))
