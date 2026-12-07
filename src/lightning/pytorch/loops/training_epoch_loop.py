@@ -94,6 +94,7 @@ class _TrainingEpochLoop(loops._Loop):
         self._batches_that_stepped: int = 0
         self._restart_stage = RestartStage.NONE
         self._skip_next_val = False
+        self._validated_in_epoch = False
 
     @property
     def total_batch_idx(self) -> int:
@@ -190,6 +191,7 @@ class _TrainingEpochLoop(loops._Loop):
 
     def reset(self) -> None:
         """Resets the internal state of the loop for a new run."""
+        self._validated_in_epoch = False
         if (
             self.restarting
             and not self._should_accumulate()
@@ -405,6 +407,7 @@ class _TrainingEpochLoop(loops._Loop):
                 call._call_lightning_module_hook(self.trainer, "on_validation_model_zero_grad")
 
             self.val_loop.run()
+            self._validated_in_epoch = True
             self.trainer.training = True
             self.trainer._logger_connector._first_loop_iter = first_loop_iter
 
@@ -489,6 +492,15 @@ class _TrainingEpochLoop(loops._Loop):
                 if config.reduce_on_plateau:
                     monitor_key = config.monitor
                     assert monitor_key is not None
+                    if (
+                        interval == "epoch"
+                        and trainer.enable_validation
+                        and not self._validated_in_epoch
+                        and not self._logged_in_training_epoch(monitor_key)
+                    ):
+                        # the monitored metric comes from validation, which did not run in this epoch: there is no
+                        # new value to step the scheduler with
+                        continue
                     monitor_val = self._get_monitor_value(monitor_key)
                     if monitor_val is None:
                         if config.strict:
@@ -520,6 +532,14 @@ class _TrainingEpochLoop(loops._Loop):
     def _get_monitor_value(self, key: str) -> Optional[Any]:
         # this is a separate method to aid in testing
         return self.trainer.callback_metrics.get(key)
+
+    def _logged_in_training_epoch(self, key: str) -> bool:
+        """Whether ``key`` was logged from the training loop in the current epoch."""
+        results = self._results
+        return any(
+            key in (*results._forked_name(metric, on_step=True), *results._forked_name(metric, on_step=False))
+            for _, metric in results.valid_items()
+        )
 
     def _should_check_val_epoch(self) -> bool:
         return self.trainer.enable_validation and (
