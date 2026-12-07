@@ -337,8 +337,6 @@ class Strategy(ABC):
         """
         torch.cuda.empty_cache()
         checkpoint = self.checkpoint_io.load_checkpoint(path, weights_only=weights_only)
-        if not state:
-            return checkpoint
 
         if isinstance(state, Module):
             self.load_module_state_dict(module=state, state_dict=checkpoint, strict=strict)
@@ -347,6 +345,9 @@ class Strategy(ABC):
         if isinstance(state, Optimizer):
             state.load_state_dict(checkpoint)
             return {}
+
+        if not state:
+            return checkpoint
 
         _validate_keys_for_strict_loading(state.keys(), checkpoint.keys(), strict=strict)
         for name, obj in state.copy().items():
