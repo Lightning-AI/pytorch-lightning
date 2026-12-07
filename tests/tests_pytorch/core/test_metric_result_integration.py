@@ -468,6 +468,24 @@ def test_metric_collections(tmp_path):
     trainer.fit(model)
 
 
+@pytest.mark.parametrize(
+    ("call_metric", "on_step", "expect_warning"), [(False, True, True), (True, True, False), (False, False, False)]
+)
+def test_metric_without_step_value_warns(call_metric, on_step, expect_warning):
+    """Test that logging a metric ``on_step`` warns if it was only updated and therefore has no step value."""
+    metric = DummyMetric()
+    if call_metric:
+        metric(tensor(1))
+    else:
+        metric.update(tensor(1))
+
+    result = _ResultCollection(True)
+    match = "has no value for the current step"
+    context = pytest.warns(PossibleUserWarning, match=match) if expect_warning else no_warning_call(match=match)
+    with context:
+        result.log("training_step", "no_step_value", metric, on_step=on_step, on_epoch=True)
+
+
 def test_metric_result_computed_check():
     """Unittest ``_get_cache`` with multielement tensors."""
     metadata = _Metadata("foo", "bar", on_epoch=True, enable_graph=True)
