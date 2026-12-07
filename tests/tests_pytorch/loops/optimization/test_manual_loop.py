@@ -11,6 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import re
+from unittest import mock
+
 import pytest
 import torch
 
@@ -97,3 +100,104 @@ def test_manual_optimization_resets_optimizer_hooks_on_exception(tmp_path):
     assert dummy_opt._on_before_step is do_nothing_closure
     assert dummy_opt._on_after_step is do_nothing_closure
     assert not loop._restarting
+
+
+class _TwoOptimizersModel(BoringModel):
+    def __init__(self, optimizer_conf):
+        super().__init__()
+        self.automatic_optimization = False
+        self.optimizer_conf = optimizer_conf
+
+    def training_step(self, batch, batch_idx):
+        for optimizer in self.optimizers():
+            optimizer.zero_grad()
+            self.manual_backward(self.step(batch))
+            optimizer.step()
+
+    def configure_optimizers(self):
+        optimizers = [torch.optim.SGD(self.parameters(), lr=0.1) for _ in range(2)]
+        return self.optimizer_conf(*optimizers)
+
+
+@pytest.mark.parametrize(
+    ("optimizer_conf", "steps_per_batch"),
+    [
+        (lambda opt1, opt2: (opt1, opt2), 2),
+        (lambda opt1, opt2: ({"optimizer": opt1}, {"optimizer": opt2}), 2),
+        (lambda opt1, opt2: ({"optimizer": opt1}, {"optimizer": opt2, "increments_global_step": False}), 1),
+        (lambda opt1, opt2: ({"optimizer": opt1, "increments_global_step": False}, {"optimizer": opt2}), 1),
+    ],
+)
+def test_manual_optimization_increments_global_step(tmp_path, optimizer_conf, steps_per_batch):
+    """Test that optimizers configured with `increments_global_step=False` do not count towards the global step."""
+    model = _TwoOptimizersModel(optimizer_conf)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=4,
+        limit_val_batches=0,
+        max_epochs=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    with mock.patch("torch.optim.SGD.step", autospec=True) as step_mock:
+        trainer.fit(model)
+
+    assert step_mock.call_count == 8
+    assert trainer.global_step == 4 * steps_per_batch
+
+
+def test_manual_optimization_increments_global_step_message(tmp_path):
+    """Test that the user is informed about the option only when several optimizers are used without it."""
+    trainer_kwargs = {
+        "default_root_dir": tmp_path,
+        "fast_dev_run": True,
+        "enable_progress_bar": False,
+        "enable_model_summary": False,
+    }
+    match = "`trainer.global_step` increases with every `optimizer.step\\(\\)` call"
+
+    with mock.patch("lightning.pytorch.core.optimizer.rank_zero_info") as info_mock:
+        Trainer(**trainer_kwargs).fit(_TwoOptimizersModel(lambda opt1, opt2: (opt1, opt2)))
+    assert any(re.search(match, call.args[0]) for call in info_mock.call_args_list)
+
+    with mock.patch("lightning.pytorch.core.optimizer.rank_zero_info") as info_mock:
+        Trainer(**trainer_kwargs).fit(
+            _TwoOptimizersModel(
+                lambda opt1, opt2: ({"optimizer": opt1}, {"optimizer": opt2, "increments_global_step": False})
+            )
+        )
+    assert not any(re.search(match, call.args[0]) for call in info_mock.call_args_list)
+
+
+def test_manual_optimization_increments_global_step_all_excluded_raises(tmp_path):
+    model = _TwoOptimizersModel(
+        lambda opt1, opt2: (
+            {"optimizer": opt1, "increments_global_step": False},
+            {"optimizer": opt2, "increments_global_step": False},
+        )
+    )
+    trainer = Trainer(default_root_dir=tmp_path, fast_dev_run=True)
+    with pytest.raises(MisconfigurationException, match="At least one optimizer needs to increment it"):
+        trainer.fit(model)
+
+
+def test_increments_global_step_ignored_in_automatic_optimization(tmp_path):
+    class Model(BoringModel):
+        def configure_optimizers(self):
+            return {"optimizer": torch.optim.SGD(self.parameters(), lr=0.1), "increments_global_step": False}
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=3,
+        limit_val_batches=0,
+        max_epochs=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    with pytest.warns(RuntimeWarning, match="only applies to manual optimization"):
+        trainer.fit(Model())
+    assert trainer.global_step == 3
