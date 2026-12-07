@@ -11,7 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import csv
 import os
+from pathlib import Path
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -186,6 +188,29 @@ def test_append_columns(tmp_path):
     with open(logger.experiment.metrics_file_path) as file:
         header = file.readline().strip()
         assert set(header.split(",")) == {"step", "a", "b", "c"}
+
+
+def test_save_retries_header_update(tmp_path):
+    logger = CSVLogger(tmp_path)
+    logger.log_metrics({"loss": 1}, step=0)
+    logger.save()
+    logger.log_metrics({"loss": 2, "accuracy": 3}, step=1)
+
+    with (
+        mock.patch.object(logger.experiment._fs, "open", side_effect=OSError("temporary read failure")),
+        pytest.raises(OSError, match="temporary read failure"),
+    ):
+        logger.save()
+
+    logger.save()
+
+    with Path(logger.experiment.metrics_file_path).open(newline="") as file:
+        reader = csv.DictReader(file)
+        assert reader.fieldnames == ["accuracy", "loss", "step"]
+        assert list(reader) == [
+            {"accuracy": "", "loss": "1", "step": "0"},
+            {"accuracy": "3", "loss": "2", "step": "1"},
+        ]
 
 
 @mock.patch(

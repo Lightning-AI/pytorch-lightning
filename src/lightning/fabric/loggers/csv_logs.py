@@ -230,29 +230,22 @@ class _ExperimentWriter:
         if not self.metrics:
             return
 
-        new_keys = self._record_new_keys()
+        fieldnames = sorted(set(self.metrics_keys).union(*self.metrics))
         file_exists = self._fs.isfile(self.metrics_file_path)
 
-        if new_keys and file_exists:
+        if fieldnames != self.metrics_keys and file_exists:
             # we need to re-write the file if the keys (header) change
-            self._rewrite_with_new_header(self.metrics_keys)
+            self._rewrite_with_new_header(fieldnames)
 
         with self._fs.open(self.metrics_file_path, mode=("a" if file_exists else "w"), newline="") as file:
-            writer = csv.DictWriter(file, fieldnames=self.metrics_keys)
+            writer = csv.DictWriter(file, fieldnames=fieldnames)
             if not file_exists:
                 # only write the header if we're writing a fresh file
                 writer.writeheader()
             writer.writerows(self.metrics)
 
+        self.metrics_keys = fieldnames
         self.metrics = []  # reset
-
-    def _record_new_keys(self) -> set[str]:
-        """Records new keys that have not been logged before."""
-        current_keys = set().union(*self.metrics)
-        new_keys = current_keys - set(self.metrics_keys)
-        self.metrics_keys.extend(new_keys)
-        self.metrics_keys.sort()
-        return new_keys
 
     def _rewrite_with_new_header(self, fieldnames: list[str]) -> None:
         with self._fs.open(self.metrics_file_path, "r", newline="") as file:
