@@ -273,7 +273,7 @@ def _lr_find(
 
         # Prompt if we stopped early
         if trainer.global_step != num_training + start_steps:
-            log.info(f"LR finder stopped early after {trainer.global_step} steps due to diverging loss.")
+            log.info(f"LR finder stopped early after {trainer.global_step - start_steps} steps due to diverging loss.")
 
         # Transfer results from callback to lr finder object
         lr_finder.results.update({"lr": trainer.callbacks[0].lrs, "loss": trainer.callbacks[0].losses})
@@ -386,12 +386,17 @@ class _LRCallback(Callback):
         self.best_loss = 0.0
         self.progress_bar_refresh_rate = progress_bar_refresh_rate
         self.progress_bar = None
+        self._start_step: Optional[int] = None
 
     @override
     def on_train_batch_start(
         self, trainer: "pl.Trainer", pl_module: "pl.LightningModule", batch: Any, batch_idx: int
     ) -> None:
         """Called before each training batch, logs the lr that will be used."""
+        if self._start_step is None:
+            # the search does not start at step 0 when it runs in the middle of training
+            self._start_step = trainer.global_step
+
         if (trainer.fit_loop.batch_idx + 1) % trainer.accumulate_grad_batches != 0:
             return
 
@@ -421,7 +426,8 @@ class _LRCallback(Callback):
         loss_tensor = outputs if isinstance(outputs, torch.Tensor) else outputs["loss"]
         assert loss_tensor is not None
         current_loss = loss_tensor.item()
-        current_step = trainer.global_step
+        assert self._start_step is not None
+        current_step = trainer.global_step - self._start_step
 
         # Avg loss (loss with momentum) + smoothing
         self.avg_loss = self.beta * self.avg_loss + (1 - self.beta) * current_loss
