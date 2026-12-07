@@ -75,6 +75,8 @@ class MixedPrecision(Precision):
             raise MisconfigurationException(f"`precision='bf16-mixed'` does not use a scaler, found {scaler}.")
         self.device = device
         self.scaler = scaler
+        # optimizers whose gradients were unscaled since their last step
+        self._unscaled_optimizers: dict[int, Optimizer] = {}
 
     @override
     def pre_backward(self, tensor: Tensor, module: "pl.LightningModule") -> Tensor:  # type: ignore[override]
@@ -105,14 +107,17 @@ class MixedPrecision(Precision):
             # Unscaling needs to be performed here in case we are going to apply gradient clipping.
             # Optimizers that perform unscaling in their `.step()` method are not supported (e.g., fused Adam).
             # Note: `unscale` happens after the closure is executed, but before the `on_before_optimizer_step` hook.
-            self.scaler.unscale_(optimizer)  # type: ignore[arg-type]
+            self.unscale_gradients(optimizer)  # type: ignore[arg-type]
 
         self._after_closure(model, optimizer)
 
         # in manual optimization, the closure does not return a value
         if not skip_unscaling:
+            self._unscaled_optimizers.pop(id(optimizer), None)
             # note: the scaler will skip the `optimizer.step` if nonfinite gradients are found
-            return self._scaler_step(self.scaler, optimizer, **kwargs)
+            output = self._scaler_step(self.scaler, optimizer, **kwargs)
+            self._rescale_gradients()
+            return output
         self._optimizer_step_was_skipped = model.automatic_optimization
         return closure_result
 
@@ -129,6 +134,34 @@ class MixedPrecision(Precision):
                 " because it performs unscaling of gradients internally. HINT: Are you using a 'fused' optimizer?"
             )
         super().clip_gradients(optimizer=optimizer, clip_val=clip_val, gradient_clip_algorithm=gradient_clip_algorithm)
+
+    @override
+    def unscale_gradients(self, optimizer: Optimizer) -> None:
+        """Unscales the gradients of the optimizer, unless that was already done since its last step.
+
+        The scaler allows it only once per step.
+
+        """
+        if self.scaler is None or _optimizer_handles_unscaling(optimizer) or id(optimizer) in self._unscaled_optimizers:
+            return
+        self.scaler.unscale_(optimizer)
+        self._unscaled_optimizers[id(optimizer)] = optimizer
+
+    def _rescale_gradients(self) -> None:
+        """Scales the gradients of the optimizers that were unscaled but not stepped yet.
+
+        The scaler update that follows every optimizer step makes the scaler treat the gradients of all optimizers as
+        scaled again. This applies to manual optimization when gradients are clipped for several optimizers before
+        stepping them.
+
+        """
+        assert self.scaler is not None
+        scale = self.scaler.get_scale()
+        for optimizer in self._unscaled_optimizers.values():
+            for param in self.main_params(optimizer):
+                if param.grad is not None:
+                    param.grad.mul_(scale)
+        self._unscaled_optimizers.clear()
 
     def autocast_context_manager(self) -> torch.autocast:
         dtype = torch.bfloat16 if self.precision == "bf16-mixed" else torch.half
