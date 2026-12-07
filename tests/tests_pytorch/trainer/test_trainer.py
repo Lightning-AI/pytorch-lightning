@@ -16,6 +16,7 @@ import logging
 import math
 import os
 import pickle
+import warnings
 from argparse import Namespace
 from contextlib import nullcontext, suppress
 from copy import deepcopy
@@ -657,7 +658,9 @@ def test_checkpoint_path_input_last_fault_tolerant(tmp_path, ckpt_path, fn):
         ctxt = nullcontext()
         final_path = os.path.join(tmp_path, "on_exception.ckpt")
     elif fn == "fit":  # and ckpt_path == best
-        ctxt = pytest.warns(UserWarning, match="The last model of the previous `fit")
+        ctxt = pytest.warns(
+            UserWarning, match="Training will resume from the checkpoint saved by `OnExceptionCheckpoint`"
+        )
         final_path = os.path.join(tmp_path, "on_exception.ckpt")
     else:  # ckpt_path == best and fn == validate
         ctxt = pytest.warns(UserWarning, match="There is also an on-exception checkpoint available")
@@ -668,6 +671,97 @@ def test_checkpoint_path_input_last_fault_tolerant(tmp_path, ckpt_path, fn):
             fn, ckpt_path, model_provided=fn == "fit", model_connected=True
         )
     assert ckpt_path == final_path
+
+
+@pytest.mark.parametrize("on_exception_exists", [False, True])
+def test_checkpoint_path_input_none_fault_tolerant_ignores_last_checkpoint(tmp_path, on_exception_exists):
+    """`fit(ckpt_path=None)` only resumes from the `OnExceptionCheckpoint` file, never from a (newer) `ModelCheckpoint`
+    last checkpoint, while `ckpt_path="last"` still picks the newest of both (#19827)."""
+    mc = ModelCheckpoint(dirpath=tmp_path, save_last=True)
+    ft_ckpt = OnExceptionCheckpoint(tmp_path)
+    last_path = str(tmp_path / "last.ckpt")
+    if on_exception_exists:
+        Path(ft_ckpt.ckpt_path).touch()
+        os.utime(ft_ckpt.ckpt_path, (1, 1))  # older than `last.ckpt`
+    Path(last_path).touch()
+
+    trainer = Trainer(callbacks=[mc, ft_ckpt])
+    trainer.state.fn = TrainerFn.FITTING
+    connector = trainer._checkpoint_connector
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        ckpt_path = connector._parse_ckpt_path(TrainerFn.FITTING, None, model_provided=True, model_connected=True)
+    assert ckpt_path == (ft_ckpt.ckpt_path if on_exception_exists else None)
+    messages = [str(w.message) for w in record if "ckpt_path" in str(w.message)]
+    assert len(messages) == on_exception_exists
+    assert all("saved by `OnExceptionCheckpoint` was found" in m for m in messages)
+    assert connector._parse_ckpt_path(TrainerFn.FITTING, "last", model_provided=True, model_connected=True) == (
+        last_path
+    )
+
+
+class _StepCountingModel(BoringModel):
+    def __init__(self, fail_at_step=None):
+        super().__init__()
+        self.fail_at_step = fail_at_step
+        self.steps_run = 0
+
+    def training_step(self, batch, batch_idx):
+        if self.global_step == self.fail_at_step:
+            raise RuntimeError("simulated failure")
+        self.steps_run += 1
+        return super().training_step(batch, batch_idx)
+
+
+def _on_exception_trainer(tmp_path, save_last):
+    return Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=2,
+        limit_train_batches=2,
+        limit_val_batches=1,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        logger=False,
+        callbacks=[OnExceptionCheckpoint(tmp_path), ModelCheckpoint(dirpath=tmp_path, save_last=save_last)],
+    )
+
+
+@pytest.mark.parametrize("save_last", [True, False])
+def test_fit_with_on_exception_checkpoint_does_not_resume_after_successful_run(tmp_path, save_last):
+    """Without a failed previous run, `fit(ckpt_path=None)` trains from scratch even if an `OnExceptionCheckpoint` is
+    configured, and does not emit misleading warnings about `ckpt_path` (#19827)."""
+    _on_exception_trainer(tmp_path, save_last).fit(_StepCountingModel())
+    assert not os.path.exists(tmp_path / "on_exception.ckpt")
+    assert os.path.exists(tmp_path / "last.ckpt") == save_last
+
+    trainer = _on_exception_trainer(tmp_path, save_last)
+    model = _StepCountingModel()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        trainer.fit(model)
+
+    assert trainer.ckpt_path is None
+    assert model.steps_run == 4
+    messages = [str(w.message) for w in record]
+    assert not [m for m in messages if "was called without a model" in m or "no last checkpoint available" in m]
+
+
+def test_fit_with_on_exception_checkpoint_resumes_after_failure(tmp_path):
+    """After a failed run, `fit(ckpt_path=None)` resumes from the checkpoint that `OnExceptionCheckpoint` saved."""
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        _on_exception_trainer(tmp_path, save_last=True).fit(_StepCountingModel(fail_at_step=3))
+    on_exception_path = str(tmp_path / "on_exception.ckpt")
+    assert os.path.exists(on_exception_path)
+
+    trainer = _on_exception_trainer(tmp_path, save_last=True)
+    model = _StepCountingModel()
+    with pytest.warns(UserWarning, match="Training will resume from the checkpoint saved by `OnExceptionCheckpoint`"):
+        trainer.fit(model)
+
+    assert trainer.ckpt_path == on_exception_path
+    assert model.steps_run == 1
+    # the run ended without an exception, so the next `fit` call will not resume again
+    assert not os.path.exists(on_exception_path)
 
 
 @pytest.mark.parametrize("ckpt_path", [None, "last"])

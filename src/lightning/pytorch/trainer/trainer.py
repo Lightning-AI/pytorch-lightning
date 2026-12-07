@@ -556,6 +556,10 @@ class Trainer:
             ckpt_path: Path/URL of the checkpoint from which training is resumed. Could also be one of three special
                 keywords ``"last"``, ``"hpc"`` and ``"registry"``.
                 Otherwise, if there is no checkpoint file at the path, an exception is raised.
+                If ``None`` (default) and an
+                :class:`~lightning.pytorch.callbacks.on_exception_checkpoint.OnExceptionCheckpoint` callback is
+                configured whose checkpoint file exists (i.e. a previous run was interrupted by an exception or
+                ``KeyboardInterrupt``), training resumes from that file.
 
                     - best: the best model checkpoint from the previous ``trainer.fit`` call will be loaded
                     - last: the last model checkpoint from the previous ``trainer.fit`` call will be loaded
