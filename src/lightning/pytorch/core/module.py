@@ -14,6 +14,7 @@
 """The LightningModule - an nn.Module with many additional features."""
 
 import copy
+import functools
 import logging
 import numbers
 import weakref
@@ -28,6 +29,7 @@ from typing import (
     Callable,
     Literal,
     Optional,
+    TypeVar,
     Union,
     cast,
     overload,
@@ -40,7 +42,7 @@ from torch import ScriptModule, Tensor
 from torch.nn import Module
 from torch.optim.optimizer import Optimizer
 from torchmetrics import Metric, MetricCollection
-from typing_extensions import Self, override
+from typing_extensions import Concatenate, ParamSpec, Self, override
 
 import lightning.fabric as lf
 import lightning.pytorch as pl
@@ -87,6 +89,28 @@ log = logging.getLogger(__name__)
 MODULE_OPTIMIZERS = Union[
     Optimizer, LightningOptimizer, _FabricOptimizer, list[Optimizer], list[LightningOptimizer], list[_FabricOptimizer]
 ]
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _restore_mode(
+    fn: Callable[Concatenate["LightningModule", _P], _R],
+) -> Callable[Concatenate["LightningModule", _P], _R]:
+    """Restores the ``LightningModule``'s training mode and device after executing the decorated method."""
+
+    @functools.wraps(fn)
+    def wrapper(self: "LightningModule", *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        mode = self.training
+        device = self.device
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            self.train(mode)
+            if self.device != device:
+                self.to(device)
+
+    return wrapper
 
 
 class LightningModule(
@@ -1449,6 +1473,7 @@ class LightningModule(
             )
 
     @torch.no_grad()
+    @_restore_mode
     def to_onnx(
         self,
         file_path: Union[str, Path, BytesIO, None] = None,
@@ -1486,8 +1511,6 @@ class LightningModule(
                 f"`{type(self).__name__}.to_onnx(dynamo=True)` requires `onnxscript` to be installed."
             )
 
-        mode = self.training
-
         if input_sample is None:
             if self.example_input_array is None:
                 raise ValueError(
@@ -1502,13 +1525,10 @@ class LightningModule(
         file_path = str(file_path) if isinstance(file_path, Path) else file_path
         # PyTorch (2.5) declares file_path to be str | PathLike[Any] | None, but
         #               BytesIO does work, too.
-        try:
-            ret = torch.onnx.export(self, input_sample, file_path, **kwargs)  # type: ignore
-        finally:
-            self.train(mode)
-        return ret
+        return torch.onnx.export(self, input_sample, file_path, **kwargs)  # type: ignore
 
     @torch.no_grad()
+    @_restore_mode
     def to_torchscript(
         self,
         file_path: Optional[Union[str, Path]] = None,
@@ -1569,36 +1589,30 @@ class LightningModule(
             "TorchScript is deprecated in PyTorch. Use `torch.export.export()` for model exporting instead. "
             "See https://pytorch.org/docs/stable/export.html for more information."
         )
-        mode = self.training
-        try:
-            if method == "script":
-                with _jit_is_scripting():
-                    torchscript_module = torch.jit.script(self.eval(), **kwargs)
-            elif method == "trace":
-                # if no example inputs are provided, try to see if model has example_input_array set
-                if example_inputs is None:
-                    if self.example_input_array is None:
-                        raise ValueError(
-                            "Choosing method=`trace` requires either `example_inputs`"
-                            " or `model.example_input_array` to be defined."
-                        )
-                    example_inputs = self.example_input_array
+        if method == "script":
+            with _jit_is_scripting():
+                torchscript_module = torch.jit.script(self.eval(), **kwargs)
+        elif method == "trace":
+            # if no example inputs are provided, try to see if model has example_input_array set
+            if example_inputs is None:
+                if self.example_input_array is None:
+                    raise ValueError(
+                        "Choosing method=`trace` requires either `example_inputs`"
+                        " or `model.example_input_array` to be defined."
+                    )
+                example_inputs = self.example_input_array
 
-                if kwargs.get("check_inputs") is not None:
-                    kwargs["check_inputs"] = self._on_before_batch_transfer(kwargs["check_inputs"])
-                    kwargs["check_inputs"] = self._apply_batch_transfer_handler(kwargs["check_inputs"])
+            if kwargs.get("check_inputs") is not None:
+                kwargs["check_inputs"] = self._on_before_batch_transfer(kwargs["check_inputs"])
+                kwargs["check_inputs"] = self._apply_batch_transfer_handler(kwargs["check_inputs"])
 
-                # automatically send example inputs to the right device and use trace
-                example_inputs = self._on_before_batch_transfer(example_inputs)
-                example_inputs = self._apply_batch_transfer_handler(example_inputs)
-                with _jit_is_scripting():
-                    torchscript_module = torch.jit.trace(func=self.eval(), example_inputs=example_inputs, **kwargs)
-            else:
-                raise ValueError(
-                    f"The 'method' parameter only supports 'script' or 'trace', but value given was: {method}"
-                )
-        finally:
-            self.train(mode)
+            # automatically send example inputs to the right device and use trace
+            example_inputs = self._on_before_batch_transfer(example_inputs)
+            example_inputs = self._apply_batch_transfer_handler(example_inputs)
+            with _jit_is_scripting():
+                torchscript_module = torch.jit.trace(func=self.eval(), example_inputs=example_inputs, **kwargs)
+        else:
+            raise ValueError(f"The 'method' parameter only supports 'script' or 'trace', but value given was: {method}")
 
         if file_path is not None:
             fs = get_filesystem(file_path)
@@ -1608,6 +1622,7 @@ class LightningModule(
         return torchscript_module
 
     @torch.no_grad()
+    @_restore_mode
     def to_tensorrt(
         self,
         file_path: Optional[Union[str, Path, BytesIO]] = None,
@@ -1653,6 +1668,17 @@ class LightningModule(
                 f"`{type(self).__name__}.to_tensorrt` requires `torch_tensorrt` to be installed. "
             )
 
+        if self.device.type != "cuda":
+            default_device = torch.device(default_device) if isinstance(default_device, str) else default_device
+
+            if not torch.cuda.is_available() or default_device.type != "cuda":
+                raise MisconfigurationException(
+                    f"TensorRT only supports CUDA devices. The current device is {self.device}."
+                    f" Please set the `default_device` argument to a CUDA device."
+                )
+
+            self.to(default_device)
+
         if input_sample is None:
             if self.example_input_array is None:
                 raise ValueError(
@@ -1661,36 +1687,19 @@ class LightningModule(
                 )
             input_sample = self.example_input_array
 
-        mode = self.training
-        device = self.device
-        try:
-            if self.device.type != "cuda":
-                default_device = torch.device(default_device) if isinstance(default_device, str) else default_device
+        import torch_tensorrt
 
-                if not torch.cuda.is_available() or default_device.type != "cuda":
-                    raise MisconfigurationException(
-                        f"TensorRT only supports CUDA devices. The current device is {self.device}."
-                        f" Please set the `default_device` argument to a CUDA device."
-                    )
+        input_sample = copy.deepcopy((input_sample,) if isinstance(input_sample, torch.Tensor) else input_sample)
+        input_sample = self._on_before_batch_transfer(input_sample)
+        input_sample = self._apply_batch_transfer_handler(input_sample)
 
-                self.to(default_device)
-
-            import torch_tensorrt
-
-            input_sample = copy.deepcopy((input_sample,) if isinstance(input_sample, torch.Tensor) else input_sample)
-            input_sample = self._on_before_batch_transfer(input_sample)
-            input_sample = self._apply_batch_transfer_handler(input_sample)
-
-            with _jit_is_scripting() if ir == "ts" else nullcontext():
-                trt_obj = torch_tensorrt.compile(
-                    module=self.eval(),
-                    ir=ir,
-                    inputs=input_sample,
-                    **compile_kwargs,
-                )
-        finally:
-            self.train(mode)
-            self.to(device)
+        with _jit_is_scripting() if ir == "ts" else nullcontext():
+            trt_obj = torch_tensorrt.compile(
+                module=self.eval(),
+                ir=ir,
+                inputs=input_sample,
+                **compile_kwargs,
+            )
 
         if file_path is not None:
             if ir == "ts":
