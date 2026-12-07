@@ -13,7 +13,7 @@
 # limitations under the License.
 import itertools
 from collections.abc import Generator
-from contextlib import AbstractContextManager, ExitStack
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, TypeVar, Union
 
@@ -337,6 +337,8 @@ class _ParallelBackwardSyncControl(_BackwardSyncControl):
     @override
     def no_backward_sync(self, module: Module, enabled: bool) -> AbstractContextManager:
         """Blocks gradient synchronization inside the FSDP2 modules."""
+        if not enabled:
+            return nullcontext()
         return _FSDPNoSync(module=module, enabled=enabled)
 
 
