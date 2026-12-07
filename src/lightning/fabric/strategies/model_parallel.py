@@ -468,10 +468,7 @@ def _load_checkpoint(
         )
         requested_metadata_keys = state.keys() - modules.keys() - optimizers.keys()
         _validate_keys_for_strict_loading(requested_metadata_keys, metadata.keys(), strict=strict)
-        for key in requested_metadata_keys:
-            if key not in metadata:
-                continue
-            state[key] = metadata.pop(key)
+        _move_state_into(source=metadata, destination=state, keys=requested_metadata_keys)
 
         # return the remaining metadata that wasn't requested as part of `state`
         return metadata
