@@ -296,9 +296,10 @@ Validation Within Training Epoch
 **Use when:** You have a large training dataset and want to run mid-epoch validation checks.
 
 For large datasets, it's often desirable to check validation multiple times within a training epoch.
-Pass in a float to check that often within one training epoch. Pass in an int ``K`` to check every ``K`` training batch.
-Must use an ``int`` if using an :class:`~torch.utils.data.IterableDataset`. Alternatively, pass a string ("DD:HH:MM:SS"),
-a dict of ``datetime.timedelta`` kwargs, or a ``datetime.timedelta`` to check validation after a given amount of wall-clock time.
+Pass a float to check after a fraction of the training epoch, or an integer ``K`` to check every ``K`` training batches.
+For an :class:`~torch.utils.data.IterableDataset` without a length, use ``1.0`` for end-of-epoch validation, an integer
+for batch-based validation, or a duration for wall-clock validation. A duration can be a string ("DD:HH:MM:SS"), a dict
+of ``datetime.timedelta`` keyword arguments, or a ``datetime.timedelta`` object.
 
 .. testcode::
 
@@ -315,11 +316,11 @@ a dict of ``datetime.timedelta`` kwargs, or a ``datetime.timedelta`` to check va
     trainer = Trainer(val_check_interval="00:00:15:00")
 
     # alternatively, pass a dict of timedelta kwargs
-    trainer = Trainer(val_check_interval={"minutes": 1})
+    trainer = Trainer(val_check_interval={"minutes": 15})
 
     # or use a timedelta object directly
     from datetime import timedelta
-    trainer = Trainer(val_check_interval=timedelta(hours=1))
+    trainer = Trainer(val_check_interval=timedelta(minutes=15))
 
 Learn more in our :ref:`trainer_flags` guide.
 
