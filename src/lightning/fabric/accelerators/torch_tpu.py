@@ -161,6 +161,7 @@ class TorchTPUAccelerator(Accelerator):
 
         Each TorchTPU worker process binds logical device index ``0``, so multi-device runs spawn one process per
         visible TPU device and use ``torch.device("tpu", 0)`` in each worker rank.
+        
         """
         parsed_devices = TorchTPUAccelerator.parse_devices(devices)
         if not parsed_devices:
