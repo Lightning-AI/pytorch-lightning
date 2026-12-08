@@ -107,7 +107,7 @@ class MixedPrecision(Precision):
     def unscale_gradients(self, optimizer: Optimizer) -> None:
         scaler = self.scaler
         if scaler is not None:
-            if _optimizer_handles_unscaling(optimizer):
+            if _optimizer_handles_unscaling(optimizer) and not _builtin_fused_amp_optimizer(optimizer):
                 raise NotImplementedError("Gradient clipping is not implemented for optimizers handling the unscaling.")
             scaler.unscale_(optimizer)
 
@@ -121,3 +121,11 @@ def _optimizer_handles_unscaling(optimizer: Any) -> bool:
 
     """
     return getattr(optimizer, "_step_supports_amp_scaling", False)
+
+
+def _builtin_fused_amp_optimizer(optimizer: Any) -> bool:
+    """Built-in fused optimizers accept ``found_inf`` after :meth:`GradScaler.unscale_`.
+
+    A custom optimizer with the same flag may still call ``unscale_`` inside ``step``. Those stay on the old path.
+    """
+    return _optimizer_handles_unscaling(optimizer) and type(optimizer).__module__.startswith("torch.optim")

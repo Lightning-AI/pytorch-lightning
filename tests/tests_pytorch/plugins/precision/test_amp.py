@@ -91,6 +91,31 @@ def test_optimizer_amp_scaling_support_in_step_method(precision, scaler, should_
         plugin.clip_grad_by_norm.assert_called_once()
 
 
+def test_builtin_fused_adamw_clips_like_the_nonfused_optimizer():
+    torch.manual_seed(0)
+    layer = nn.Linear(4, 1)
+    fused_layer = nn.Linear(4, 1)
+    fused_layer.load_state_dict(layer.state_dict())
+    x = torch.randn(8, 4)
+    y = torch.randn(8, 1)
+    plugin = MixedPrecision(precision="16-mixed", device="cpu", scaler=torch.amp.GradScaler(device="cpu"))
+
+    def run(model, optimizer):
+        scaler = torch.amp.GradScaler(device="cpu", init_scale=16.0)
+        optimizer.zero_grad(set_to_none=True)
+        loss = scaler.scale(nn.functional.mse_loss(model(x), y))
+        loss.backward()
+        scaler.unscale_(optimizer)
+        plugin.clip_gradients(optimizer, clip_val=0.1, gradient_clip_algorithm=GradClipAlgorithmType.NORM)
+        scaler.step(optimizer)
+        scaler.update()
+
+    run(layer, torch.optim.AdamW(layer.parameters(), lr=0.1))
+    run(fused_layer, torch.optim.AdamW(fused_layer.parameters(), lr=0.1, fused=True))
+    torch.testing.assert_close(fused_layer.weight, layer.weight)
+    torch.testing.assert_close(fused_layer.bias, layer.bias)
+
+
 def test_amp_with_no_grad():
     """Test that asserts using `no_grad` context wrapper with a persistent AMP context wrapper does not break gradient
     tracking."""

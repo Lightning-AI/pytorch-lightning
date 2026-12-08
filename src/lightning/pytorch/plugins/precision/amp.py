@@ -19,7 +19,7 @@ from torch.optim import LBFGS, Optimizer
 from typing_extensions import override
 
 import lightning.pytorch as pl
-from lightning.fabric.plugins.precision.amp import _optimizer_handles_unscaling
+from lightning.fabric.plugins.precision.amp import _builtin_fused_amp_optimizer, _optimizer_handles_unscaling
 from lightning.fabric.utilities.types import Optimizable
 from lightning.pytorch.plugins.precision.precision import Precision
 from lightning.pytorch.utilities import GradClipAlgorithmType
@@ -101,9 +101,9 @@ class MixedPrecision(Precision):
         # If backward was skipped in automatic optimization (return None), unscaling is not needed
         skip_unscaling = closure_result is None and model.automatic_optimization
 
-        if not _optimizer_handles_unscaling(optimizer) and not skip_unscaling:
+        if (not _optimizer_handles_unscaling(optimizer) or _builtin_fused_amp_optimizer(optimizer)) and not skip_unscaling:
             # Unscaling needs to be performed here in case we are going to apply gradient clipping.
-            # Optimizers that perform unscaling in their `.step()` method are not supported (e.g., fused Adam).
+            # Built-in fused optimizers accept this and then read ``found_inf`` in ``step``.
             # Note: `unscale` happens after the closure is executed, but before the `on_before_optimizer_step` hook.
             self.scaler.unscale_(optimizer)  # type: ignore[arg-type]
 
@@ -123,7 +123,12 @@ class MixedPrecision(Precision):
         clip_val: Union[int, float] = 0.0,
         gradient_clip_algorithm: GradClipAlgorithmType = GradClipAlgorithmType.NORM,
     ) -> None:
-        if clip_val > 0 and self.scaler is not None and _optimizer_handles_unscaling(optimizer):
+        if (
+            clip_val > 0
+            and self.scaler is not None
+            and _optimizer_handles_unscaling(optimizer)
+            and not _builtin_fused_amp_optimizer(optimizer)
+        ):
             raise RuntimeError(
                 f"The current optimizer, {type(optimizer).__qualname__}, does not allow for gradient clipping"
                 " because it performs unscaling of gradients internally. HINT: Are you using a 'fused' optimizer?"
