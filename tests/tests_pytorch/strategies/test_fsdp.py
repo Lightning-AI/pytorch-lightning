@@ -1090,6 +1090,7 @@ def test_pl_save_checkpoint_does_not_corrupt_remote_path(monkeypatch):
     monkeypatch.setattr(strategy, "broadcast", lambda x: x)
 
     captured = {}
+    removed = []
     monkeypatch.setattr(
         "lightning.pytorch.strategies.fsdp._distributed_checkpoint_save",
         lambda state, path: captured.update(path=path),
@@ -1097,9 +1098,14 @@ def test_pl_save_checkpoint_does_not_corrupt_remote_path(monkeypatch):
     monkeypatch.setattr("lightning.pytorch.strategies.fsdp._prepare_directory_checkpoint", lambda p: None)
     monkeypatch.setattr("lightning.pytorch.strategies.fsdp._is_checkpoint_dir", lambda p: False)
     monkeypatch.setattr("lightning.pytorch.strategies.fsdp._atomic_save", lambda obj, path: None)
+    monkeypatch.setattr(
+        "lightning.pytorch.strategies.fsdp._remove_checkpoint",
+        lambda path: removed.append(path),
+    )
     checkpoint = {"state_dict": {"w": torch.zeros(2)}, "optimizer_states": []}
     strategy.save_checkpoint(checkpoint, "gs://bucket/run/ckpt")
     assert captured["path"] == "gs://bucket/run/ckpt"
+    assert removed == ["gs://bucket/run/ckpt/meta.pt"]
 
 
 def test_fsdp_distributed_sampler_kwargs_uses_world_size(monkeypatch):

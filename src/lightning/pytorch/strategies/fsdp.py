@@ -578,6 +578,13 @@ class FSDPStrategy(ParallelStrategy):
 
         if self._state_dict_type == "sharded":
             _prepare_directory_checkpoint(path)
+            # Drop the previous meta file before any shard is rewritten. A crash
+            # between those writes must not look like a complete checkpoint.
+            # ``os.path.isfile`` is false for ``s3://`` and ``gs://`` URLs, so the
+            # old meta file would stay while the shards are rewritten.
+            if self.global_rank == 0:
+                _remove_checkpoint(_checkpoint_join(path, _METADATA_FILENAME))
+            self.barrier()
 
             converted_state = {"model": checkpoint.pop("state_dict")}
             converted_state.update({
