@@ -28,6 +28,7 @@ from torch import Tensor
 from typing_extensions import override
 
 import lightning.pytorch as pl
+from lightning.fabric.accelerators.tpu import TPUAccelerator, _prepare_tpu_distributed_launch
 from lightning.fabric.strategies.launchers.multiprocessing import (
     _check_bad_cuda_fork,
     _check_missing_main_guard,
@@ -124,6 +125,11 @@ class _MultiProcessingLauncher(_Launcher):
         # through the same port
         assert self._strategy.cluster_environment is not None
         os.environ["MASTER_PORT"] = str(self._strategy.cluster_environment.main_port)
+        _prepare_tpu_distributed_launch(
+            self._strategy.accelerator,
+            self._strategy.num_processes,
+            getattr(self._strategy, "num_nodes", 1),
+        )
 
         context = mp.get_context(self._start_method)
         return_queue = context.SimpleQueue()
@@ -162,6 +168,21 @@ class _MultiProcessingLauncher(_Launcher):
         return_queue: Union[mp.SimpleQueue, queue.Queue],
         global_states: Optional["_GlobalStateSnapshot"] = None,
     ) -> None:
+        if isinstance(self._strategy.accelerator, TPUAccelerator):
+            # Export distributed rank/rendezvous env vars before restoring globals or running user code so TorchTPU
+            # sees the complete distributed topology prior to runtime initialization.
+            cluster_env = self._strategy.cluster_environment
+            num_processes = self._strategy.num_processes
+            num_nodes = getattr(self._strategy, "num_nodes", 1)
+            node_rank = cluster_env.node_rank() if cluster_env is not None else 0
+            if cluster_env is not None:
+                os.environ["MASTER_ADDR"] = str(cluster_env.main_address)
+                os.environ["MASTER_PORT"] = str(cluster_env.main_port)
+            os.environ["NODE_RANK"] = str(node_rank)
+            os.environ["LOCAL_RANK"] = str(process_idx)
+            os.environ["WORLD_SIZE"] = str(num_processes * num_nodes)
+            os.environ["RANK"] = str((node_rank if isinstance(node_rank, int) else 0) * num_processes + process_idx)
+
         if global_states:
             global_states.restore()
         if self._start_method == "spawn" and isinstance(self._strategy.accelerator, CPUAccelerator):

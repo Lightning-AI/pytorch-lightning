@@ -22,4 +22,3 @@ Environments
     ~mpi.MPIEnvironment
     ~slurm.SLURMEnvironment
     ~torchelastic.TorchElasticEnvironment
-    ~xla.XLAEnvironment

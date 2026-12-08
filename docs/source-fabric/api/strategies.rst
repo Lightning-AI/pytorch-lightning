@@ -20,9 +20,6 @@ Strategies
     DataParallelStrategy
     FSDPStrategy
     DeepSpeedStrategy
-    XLAStrategy
-    XLAFSDPStrategy
     ParallelStrategy
     SingleDeviceStrategy
-    SingleDeviceXLAStrategy
     ModelParallelStrategy

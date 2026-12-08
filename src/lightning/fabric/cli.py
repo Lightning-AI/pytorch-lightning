@@ -20,7 +20,8 @@ from typing import Any, Optional
 from lightning_utilities.core.imports import RequirementCache
 from typing_extensions import get_args
 
-from lightning.fabric.accelerators import CPUAccelerator, CUDAAccelerator, MPSAccelerator
+from lightning.fabric.accelerators import CPUAccelerator, CUDAAccelerator, MPSAccelerator, TPUAccelerator
+from lightning.fabric.accelerators.tpu import _prepare_tpu_distributed_launch
 from lightning.fabric.plugins.precision.precision import _PRECISION_INPUT_STR, _PRECISION_INPUT_STR_ALIAS
 from lightning.fabric.strategies import STRATEGY_REGISTRY
 from lightning.fabric.utilities.cloud_io import _atomic_save
@@ -41,7 +42,7 @@ def _get_supported_strategies() -> list[str]:
     """Returns strategy choices from the registry, with the ones removed that are incompatible to be launched from the
     CLI or ones that require further configuration by the user."""
     available_strategies = STRATEGY_REGISTRY.available_strategies()
-    excluded = r".*(spawn|fork|notebook|xla|tpu|offload).*"
+    excluded = r".*(spawn|fork|notebook|offload).*"
     return [strategy for strategy in available_strategies if not re.match(excluded, strategy)]
 
 
@@ -192,7 +193,7 @@ def _get_num_processes(accelerator: str, devices: str) -> int:
     if accelerator == "auto" or accelerator is None:
         accelerator = _select_auto_accelerator()
     if devices == "auto":
-        if accelerator == "cuda" or accelerator == "mps" or accelerator == "cpu":
+        if accelerator in ("cuda", "mps", "cpu", "tpu"):
             devices = "1"
         else:
             raise ValueError(f"Cannot default to '1' device for accelerator='{accelerator}'")
@@ -203,7 +204,10 @@ def _get_num_processes(accelerator: str, devices: str) -> int:
     elif accelerator == "mps":
         parsed_devices = MPSAccelerator.parse_devices(devices)
     elif accelerator == "tpu":
-        raise ValueError("Launching processes for TPU through the CLI is not supported.")
+        if TPUAccelerator.is_available():
+            parsed_devices = TPUAccelerator.parse_devices(devices)
+        else:
+            raise ValueError("TorchTPU (`torch_tpu`) is not available on this system; cannot launch TPU processes.")
     else:
         return CPUAccelerator.parse_devices(devices)
     return len(parsed_devices) if parsed_devices is not None else 0
@@ -213,7 +217,10 @@ def _torchrun_launch(args: Namespace, script_args: list[str]) -> None:
     """This will invoke `torchrun` programmatically to launch the given script in new processes."""
     import torch.distributed.run as torchrun
 
-    num_processes = 1 if args.strategy == "dp" else _get_num_processes(args.accelerator, args.devices)
+    accelerator = _select_auto_accelerator() if args.accelerator in ("auto", None) else args.accelerator
+    num_processes = 1 if args.strategy == "dp" else _get_num_processes(accelerator, args.devices)
+    if accelerator == "tpu" and TPUAccelerator.is_available() and num_processes * args.num_nodes > 1:
+        _prepare_tpu_distributed_launch(TPUAccelerator(), num_processes, args.num_nodes)
 
     torchrun_args = [
         f"--nproc_per_node={num_processes}",

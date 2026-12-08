@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Added `TPUAccelerator` to run PyTorch Lightning on Cloud TPUs via TorchTPU (`torch_tpu` / PyTorch `PrivateUse1` `"tpu"` backend) ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
+
 - Added `suggest_integrations` flag to `Trainer` to control whether optional integration suggestions (e.g., litmodels, litlogger) are shown in logs ([#21632](https://github.com/Lightning-AI/pytorch-lightning/pull/21632))
 
 - Fixed ``ModelParallelStrategy`` single-file checkpointing when ``torch.compile`` wraps the model so optimizer states no longer raise ``KeyError`` during save ([#21357](https://github.com/Lightning-AI/pytorch-lightning/issues/21357))
@@ -28,11 +30,15 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- Changed `accelerator="tpu"` to resolve to `TPUAccelerator` instead of `XLAAccelerator` ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
+
 - Changed the `dirpath` argument of `lightning.pytorch.profilers` profilers to accept `str | os.PathLike[str]` instead of `str | pathlib.Path` ([#21871](https://github.com/Lightning-AI/pytorch-lightning/pull/21871))
 
 - `LearningRateMonitor` no longer raises an error when the `Trainer` has no logger; values are still tracked and added to `trainer.callback_metrics` ([#22083](https://github.com/Lightning-AI/pytorch-lightning/pull/22083))
 
 ### Removed
+
+- **Breaking:** Removed `torch_xla` / XLA support including `XLAAccelerator`, `XLAStrategy`, `SingleDeviceXLAStrategy`, `XLAFSDPStrategy`, `XLAPrecision`, `XLAEnvironment`, `XLACheckpointIO`, `XLAProfiler` (`profiler="xla"`), `lightning.pytorch._graveyard.tpu`, and the automatic `strategy="fsdp"` → `XLAFSDPStrategy` remap. Migrate to `accelerator="tpu"` with TorchTPU (`torch_tpu`), standard `DDPStrategy` / `SingleDeviceStrategy`, `precision="bf16-mixed"`, and `profiler="pytorch"` ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
 
 - Removed dead code paths for PyTorch below 2.6 ([#21870](https://github.com/Lightning-AI/pytorch-lightning/pull/21870))
 

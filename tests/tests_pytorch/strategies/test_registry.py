@@ -11,13 +11,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from unittest import mock
 
 import pytest
 
 from lightning.pytorch import Trainer
 from lightning.pytorch.plugins import CheckpointIO
-from lightning.pytorch.strategies import DDPStrategy, DeepSpeedStrategy, FSDPStrategy, StrategyRegistry, XLAStrategy
+from lightning.pytorch.strategies import DDPStrategy, DeepSpeedStrategy, FSDPStrategy, StrategyRegistry
 from tests_pytorch.helpers.runif import RunIf
 
 
@@ -44,19 +43,6 @@ def test_deepspeed_strategy_registry_with_trainer(tmp_path, strategy, mps_count_
     trainer = Trainer(default_root_dir=tmp_path, strategy=strategy, precision="16-mixed")
 
     assert isinstance(trainer.strategy, DeepSpeedStrategy)
-
-
-@RunIf(skip_windows=True)
-@mock.patch("lightning.pytorch.strategies.xla.XLAStrategy.set_world_ranks")
-def test_xla_debug_strategy_registry(_, tpu_available):
-    strategy = "xla_debug"
-
-    assert strategy in StrategyRegistry
-    assert StrategyRegistry[strategy]["init_params"] == {"debug": True}
-    assert StrategyRegistry[strategy]["strategy"] == XLAStrategy
-
-    trainer = Trainer(strategy=strategy)
-    assert isinstance(trainer.strategy, XLAStrategy)
 
 
 def test_fsdp_strategy_registry(cuda_count_1):

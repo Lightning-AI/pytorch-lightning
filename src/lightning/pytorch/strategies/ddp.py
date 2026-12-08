@@ -145,7 +145,9 @@ class DDPStrategy(ParallelStrategy):
     def _configure_launcher(self) -> None:
         assert self.cluster_environment is not None
         if self._start_method == "popen":
-            self._launcher = _SubprocessScriptLauncher(self.cluster_environment, self.num_processes, self.num_nodes)
+            self._launcher = _SubprocessScriptLauncher(
+                self.cluster_environment, self.num_processes, self.num_nodes, accelerator=self.accelerator
+            )
         else:
             self._launcher = _MultiProcessingLauncher(self, start_method=self._start_method)
 
@@ -193,7 +195,7 @@ class DDPStrategy(ParallelStrategy):
 
         log.debug(f"setting up DDP model with device ids: {device_ids}, kwargs: {self._ddp_kwargs}")
         # https://pytorch.org/docs/stable/notes/cuda.html#id5
-        if device_ids is not None:
+        if device_ids is not None and self.root_device.type == "cuda":
             capturing = torch.cuda.is_current_stream_capturing()
             if capturing:
                 # DDP must be initialized on a side-stream for CUDA graph whole-network capture.
@@ -304,7 +306,7 @@ class DDPStrategy(ParallelStrategy):
         self._pl_static_graph_delay_done = False
 
     def determine_ddp_device_ids(self) -> Optional[list[int]]:
-        if self.root_device.type == "cpu":
+        if self.root_device.type in ("cpu", "tpu"):
             return None
         return [self.root_device.index]
 

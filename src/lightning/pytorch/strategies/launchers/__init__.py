@@ -13,10 +13,8 @@
 # limitations under the License.
 from lightning.pytorch.strategies.launchers.multiprocessing import _MultiProcessingLauncher
 from lightning.pytorch.strategies.launchers.subprocess_script import _SubprocessScriptLauncher
-from lightning.pytorch.strategies.launchers.xla import _XLALauncher
 
 __all__ = [
     "_MultiProcessingLauncher",
     "_SubprocessScriptLauncher",
-    "_XLALauncher",
 ]

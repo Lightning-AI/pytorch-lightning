@@ -15,8 +15,8 @@ It also returns the optional description and parameters for initialising the Str
     # Training with DeepSpeed ZeRO Stage 3 and CPU Offload
     trainer = Trainer(strategy="deepspeed_stage_3_offload", accelerator="gpu", devices=3)
 
-    # Training with the TPU Spawn Strategy with `debug` as True
-    trainer = Trainer(strategy="xla_debug", accelerator="tpu", devices=8)
+    # Training with the DDP Strategy on 8 TPU cores
+    trainer = Trainer(strategy="ddp", accelerator="tpu", devices=8)
 
 
 Additionally, you can pass your custom registered training strategies to the ``strategy`` argument.

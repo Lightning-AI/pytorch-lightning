@@ -32,7 +32,7 @@ def test_measure_flops():
     assert fwd_flops < fwd_and_bwd_flops
 
 
-def test_get_available_flops(xla_available):
+def test_get_available_flops(torch_tpu_available):
     with mock.patch("torch.cuda.get_device_name", return_value="NVIDIA H100 PCIe"):
         flops = get_available_flops(torch.device("cuda"), torch.bfloat16)
     assert flops == 756e12
@@ -46,23 +46,29 @@ def test_get_available_flops(xla_available):
     ):
         assert get_available_flops(torch.device("cuda"), torch.bfloat16) is None
 
-    from torch_xla.experimental import tpu
+    for tpu_name, expected_flops in (
+        ("TPU v5e", 197e12),
+        ("TPU v5p", 459e12),
+        ("TPU v6e", 918e12),
+        ("TPU v7", 2307e12),
+    ):
+        torch_tpu_available.get_device_properties.return_value = Mock(
+            name=tpu_name, bf16_flops_per_device=expected_flops
+        )
+        assert get_available_flops(torch.device("tpu"), torch.bfloat16) == expected_flops
 
-    assert isinstance(tpu, Mock)
+    props_none = Mock(bf16_flops_per_device=None)
+    props_none.name = "TPU unknown"
+    torch_tpu_available.get_device_properties.return_value = props_none
+    with pytest.warns(match="not found for TPU 'TPU unknown'"):
+        assert get_available_flops(torch.device("tpu"), torch.bfloat16) is None
 
-    tpu.get_tpu_env.return_value = {"TYPE": "V4"}
-    flops = get_available_flops(torch.device("xla"), torch.bfloat16)
-    assert flops == 275e12
+    torch_tpu_available.get_device_properties.side_effect = RuntimeError("no supported TPU")
+    with pytest.warns(match="FLOPs cannot be determined for TPU device"):
+        assert get_available_flops(torch.device("tpu"), torch.bfloat16) is None
+    torch_tpu_available.get_device_properties.side_effect = None
 
-    tpu.get_tpu_env.return_value = {"TYPE": "V1"}
-    with pytest.warns(match="not found for TPU 'V1'"):
-        assert get_available_flops(torch.device("xla"), torch.bfloat16) is None
-
-    tpu.get_tpu_env.return_value = {"ACCELERATOR_TYPE": "v3-8"}
-    flops = get_available_flops(torch.device("xla"), torch.bfloat16)
-    assert flops == 123e12
-
-    tpu.reset_mock()
+    torch_tpu_available.reset_mock()
 
 
 @pytest.mark.parametrize(

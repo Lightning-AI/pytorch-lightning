@@ -78,12 +78,6 @@ The below table lists all relevant strategies available in Lightning with their 
    * - deepspeed
      - :class:`~lightning.pytorch.strategies.DeepSpeedStrategy`
      - Provides capabilities to run training using the DeepSpeed library, with training optimizations for large billion parameter models. :doc:`Learn more. <../advanced/model_parallel/deepspeed>`
-   * - xla
-     - :class:`~lightning.pytorch.strategies.XLAStrategy`
-     - Strategy for training on multiple TPU devices using the :func:`torch_xla.distributed.xla_multiprocessing.spawn` method. :doc:`Learn more. <../accelerators/tpu>`
-   * - single_xla
-     - :class:`~lightning.pytorch.strategies.SingleXLAStrategy`
-     - Strategy for training on a single XLA device, like TPUs. :doc:`Learn more. <../accelerators/tpu>`
 
 ----
 

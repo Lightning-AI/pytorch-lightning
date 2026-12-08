@@ -12,63 +12,32 @@ Find bottlenecks in your code (advanced)
 ************************
 Profile cloud TPU models
 ************************
-To profile TPU models use the :class:`~lightning.pytorch.profilers.xla.XLAProfiler`
+With TorchTPU (``torch_tpu``), PyTorch interfaces with TPUs through the native ``PrivateUse1`` ``"tpu"`` device backend,
+so you can profile TPU models using Lightning's :class:`~lightning.pytorch.profilers.pytorch.PyTorchProfiler`
+(or ``profiler="pytorch"``):
 
 .. code-block:: python
 
-    from lightning.pytorch.profilers import XLAProfiler
+    from lightning.pytorch import Trainer
+    from lightning.pytorch.profilers import PyTorchProfiler
 
-    profiler = XLAProfiler(port=9001)
-    trainer = Trainer(profiler=profiler)
-
-----
-
-*************************************
-Capture profiling logs in Tensorboard
-*************************************
-To capture profile logs in Tensorboard, follow these instructions:
+    profiler = PyTorchProfiler(dirpath="./tb_logs", filename="perf_logs")
+    trainer = Trainer(accelerator="tpu", profiler=profiler)
 
 ----
 
-0: Setup the required installs
-==============================
-Use this `guide <https://cloud.google.com/tpu/docs/pytorch-xla-performance-profiling-tpu-vm#tpu-vm>`_ to help you with the Cloud TPU required installations.
+************************************
+View profiling traces in TensorBoard
+************************************
+You can visualize exported profiler traces in `TensorBoard <https://www.tensorflow.org/tensorboard>`_ or Chrome tracing
+(``chrome://tracing``):
 
-----
-
-1: Start Tensorboard
-====================
-Start the `TensorBoard <https://www.tensorflow.org/tensorboard>`_ server:
+1. Start TensorBoard pointing to your trace/log directory:
 
 .. code-block:: bash
 
-    tensorboard --logdir ./tensorboard --port 9001
+    tensorboard --logdir ./tb_logs --port 9001
 
-Now open the following url on your browser
+2. Open ``http://localhost:9001/#profile`` in your browser to inspect operator execution times, device utilization, and host-device transfer bottlenecks.
 
-.. code-block:: bash
-
-    http://localhost:9001/#profile
-
-----
-
-2: Capture the profile
-======================
-Once the code you want to profile is running:
-
-1. click on the ``CAPTURE PROFILE`` button.
-2. Enter ``localhost:9001`` (default port for XLA Profiler) as the Profile Service URL.
-3. Enter the number of milliseconds for the profiling duration
-4. Click ``CAPTURE``
-
-----
-
-3: Don't stop your code
-=======================
-Make sure the code is running while you are trying to capture the traces. It will lead to better performance insights if the profiling duration is longer than the step time.
-
-----
-
-4: View the profiling logs
-==========================
-Once the capture is finished, the page will refresh and you can browse through the insights using the **Tools** dropdown at the top left
+See :ref:`profiler_intermediate` for additional :class:`~lightning.pytorch.profilers.pytorch.PyTorchProfiler` configuration options.

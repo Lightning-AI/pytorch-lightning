@@ -20,6 +20,8 @@ from lightning_utilities.core.imports import RequirementCache
 from typing_extensions import override
 
 import lightning.pytorch as pl
+from lightning.fabric.accelerators.accelerator import Accelerator
+from lightning.fabric.accelerators.tpu import _prepare_tpu_distributed_launch
 from lightning.fabric.plugins import ClusterEnvironment
 from lightning.fabric.strategies.launchers.subprocess_script import (
     _basic_subprocess_cmd,
@@ -64,6 +66,7 @@ class _SubprocessScriptLauncher(_Launcher):
     2. `MASTER_PORT`: The port number of the main node through which all processes communicate.
     3. `NODE_RANK`: The index of the node the current process is running on. Ranges from 0 to ``num_nodes - 1``.
     4. `WORLD_SIZE`: The total number of processes across all nodes, i.e., ``num_processes * num_nodes``.
+    5. `RANK`: The global rank of the process across all nodes.
 
     Arguments:
         cluster_environment: A cluster environment that provides access to world size, node rank, etc.
@@ -72,11 +75,18 @@ class _SubprocessScriptLauncher(_Launcher):
 
     """
 
-    def __init__(self, cluster_environment: ClusterEnvironment, num_processes: int, num_nodes: int) -> None:
+    def __init__(
+        self,
+        cluster_environment: ClusterEnvironment,
+        num_processes: int,
+        num_nodes: int,
+        accelerator: Optional[Accelerator] = None,
+    ) -> None:
         super().__init__()
         self.cluster_environment = cluster_environment
         self.num_processes = num_processes
         self.num_nodes = num_nodes
+        self.accelerator = accelerator
         self.procs: list[subprocess.Popen] = []  # launched child subprocesses, does not include the launcher
 
     @property
@@ -98,6 +108,7 @@ class _SubprocessScriptLauncher(_Launcher):
         """
         self.cluster_environment.validate_settings(num_devices=self.num_processes, num_nodes=self.num_nodes)
         if not self.cluster_environment.creates_processes_externally:
+            _prepare_tpu_distributed_launch(self.accelerator, self.num_processes, self.num_nodes)
             self._call_children_scripts()
             _launch_process_observer(self.procs)
 
@@ -117,17 +128,23 @@ class _SubprocessScriptLauncher(_Launcher):
         self.procs = []  # reset in case it's called twice
 
         # DDP Environment variables
+        node_rank = self.cluster_environment.node_rank()
+        local_rank = self.cluster_environment.local_rank()
         os.environ["MASTER_ADDR"] = self.cluster_environment.main_address
         os.environ["MASTER_PORT"] = str(self.cluster_environment.main_port)
 
         # allow the user to pass the node rank
-        os.environ["NODE_RANK"] = str(self.cluster_environment.node_rank())
-        os.environ["LOCAL_RANK"] = str(self.cluster_environment.local_rank())
+        os.environ["NODE_RANK"] = str(node_rank)
+        os.environ["LOCAL_RANK"] = str(local_rank)
         os.environ["WORLD_SIZE"] = f"{self.num_processes * self.num_nodes}"
+        if isinstance(node_rank, int) and isinstance(local_rank, int):
+            os.environ["RANK"] = str(node_rank * self.num_processes + local_rank)
 
         for local_rank in range(1, self.num_processes):
             env_copy = os.environ.copy()
             env_copy["LOCAL_RANK"] = f"{local_rank}"
+            if isinstance(node_rank, int):
+                env_copy["RANK"] = str(node_rank * self.num_processes + local_rank)
 
             # remove env var if global seed not set
             if os.environ.get("PL_GLOBAL_SEED") is None and "PL_GLOBAL_SEED" in env_copy:

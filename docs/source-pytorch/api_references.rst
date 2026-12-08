@@ -13,7 +13,7 @@ accelerators
     Accelerator
     CPUAccelerator
     CUDAAccelerator
-    XLAAccelerator
+    TPUAccelerator
 
 callbacks
 ---------
@@ -121,7 +121,6 @@ precision
     FSDPPrecision
     MixedPrecision
     Precision
-    XLAPrecision
     TransformerEnginePrecision
     BitsandbytesPrecision
 
@@ -142,7 +141,6 @@ environments
     MPIEnvironment
     SLURMEnvironment
     TorchElasticEnvironment
-    XLAEnvironment
 
 io
 ""
@@ -157,7 +155,6 @@ io
     AsyncCheckpointIO
     CheckpointIO
     TorchCheckpointIO
-    XLACheckpointIO
 
 
 others
@@ -188,7 +185,6 @@ profiler
     Profiler
     PyTorchProfiler
     SimpleProfiler
-    XLAProfiler
 
 trainer
 -------
@@ -218,9 +214,7 @@ strategies
     ModelParallelStrategy
     ParallelStrategy
     SingleDeviceStrategy
-    SingleDeviceXLAStrategy
     Strategy
-    XLAStrategy
 
 tuner
 -----

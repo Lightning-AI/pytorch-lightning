@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
+- Added `TPUAccelerator` to run Fabric on Cloud TPUs via TorchTPU (`torch_tpu` / PyTorch `PrivateUse1` `"tpu"` backend) with standard `SingleDeviceStrategy`, `DDPStrategy`, and `MixedPrecision` (`bf16-mixed`) ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
+
 - Added `using_sparse_model` and `sparse_cuda_acceleration_factor` parameters to `Throughput` so MFU defaults to the dense peak and opts into the sparse peak explicitly ([#21743](https://github.com/Lightning-AI/pytorch-lightning/pull/21743))
 
 - Added support for remote storage (fsspec URLs) when saving and loading distributed checkpoints with `FSDPStrategy` ([#21775](https://github.com/Lightning-AI/pytorch-lightning/pull/21775))
@@ -18,9 +20,11 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
--
+- Changed `accelerator="tpu"` to resolve to `TPUAccelerator` instead of `XLAAccelerator` ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
 
 ### Removed
+
+- **Breaking:** Removed `torch_xla` / XLA support including `XLAAccelerator`, `XLAStrategy`, `SingleDeviceXLAStrategy`, `XLAFSDPStrategy`, `XLAPrecision`, `XLAEnvironment`, and `XLACheckpointIO`. Migrate to `accelerator="tpu"` with TorchTPU (`torch_tpu`) and standard strategies (`"ddp"` / `"ddp_spawn"`) and precision (`"bf16-mixed"`) ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
 
 - Removed dead code paths for PyTorch below 2.6 ([#21870](https://github.com/Lightning-AI/pytorch-lightning/pull/21870))
 

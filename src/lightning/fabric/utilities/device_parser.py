@@ -210,9 +210,9 @@ def _select_auto_accelerator() -> str:
     """Choose the accelerator type (str) based on availability."""
     from lightning.fabric.accelerators.cuda import CUDAAccelerator
     from lightning.fabric.accelerators.mps import MPSAccelerator
-    from lightning.fabric.accelerators.xla import XLAAccelerator
+    from lightning.fabric.accelerators.tpu import TPUAccelerator
 
-    if XLAAccelerator.is_available():
+    if TPUAccelerator.is_available():
         return "tpu"
     if MPSAccelerator.is_available():
         return "mps"

@@ -25,7 +25,7 @@ Master cloud TPU training with profiling and scaling techniques.
 
 .. displayitem::
    :header: Explore advanced TPU scaling techniques
-   :description: Dive into XLA and advanced techniques to optimize TPU-powered models.
+   :description: Dive into TorchTPU and advanced techniques to optimize TPU-powered models.
    :col_css: col-md-4
    :button_link: ../accelerators/tpu_advanced.html
    :height: 180
