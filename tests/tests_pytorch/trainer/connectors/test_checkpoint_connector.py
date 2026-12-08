@@ -334,3 +334,15 @@ def test_resume_with_tuner_callback_restores_training_state(tmp_path, tuner_call
     assert probe.state == (2, 8, True, 8)
     assert trainer.global_step == 12
     assert trainer.ckpt_path == ckpt_path
+
+
+@pytest.mark.parametrize("trainer_fn", [TrainerFn.TESTING, TrainerFn.VALIDATING, TrainerFn.PREDICTING])
+def test_restore_epoch_and_step_in_non_fit_phases(tmp_path, trainer_fn):
+    """Test that current_epoch and global_step are restored when evaluating from checkpoint."""
+    trainer = Trainer(default_root_dir=tmp_path)
+    trainer.state.fn = trainer_fn
+    trainer._checkpoint_connector._loaded_checkpoint = {"epoch": 3, "global_step": 42}
+    trainer._checkpoint_connector.restore_loops()
+    assert trainer.current_epoch == 3
+    assert trainer.global_step == 42
+
