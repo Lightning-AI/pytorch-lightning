@@ -112,6 +112,27 @@ class MixedPrecision(Precision):
             scaler.unscale_(optimizer)
 
 
+def _underlying_optimizer(optimizer: Any) -> Any:
+    """Return the wrapped ``torch.optim`` optimizer.
+
+    ``LightningOptimizer`` and ``_FabricOptimizer`` replace their class with a dynamic
+    subclass whose module is Lightning's. ``__getattr__`` still forwards
+    ``_step_supports_amp_scaling``, so the module check has to see the inner optimizer.
+    """
+    seen: set[int] = set()
+    while optimizer is not None and id(optimizer) not in seen:
+        seen.add(id(optimizer))
+        module = getattr(type(optimizer), "__module__", "")
+        inner = getattr(optimizer, "_optimizer", None)
+        if inner is None or inner is optimizer:
+            break
+        if module.startswith(("lightning.fabric.wrappers", "lightning.pytorch.core.optimizer")):
+            optimizer = inner
+            continue
+        break
+    return optimizer
+
+
 def _optimizer_handles_unscaling(optimizer: Any) -> bool:
     """Determines whether a PyTorch optimizer handles unscaling gradients in the step method rather than through the
     :class:`torch.cuda.amp.GradScaler`.
@@ -120,6 +141,7 @@ def _optimizer_handles_unscaling(optimizer: Any) -> bool:
     value will only be reliable for built-in PyTorch optimizers.
 
     """
+    optimizer = _underlying_optimizer(optimizer)
     return getattr(optimizer, "_step_supports_amp_scaling", False)
 
 
@@ -128,4 +150,7 @@ def _builtin_fused_amp_optimizer(optimizer: Any) -> bool:
 
     A custom optimizer with the same flag may still call ``unscale_`` inside ``step``. Those stay on the old path.
     """
-    return _optimizer_handles_unscaling(optimizer) and type(optimizer).__module__.startswith("torch.optim")
+    optimizer = _underlying_optimizer(optimizer)
+    return getattr(optimizer, "_step_supports_amp_scaling", False) and type(optimizer).__module__.startswith(
+        "torch.optim"
+    )
