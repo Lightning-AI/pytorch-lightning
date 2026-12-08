@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 from torch.utils.data import DataLoader
 
+from lightning.pytorch.callbacks import Callback, OnExceptionCheckpoint
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset, RandomIterableDataset
 from lightning.pytorch.trainer.trainer import Trainer
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
@@ -312,6 +313,107 @@ def test_val_check_interval_unit_step_manual_optimization_multiple_steps(
 
     assert trainer.global_step == 6 * steps_per_batch
     assert model.validation_called_at_step == expected
+
+
+@pytest.mark.parametrize(
+    ("interrupt_at", "save_at_step", "expected_after_resume"),
+    [
+        # failed in the middle of the validation run after the batch that passed step 3 on its way to 4: that
+        # validation is finished on resume
+        ("validation_step", 4, [4, 6, 10]),
+        # saved after that validation finished: it doesn't run again
+        ("on_validation_end", 4, [6, 10]),
+        # saved after the first batch, which didn't step: no validation was due at step 0
+        ("on_train_batch_end", 0, [4, 6, 10]),
+    ],
+)
+def test_val_check_interval_unit_step_manual_optimization_restart(
+    tmp_path, interrupt_at, save_at_step, expected_after_resume
+):
+    """Test that resuming from a checkpoint saved during a batch restores the step-based validation check for that
+    batch, also when manual optimization passed a multiple of `val_check_interval` without landing on it."""
+
+    class FailInValidation(Exception):
+        pass
+
+    class TestModel(BoringModel):
+        def __init__(self, fail_in_validation=False):
+            super().__init__()
+            self.automatic_optimization = False
+            self.fail_in_validation = fail_in_validation
+            self.validation_called_at_step = []
+
+        def training_step(self, batch, batch_idx):
+            opt = self.optimizers()
+            loss = self.step(batch)
+            self.manual_backward(loss)
+            # no step on the first batch, then two per batch: global_step goes 0, 2, 4, 6, 8, 10
+            if self.trainer.fit_loop.total_batch_idx > 0:
+                opt.step()
+                opt.step()
+            opt.zero_grad()
+
+        def validation_step(self, batch, batch_idx):
+            if self.fail_in_validation and self.trainer.global_step == save_at_step and batch_idx == 1:
+                raise FailInValidation
+            return super().validation_step(batch, batch_idx)
+
+        def on_validation_start(self):
+            self.validation_called_at_step.append(self.trainer.global_step)
+
+    class SaveOnce(Callback):
+        def __init__(self):
+            self.saved = False
+
+        def save(self, trainer):
+            if not self.saved and trainer.global_step == save_at_step:
+                self.saved = True
+                trainer.save_checkpoint(tmp_path / "on_exception.ckpt")
+
+        def on_validation_end(self, trainer, *_):
+            if interrupt_at == "on_validation_end":
+                self.save(trainer)
+
+        def on_train_batch_end(self, trainer, *_):
+            if interrupt_at == "on_train_batch_end":
+                self.save(trainer)
+
+    trainer_kwargs = {
+        "default_root_dir": tmp_path,
+        "limit_train_batches": 6,
+        "limit_val_batches": 2,
+        "max_epochs": 1,
+        "val_check_interval": 3,
+        "val_check_interval_unit": "step",
+        "check_val_every_n_epoch": None,
+        "num_sanity_val_steps": 0,
+        "logger": False,
+        "enable_checkpointing": False,
+        "enable_progress_bar": False,
+        "enable_model_summary": False,
+    }
+    model = TestModel()
+    trainer = Trainer(**trainer_kwargs)
+    trainer.fit(model)
+    assert model.validation_called_at_step == [4, 6, 10]
+    epoch_loop = trainer.fit_loop.epoch_loop
+
+    if interrupt_at == "validation_step":
+        interrupted_trainer = Trainer(callbacks=OnExceptionCheckpoint(tmp_path), **trainer_kwargs)
+        with pytest.raises(FailInValidation):
+            interrupted_trainer.fit(TestModel(fail_in_validation=True))
+    else:
+        Trainer(callbacks=SaveOnce(), **trainer_kwargs).fit(TestModel())
+
+    resumed_model = TestModel()
+    resumed_trainer = Trainer(**trainer_kwargs)
+    resumed_trainer.fit(resumed_model, ckpt_path=tmp_path / "on_exception.ckpt")
+    resumed_epoch_loop = resumed_trainer.fit_loop.epoch_loop
+
+    assert resumed_model.validation_called_at_step == expected_after_resume
+    assert resumed_trainer.global_step == trainer.global_step
+    assert resumed_epoch_loop._batches_that_stepped == epoch_loop._batches_that_stepped
+    assert resumed_epoch_loop.val_loop.batch_progress.total == epoch_loop.val_loop.batch_progress.total
 
 
 @pytest.mark.parametrize(

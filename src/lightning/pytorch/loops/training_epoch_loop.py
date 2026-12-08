@@ -292,9 +292,9 @@ class _TrainingEpochLoop(loops._Loop):
             # fast forward progress counters to end of validation
             self.val_loop.increment_progress_to_evaluation_end()
 
-        if self._prev_global_step is None:
-            # first batch of this run. Any validation up to the current step was handled before the checkpoint was saved
-            self._prev_global_step = self.global_step
+        # the step-based validation check compares against the step this batch started at. It's saved in checkpoints,
+        # so the restart check above sees the same value as the interrupted batch did
+        self._prev_global_step = self.global_step
 
         # we are going to train first so the val loop does not need to restart
         self.val_loop.restarting = False
@@ -399,9 +399,6 @@ class _TrainingEpochLoop(loops._Loop):
             should_check_val = False
             self._skip_next_val = False
 
-        # validation doesn't change `global_step`, so record it now for the next step-based check
-        self._prev_global_step = self.global_step
-
         if should_check_val:
             # this needs to be set so the correct `trainer._active_loop` is picked
             self.trainer.validating = True
@@ -438,11 +435,13 @@ class _TrainingEpochLoop(loops._Loop):
     def on_save_checkpoint(self) -> dict:
         state_dict = super().on_save_checkpoint()
         state_dict["_batches_that_stepped"] = self._batches_that_stepped
+        state_dict["_prev_global_step"] = self._prev_global_step
         return state_dict
 
     @override
     def on_load_checkpoint(self, state_dict: dict) -> None:
         self._batches_that_stepped = state_dict.get("_batches_that_stepped", 0)
+        self._prev_global_step = state_dict.get("_prev_global_step")
 
     def _accumulated_batches_reached(self) -> bool:
         """Determine if accumulation will be finished by the end of the current batch."""
@@ -573,8 +572,8 @@ class _TrainingEpochLoop(loops._Loop):
             val_check_steps = self.trainer.val_check_batch
             assert val_check_steps is not None
             if self._prev_global_step is None:
-                # restart check on the restored batch, before any batch ran in this run
-                reached_multiple = self.global_step % val_check_steps == 0
+                # restart check with a checkpoint that doesn't have the step the restored batch started at
+                reached_multiple = self.global_step > 0 and self.global_step % val_check_steps == 0
             else:
                 reached_multiple = self.global_step // val_check_steps > self._prev_global_step // val_check_steps
             is_val_check_batch = not self._should_accumulate() and reached_multiple
