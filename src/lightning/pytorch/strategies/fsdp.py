@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
-import os
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
@@ -581,9 +580,10 @@ class FSDPStrategy(ParallelStrategy):
             _prepare_directory_checkpoint(path)
             # Drop the previous meta file before any shard is rewritten. A crash
             # between those writes must not look like a complete checkpoint.
-            metadata_path = _checkpoint_join(path, _METADATA_FILENAME)
-            if self.global_rank == 0 and os.path.isfile(metadata_path):
-                os.remove(metadata_path)
+            # ``os.path.isfile`` is false for ``s3://`` and ``gs://`` URLs, so the
+            # old meta file would stay while the shards are rewritten.
+            if self.global_rank == 0:
+                _remove_checkpoint(_checkpoint_join(path, _METADATA_FILENAME))
             self.barrier()
 
             converted_state = {"model": checkpoint.pop("state_dict")}
