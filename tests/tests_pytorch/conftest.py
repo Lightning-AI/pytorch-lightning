@@ -28,6 +28,7 @@ from tqdm import TMonitor
 
 import lightning.fabric
 import lightning.pytorch
+from lightning.fabric.accelerators.torch_tpu import _is_tpu_current_accelerator
 from lightning.fabric.plugins.environments.lightning import find_free_network_port
 from lightning.fabric.strategies.launchers.subprocess_script import _ChildProcessObserver
 from lightning.fabric.utilities.distributed import _destroy_dist_connection, _distributed_is_initialized
@@ -289,8 +290,7 @@ def mock_tpu_available(monkeypatch: pytest.MonkeyPatch, value: bool = True) -> N
         mock_torch_tpu_available(monkeypatch, num_devices=8)
     else:
         monkeypatch.setattr(torch, "tpu", None, raising=False)
-        current = torch.accelerator.current_accelerator()
-        if getattr(current, "type", None) == "tpu":
+        if _is_tpu_current_accelerator():
             monkeypatch.setattr(torch.accelerator, "current_accelerator", lambda check_available=False: None)
             monkeypatch.setattr(torch.accelerator, "is_available", lambda: False)
             monkeypatch.setattr(torch.accelerator, "device_count", lambda: 0)
@@ -339,8 +339,9 @@ def mock_torch_tpu_available(monkeypatch: pytest.MonkeyPatch, num_devices: int =
     monkeypatch.setattr(torch.accelerator, "device_count", lambda: num_devices)
     monkeypatch.setattr(torch.accelerator, "current_device_index", lambda: 0)
     monkeypatch.setattr(torch.accelerator, "set_device_index", Mock())
-    monkeypatch.setattr(torch.accelerator, "empty_cache", Mock())
-    monkeypatch.setattr(torch.accelerator, "memory_stats", Mock(return_value={}))
+    # `empty_cache` and `memory_stats` do not exist on older PyTorch versions
+    monkeypatch.setattr(torch.accelerator, "empty_cache", Mock(), raising=False)
+    monkeypatch.setattr(torch.accelerator, "memory_stats", Mock(return_value={}), raising=False)
     return tpu_mod
 
 

@@ -26,10 +26,14 @@ from lightning.fabric.utilities.exceptions import MisconfigurationException
 
 def _is_tpu_current_accelerator() -> bool:
     """Return whether PyTorch's active accelerator backend is TorchTPU (``'tpu'``)."""
-    current_acc_fn = getattr(torch.accelerator, "current_accelerator", None)
+    current_acc_fn = getattr(getattr(torch, "accelerator", None), "current_accelerator", None)
     if not callable(current_acc_fn):
         return False
-    current = current_acc_fn()
+    try:
+        current = current_acc_fn()
+    except RuntimeError:
+        # older PyTorch versions (e.g. 2.6) raise instead of returning ``None`` when no accelerator is available
+        return False
     return current is not None and current.type == "tpu"
 
 
@@ -161,7 +165,7 @@ class TorchTPUAccelerator(Accelerator):
 
         Each TorchTPU worker process binds logical device index ``0``, so multi-device runs spawn one process per
         visible TPU device and use ``torch.device("tpu", 0)`` in each worker rank.
-        
+
         """
         parsed_devices = TorchTPUAccelerator.parse_devices(devices)
         if not parsed_devices:
