@@ -28,13 +28,12 @@ from tqdm import TMonitor
 
 import lightning.fabric
 import lightning.pytorch
-from lightning.fabric.accelerators.torch_tpu import _is_tpu_current_accelerator
+from lightning.fabric.accelerators.tpu import _is_tpu_current_accelerator
 from lightning.fabric.plugins.environments.lightning import find_free_network_port
 from lightning.fabric.strategies.launchers.subprocess_script import _ChildProcessObserver
 from lightning.fabric.utilities.distributed import _destroy_dist_connection, _distributed_is_initialized
 from lightning.fabric.utilities.imports import _IS_WINDOWS
-from lightning.pytorch.accelerators import TorchTPUAccelerator
-from lightning.pytorch.trainer.connectors.signal_connector import _SignalConnector
+from lightning.pytorch.accelerators import TPUAccelerator
 from tests_pytorch import _PATH_DATASETS
 
 _REAL_TORCH_DEVICE = torch.device
@@ -163,7 +162,7 @@ def restore_signal_handlers():
     This is a safety net for tests that don't run Trainer's teardown.
 
     """
-    valid_signals = _SignalConnector._valid_signals()
+    valid_signals = signal.valid_signals()
     if not _IS_WINDOWS:
         # SIGKILL and SIGSTOP are not allowed to be modified by the user
         valid_signals -= {signal.SIGKILL, signal.SIGSTOP}
@@ -198,7 +197,7 @@ def thread_police_duuu_daaa_duuu_daaa():
     yield
     active_threads_after = set(threading.enumerate())
 
-    if TorchTPUAccelerator.is_available():
+    if TPUAccelerator.is_available():
         # Ignore the check when running TPU tests for now
         return
 

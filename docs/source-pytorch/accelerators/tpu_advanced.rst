@@ -51,6 +51,6 @@ TorchTPU
 Lightning integrates with TPUs via TorchTPU (``torch_tpu``), which registers the ``"tpu"`` device through
 PyTorch's native ``PrivateUse1`` backend.
 
-- :class:`~lightning.pytorch.accelerators.TorchTPUAccelerator` handles TPU device discovery, selection, and stats monitoring when ``accelerator="tpu"`` is configured.
+- :class:`~lightning.pytorch.accelerators.TPUAccelerator` handles TPU device discovery, selection, and stats monitoring when ``accelerator="tpu"`` is configured.
 - Standard Lightning strategies work directly on TPUs: :class:`~lightning.pytorch.strategies.SingleDeviceStrategy` for single-core execution and :class:`~lightning.pytorch.strategies.DDPStrategy` (``strategy="ddp"`` or ``strategy="ddp_spawn"``) for multi-core distributed training.
 - Use ``torch.compile`` on your model or module components alongside static input shapes to minimize compilation overhead and maximize throughput on TPUs (see :doc:`../advanced/compile`).

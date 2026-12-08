@@ -622,7 +622,7 @@ def get_available_flops(device: torch.device, dtype: Union[torch.dtype, str]) ->
         return int(dtype_to_flops[dtype])
 
     if device.type == "tpu":
-        from lightning.fabric.accelerators.torch_tpu import _is_tpu_current_accelerator
+        from lightning.fabric.accelerators.tpu import _is_tpu_current_accelerator
 
         if not _is_tpu_current_accelerator():
             rank_zero_warn(f"FLOPs cannot be determined for TPU device {device} with {dtype}")

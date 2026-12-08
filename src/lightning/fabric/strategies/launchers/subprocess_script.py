@@ -25,7 +25,7 @@ from lightning_utilities.core.imports import RequirementCache
 from typing_extensions import override
 
 from lightning.fabric.accelerators.accelerator import Accelerator
-from lightning.fabric.accelerators.torch_tpu import _prepare_tpu_distributed_launch
+from lightning.fabric.accelerators.tpu import _prepare_tpu_distributed_launch
 from lightning.fabric.plugins.environments.cluster_environment import ClusterEnvironment
 from lightning.fabric.strategies.launchers.launcher import _Launcher
 from lightning.fabric.utilities.distributed import _set_num_threads_if_needed

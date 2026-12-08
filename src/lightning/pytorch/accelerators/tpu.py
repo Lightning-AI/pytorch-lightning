@@ -17,10 +17,10 @@ import torch
 from typing_extensions import override
 
 from lightning.fabric.accelerators.registry import _AcceleratorRegistry
-from lightning.fabric.accelerators.torch_tpu import (
-    TorchTPUAccelerator as FabricTorchTPUAccelerator,
+from lightning.fabric.accelerators.tpu import (
+    TPUAccelerator as FabricTPUAccelerator,
 )
-from lightning.fabric.accelerators.torch_tpu import (
+from lightning.fabric.accelerators.tpu import (
     _is_tpu_current_accelerator,
 )
 from lightning.fabric.utilities.types import _DEVICE
@@ -28,7 +28,7 @@ from lightning.pytorch.accelerators.accelerator import Accelerator
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 
 
-class TorchTPUAccelerator(Accelerator, FabricTorchTPUAccelerator):
+class TPUAccelerator(Accelerator, FabricTPUAccelerator):
     """Accelerator for Cloud TPU devices via TorchTPU (PyTorch ``PrivateUse1`` ``'tpu'`` backend)."""
 
     @override
@@ -46,7 +46,9 @@ class TorchTPUAccelerator(Accelerator, FabricTorchTPUAccelerator):
     def get_device_stats(self, device: _DEVICE) -> dict[str, Any]:
         """Gets memory statistics for the active TorchTPU device via ``torch.accelerator.memory_stats``."""
         if _is_tpu_current_accelerator():
-            return dict(torch.accelerator.memory_stats(device))
+            memory_stats = getattr(torch.accelerator, "memory_stats", None)
+            if callable(memory_stats):
+                return dict(memory_stats(device))
         return {}
 
     @staticmethod

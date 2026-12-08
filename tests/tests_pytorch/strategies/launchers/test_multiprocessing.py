@@ -22,6 +22,7 @@ from torch.multiprocessing.spawn import ProcessContext
 
 from lightning.fabric.plugins.environments import ClusterEnvironment, LightningEnvironment
 from lightning.pytorch import Trainer
+from lightning.pytorch.accelerators import CPUAccelerator, TPUAccelerator
 from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.strategies import DDPStrategy
 from lightning.pytorch.strategies.launchers.multiprocessing import _GlobalStateSnapshot, _MultiProcessingLauncher
@@ -261,8 +262,9 @@ def test_fit_twice_raises(mps_count_0):
         trainer.fit(model)
 
 
-def test_wrapping_function_exports_distributed_env_vars():
+def test_wrapping_function_exports_distributed_env_vars_for_tpu():
     strategy = Mock()
+    strategy.accelerator = TPUAccelerator()
     strategy.num_processes = 4
     strategy.num_nodes = 2
     strategy.cluster_environment.node_rank.return_value = 1
@@ -288,4 +290,42 @@ def test_wrapping_function_exports_distributed_env_vars():
         "LOCAL_RANK": "2",
         "WORLD_SIZE": "8",
         "RANK": "6",
+    }
+
+
+def test_wrapping_function_preserves_cluster_env_vars_for_non_tpu():
+    strategy = Mock()
+    strategy.accelerator = CPUAccelerator()
+    strategy.num_processes = 1
+    strategy.num_nodes = 1
+    strategy.cluster_environment.node_rank.return_value = 0
+    strategy.cluster_environment.main_address = "127.0.0.1"
+    strategy.cluster_environment.main_port = 29500
+    launcher = _MultiProcessingLauncher(strategy=strategy, start_method="spawn")
+
+    observed_env = {}
+
+    def fn():
+        for key in ("MASTER_ADDR", "MASTER_PORT", "NODE_RANK", "LOCAL_RANK", "WORLD_SIZE", "RANK"):
+            observed_env[key] = os.environ.get(key)
+        return "ok"
+
+    existing_env = {
+        "MASTER_ADDR": "10.0.0.9",
+        "MASTER_PORT": "29400",
+        "NODE_RANK": "1",
+        "WORLD_SIZE": "2",
+        "RANK": "1",
+    }
+    return_queue = Mock()
+    with mock.patch.dict("os.environ", existing_env, clear=True):
+        launcher._wrapping_function(0, None, fn, (), {}, return_queue)
+
+    assert observed_env == {
+        "MASTER_ADDR": "10.0.0.9",
+        "MASTER_PORT": "29400",
+        "NODE_RANK": "1",
+        "LOCAL_RANK": "0",
+        "WORLD_SIZE": "2",
+        "RANK": "1",
     }

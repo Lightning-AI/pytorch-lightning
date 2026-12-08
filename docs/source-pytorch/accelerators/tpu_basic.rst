@@ -14,9 +14,9 @@ TPU training (Basic)
     :muted:
 
 Lightning supports running on TPUs via TorchTPU (``torch_tpu``), which integrates PyTorch's native
-``PrivateUse1`` ``"tpu"`` device backend through :class:`~lightning.pytorch.accelerators.TorchTPUAccelerator`.
+``"tpu"`` device backend through :class:`~lightning.pytorch.accelerators.TPUAccelerator`.
 At this moment, TPUs are available on Google Cloud (GCP), Google Colab and Kaggle Environments.
-For more information on TPUs `watch this video <https://www.youtube.com/watch?v=kPMpmcl_Pyw>`_.
+For more information on TPUs `watch this video <https://youtu.be/u4n558Ul6w0>`_.
 
 ----------------
 
@@ -69,7 +69,11 @@ To use a TPU on Colab, follow these steps:
 
 3. Click Runtime > Change runtime type, and select Python 3 with a TPU runtime.
 
-4. Install ``torch_tpu`` (TorchTPU) in your environment so PyTorch can interface with the TPU via its native ``PrivateUse1`` ``"tpu"`` device backend.
+4. Install ``torch_tpu`` so PyTorch can use the TPU as a ``"tpu"`` device.
+
+   .. code-block:: bash
+
+       !pip install torch_tpu --extra-index-url https://download.pytorch.org/whl/cpu
 
 5. Once the above is done, install PyTorch Lightning.
 

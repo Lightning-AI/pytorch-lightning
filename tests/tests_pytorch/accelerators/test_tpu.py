@@ -24,7 +24,7 @@ from torch import nn
 
 from lightning.fabric.utilities.imports import _IS_WINDOWS
 from lightning.pytorch import Trainer
-from lightning.pytorch.accelerators import AcceleratorRegistry, CPUAccelerator, TorchTPUAccelerator
+from lightning.pytorch.accelerators import AcceleratorRegistry, CPUAccelerator, TPUAccelerator
 from lightning.pytorch.core.saving import _default_map_location
 from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.plugins import MixedPrecision
@@ -40,12 +40,12 @@ from tests_pytorch.trainer.optimization.test_manual_optimization import assert_e
 def test_pytorch_torch_tpu_registry_entry():
     available = AcceleratorRegistry.available_accelerators()
     assert {"cpu", "cuda", "mps", "tpu"}.issubset(available)
-    assert AcceleratorRegistry["tpu"]["accelerator"] is TorchTPUAccelerator
-    assert isinstance(AcceleratorRegistry.get("tpu"), TorchTPUAccelerator)
+    assert AcceleratorRegistry["tpu"]["accelerator"] is TPUAccelerator
+    assert isinstance(AcceleratorRegistry.get("tpu"), TPUAccelerator)
 
 
-def test_pytorch_torch_tpu_setup_device_and_stats(torch_tpu_available):
-    acc = TorchTPUAccelerator()
+def test_pytorch_torch_tpu_setup_device_and_stats(monkeypatch, torch_tpu_available):
+    acc = TPUAccelerator()
     with pytest.raises(MisconfigurationException, match="Device should be TPU"):
         acc.setup_device(torch.device("cpu"))
 
@@ -57,15 +57,18 @@ def test_pytorch_torch_tpu_setup_device_and_stats(torch_tpu_available):
     assert acc.get_device_stats(device) == {"allocated_bytes.all.current": 1024}
     torch.accelerator.memory_stats.assert_called_once_with(device)
 
+    monkeypatch.delattr(torch.accelerator, "memory_stats", raising=False)
+    assert acc.get_device_stats(device) == {}
+
 
 def test_trainer_uses_torchtpu_for_tpu_and_auto(torch_tpu_available, cuda_count_0, mps_count_0):
     trainer_auto = Trainer(accelerator="auto", devices=1)
-    assert isinstance(trainer_auto.accelerator, TorchTPUAccelerator)
+    assert isinstance(trainer_auto.accelerator, TPUAccelerator)
     assert isinstance(trainer_auto.strategy, SingleDeviceStrategy)
     assert trainer_auto.strategy.root_device == torch.device("tpu", 0)
 
     trainer_ddp = Trainer(accelerator="tpu", devices=4)
-    assert isinstance(trainer_ddp.accelerator, TorchTPUAccelerator)
+    assert isinstance(trainer_ddp.accelerator, TPUAccelerator)
     assert isinstance(trainer_ddp.strategy, DDPStrategy)
     assert trainer_ddp.strategy.parallel_devices == [torch.device("tpu", 0)] * 4
 
@@ -84,7 +87,7 @@ def test_trainer_torchtpu_torchelastic_selects_ddp(
     monkeypatch.setenv("MASTER_PORT", "29500")
 
     trainer = Trainer(accelerator="tpu", devices=devices)
-    assert isinstance(trainer.accelerator, TorchTPUAccelerator)
+    assert isinstance(trainer.accelerator, TPUAccelerator)
     assert isinstance(trainer.strategy, DDPStrategy)
     assert trainer.strategy.parallel_devices == [torch.device("tpu", 0)] * 4
 
@@ -108,7 +111,7 @@ def test_trainer_torchtpu_mixed_precision_strategy_and_device_info(
 
 def test_pytorch_ddp_setup_model_skips_cuda_streams_and_device_ids_for_tpu(monkeypatch, torch_tpu_available):
     strategy = DDPStrategy(
-        accelerator=TorchTPUAccelerator(),
+        accelerator=TPUAccelerator(),
         parallel_devices=[torch.device("tpu", 0), torch.device("tpu", 0)],
     )
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", mock.Mock(side_effect=AssertionError("CUDA called")))
@@ -120,18 +123,18 @@ def test_pytorch_ddp_setup_model_skips_cuda_streams_and_device_ids_for_tpu(monke
 
 
 def test_default_map_location_maps_tpu_to_cpu_when_unavailable(monkeypatch):
-    monkeypatch.setattr(TorchTPUAccelerator, "is_available", staticmethod(lambda: False))
+    monkeypatch.setattr(TPUAccelerator, "is_available", staticmethod(lambda: False))
     storage = mock.Mock()
     storage.cpu.return_value = "cpu_storage"
     assert _default_map_location(storage, "tpu:0") == "cpu_storage"
 
-    monkeypatch.setattr(TorchTPUAccelerator, "is_available", staticmethod(lambda: True))
+    monkeypatch.setattr(TPUAccelerator, "is_available", staticmethod(lambda: True))
     assert _default_map_location(storage, "tpu:0") is None
 
 
 @RunIf(skip_windows=True)
 def test_accelerator_cpu_when_tpu_available(torch_tpu_available):
-    assert TorchTPUAccelerator.is_available()
+    assert TPUAccelerator.is_available()
     trainer = Trainer(accelerator="cpu", devices=8)
     assert isinstance(trainer.accelerator, CPUAccelerator)
 
@@ -139,10 +142,10 @@ def test_accelerator_cpu_when_tpu_available(torch_tpu_available):
 @RunIf(skip_windows=True)
 @pytest.mark.parametrize(("accelerator", "devices"), [("auto", 8), ("auto", "auto"), ("tpu", "auto")])
 def test_accelerator_tpu_auto_and_devices(accelerator, devices, torch_tpu_available, cuda_count_0, mps_count_0):
-    assert TorchTPUAccelerator.is_available()
+    assert TPUAccelerator.is_available()
 
     trainer = Trainer(accelerator=accelerator, devices=devices)
-    assert isinstance(trainer.accelerator, TorchTPUAccelerator)
+    assert isinstance(trainer.accelerator, TPUAccelerator)
     assert isinstance(trainer.strategy, DDPStrategy)
     assert trainer.strategy.parallel_devices is not None
     assert len(trainer.strategy.parallel_devices) == 8

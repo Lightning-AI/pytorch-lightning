@@ -35,7 +35,7 @@ from lightning.pytorch.accelerators import AcceleratorRegistry
 from lightning.pytorch.accelerators.accelerator import Accelerator
 from lightning.pytorch.accelerators.cuda import CUDAAccelerator
 from lightning.pytorch.accelerators.mps import MPSAccelerator
-from lightning.pytorch.accelerators.torch_tpu import TorchTPUAccelerator
+from lightning.pytorch.accelerators.tpu import TPUAccelerator
 from lightning.pytorch.plugins import (
     _PLUGIN_INPUT,
     BitsandbytesPrecision,
@@ -376,7 +376,7 @@ class _AcceleratorConnector:
             return
         if (
             _IS_INTERACTIVE
-            and isinstance(self.accelerator, (CUDAAccelerator, TorchTPUAccelerator))
+            and isinstance(self.accelerator, (CUDAAccelerator, TPUAccelerator))
             and self.accelerator.auto_device_count() > 1
         ):
             self._devices_flag = 1
@@ -410,7 +410,7 @@ class _AcceleratorConnector:
         if self._num_nodes_flag > 1:
             return "ddp"
         if len(self._parallel_devices) <= 1:
-            if isinstance(self.accelerator, (CUDAAccelerator, MPSAccelerator, TorchTPUAccelerator)) or (
+            if isinstance(self.accelerator, (CUDAAccelerator, MPSAccelerator, TPUAccelerator)) or (
                 isinstance(self._accelerator_flag, str) and self._accelerator_flag in ("cuda", "gpu", "mps", "tpu")
             ):
                 device = _determine_root_gpu_device(self._parallel_devices)
@@ -419,7 +419,7 @@ class _AcceleratorConnector:
             # TODO: lazy initialized device, then here could be self._strategy_flag = "single_device"
             return SingleDeviceStrategy(device=device)  # type: ignore
         if len(self._parallel_devices) > 1 and _IS_INTERACTIVE:
-            return "ddp_spawn" if isinstance(self.accelerator, TorchTPUAccelerator) else "ddp_fork"
+            return "ddp_spawn" if isinstance(self.accelerator, TPUAccelerator) else "ddp_fork"
         return "ddp"
 
     def _check_strategy_and_fallback(self) -> None:
@@ -442,7 +442,7 @@ class _AcceleratorConnector:
                 f"You selected `Trainer(strategy='{strategy_flag}')` but process forking is not supported on this"
                 f" platform. We recommend `Trainer(strategy='ddp_spawn')` instead."
             )
-        if isinstance(self.accelerator, TorchTPUAccelerator) and (
+        if isinstance(self.accelerator, TPUAccelerator) and (
             strategy_flag.startswith("deepspeed") or isinstance(self._strategy_flag, DeepSpeedStrategy)
         ):
             raise MisconfigurationException("DeepSpeed is not supported on TPU. Use `strategy='ddp'` instead.")
@@ -489,7 +489,7 @@ class _AcceleratorConnector:
             rank_zero_info(
                 f"Using {'16bit' if self._precision_flag == '16-mixed' else 'bfloat16'} Automatic Mixed Precision (AMP)"
             )
-            if isinstance(self.accelerator, TorchTPUAccelerator):
+            if isinstance(self.accelerator, TPUAccelerator):
                 device = "tpu"
             elif self._accelerator_flag in ("cpu", "mps"):
                 device = self._accelerator_flag
@@ -505,7 +505,7 @@ class _AcceleratorConnector:
             self.accelerator, CUDAAccelerator
         ):
             raise RuntimeError("Bitsandbytes is only supported on CUDA GPUs.")
-        if self._precision_flag == "16-mixed" and isinstance(self.accelerator, TorchTPUAccelerator):
+        if self._precision_flag == "16-mixed" and isinstance(self.accelerator, TPUAccelerator):
             raise MisconfigurationException(
                 "Automatic Mixed Precision with float16 (`precision='16-mixed'`) is not supported on TPU because "
                 "`GradScaler` operations are unavailable in TorchTPU. Use `precision='bf16-mixed'` instead."
@@ -545,7 +545,7 @@ class _AcceleratorConnector:
         self.strategy._configure_launcher()
 
         if _IS_INTERACTIVE and self.strategy.launcher and not self.strategy.launcher.is_interactive_compatible:
-            if isinstance(self.accelerator, TorchTPUAccelerator):
+            if isinstance(self.accelerator, TPUAccelerator):
                 raise MisconfigurationException(
                     f"`Trainer(strategy={self._strategy_flag!r})` is not compatible with an interactive"
                     " environment on TPU. Run multi-device TPU code as a script (e.g., via `torchrun`), or use"

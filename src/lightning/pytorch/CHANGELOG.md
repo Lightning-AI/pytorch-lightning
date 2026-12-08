@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
-- Added `TorchTPUAccelerator` to run PyTorch Lightning on Cloud TPUs via TorchTPU (`torch_tpu` / PyTorch `PrivateUse1` `"tpu"` backend) ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
+- Added `TPUAccelerator` to run PyTorch Lightning on Cloud TPUs via TorchTPU (`torch_tpu` / PyTorch `PrivateUse1` `"tpu"` backend) ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
 
 - Added `suggest_integrations` flag to `Trainer` to control whether optional integration suggestions (e.g., litmodels, litlogger) are shown in logs ([#21632](https://github.com/Lightning-AI/pytorch-lightning/pull/21632))
 
@@ -30,7 +30,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
-- Changed `accelerator="tpu"` to resolve to `TorchTPUAccelerator` instead of `XLAAccelerator` ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
+- Changed `accelerator="tpu"` to resolve to `TPUAccelerator` instead of `XLAAccelerator` ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
 
 - Changed the `dirpath` argument of `lightning.pytorch.profilers` profilers to accept `str | os.PathLike[str]` instead of `str | pathlib.Path` ([#21871](https://github.com/Lightning-AI/pytorch-lightning/pull/21871))
 

@@ -26,7 +26,7 @@ from torch.nn import Module
 from typing_extensions import override
 
 from lightning.fabric.accelerators.cpu import CPUAccelerator
-from lightning.fabric.accelerators.torch_tpu import _prepare_tpu_distributed_launch
+from lightning.fabric.accelerators.tpu import TPUAccelerator, _prepare_tpu_distributed_launch
 from lightning.fabric.strategies.launchers.launcher import _Launcher
 from lightning.fabric.utilities.apply_func import move_data_to_device
 from lightning.fabric.utilities.distributed import _set_num_threads_if_needed
@@ -155,19 +155,20 @@ class _MultiProcessingLauncher(_Launcher):
         return_queue: SimpleQueue,
         global_states: Optional["_GlobalStateSnapshot"] = None,
     ) -> None:
-        # Export distributed rank/rendezvous env vars before restoring globals or running user code so backends
-        # such as TorchTPU see the complete distributed topology prior to runtime initialization.
-        cluster_env = self._strategy.cluster_environment
-        num_processes = self._strategy.num_processes
-        num_nodes = getattr(self._strategy, "num_nodes", 1)
-        node_rank = cluster_env.node_rank() if cluster_env is not None else 0
-        if cluster_env is not None:
-            os.environ["MASTER_ADDR"] = str(cluster_env.main_address)
-            os.environ["MASTER_PORT"] = str(cluster_env.main_port)
-        os.environ["NODE_RANK"] = str(node_rank)
-        os.environ["LOCAL_RANK"] = str(process_idx)
-        os.environ["WORLD_SIZE"] = str(num_processes * num_nodes)
-        os.environ["RANK"] = str((node_rank if isinstance(node_rank, int) else 0) * num_processes + process_idx)
+        if isinstance(self._strategy.accelerator, TPUAccelerator):
+            # Export distributed rank/rendezvous env vars before restoring globals or running user code so TorchTPU
+            # sees the complete distributed topology prior to runtime initialization.
+            cluster_env = self._strategy.cluster_environment
+            num_processes = self._strategy.num_processes
+            num_nodes = getattr(self._strategy, "num_nodes", 1)
+            node_rank = cluster_env.node_rank() if cluster_env is not None else 0
+            if cluster_env is not None:
+                os.environ["MASTER_ADDR"] = str(cluster_env.main_address)
+                os.environ["MASTER_PORT"] = str(cluster_env.main_port)
+            os.environ["NODE_RANK"] = str(node_rank)
+            os.environ["LOCAL_RANK"] = str(process_idx)
+            os.environ["WORLD_SIZE"] = str(num_processes * num_nodes)
+            os.environ["RANK"] = str((node_rank if isinstance(node_rank, int) else 0) * num_processes + process_idx)
 
         if global_states:
             global_states.restore()
@@ -176,6 +177,7 @@ class _MultiProcessingLauncher(_Launcher):
 
         _set_num_threads_if_needed(num_processes=self._strategy.num_processes)
 
+        os.environ["LOCAL_RANK"] = str(process_idx)
         results = function(*args, **kwargs)
 
         if process_idx == 0:

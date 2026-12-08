@@ -22,8 +22,8 @@ from unittest.mock import Mock
 import pytest
 import torch.distributed
 
-from lightning.fabric.accelerators import TorchTPUAccelerator
-from lightning.fabric.accelerators.torch_tpu import _is_tpu_current_accelerator
+from lightning.fabric.accelerators import TPUAccelerator
+from lightning.fabric.accelerators.tpu import _is_tpu_current_accelerator
 from lightning.fabric.strategies.launchers.subprocess_script import _ChildProcessObserver
 from lightning.fabric.utilities.distributed import _destroy_dist_connection
 
@@ -138,7 +138,7 @@ def thread_police_duuu_daaa_duuu_daaa():
     yield
     active_threads_after = set(threading.enumerate())
 
-    if TorchTPUAccelerator.is_available():
+    if TPUAccelerator.is_available():
         # Ignore the check when running TPU tests for now
         return
 

@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Added
 
-- Added `TorchTPUAccelerator` to run Fabric on Cloud TPUs via TorchTPU (`torch_tpu` / PyTorch `PrivateUse1` `"tpu"` backend) with standard `SingleDeviceStrategy`, `DDPStrategy`, and `MixedPrecision` (`bf16-mixed`) ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
+- Added `TPUAccelerator` to run Fabric on Cloud TPUs via TorchTPU (`torch_tpu` / PyTorch `PrivateUse1` `"tpu"` backend) with standard `SingleDeviceStrategy`, `DDPStrategy`, and `MixedPrecision` (`bf16-mixed`) ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
 
 - Added `using_sparse_model` and `sparse_cuda_acceleration_factor` parameters to `Throughput` so MFU defaults to the dense peak and opts into the sparse peak explicitly ([#21743](https://github.com/Lightning-AI/pytorch-lightning/pull/21743))
 
@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
-- Changed `accelerator="tpu"` to resolve to `TorchTPUAccelerator` instead of `XLAAccelerator` ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
+- Changed `accelerator="tpu"` to resolve to `TPUAccelerator` instead of `XLAAccelerator` ([#22305](https://github.com/Lightning-AI/pytorch-lightning/pull/22305))
 
 ### Removed
 

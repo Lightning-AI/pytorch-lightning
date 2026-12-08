@@ -391,7 +391,7 @@ nitpick_ignore = [
     ("py:class", "jsonargparse.core.ArgumentParser"),
     ("py:class", "jsonargparse.namespace.Namespace"),
     ("py:class", "transformer_engine.common.recipe.DelayedScaling"),
-    ("py:class", "lightning.fabric.accelerators.torch_tpu.TorchTPUAccelerator"),
+    ("py:class", "lightning.fabric.accelerators.tpu.TPUAccelerator"),
     ("py:class", "lightning.fabric.loggers.csv_logs._ExperimentWriter"),
     ("py:class", "lightning.fabric.loggers.logger._DummyExperiment"),
     ("py:class", "lightning.fabric.plugins.precision.transformer_engine.TransformerEnginePrecision"),

@@ -13,7 +13,7 @@ accelerators
     Accelerator
     CPUAccelerator
     CUDAAccelerator
-    TorchTPUAccelerator
+    TPUAccelerator
 
 callbacks
 ---------

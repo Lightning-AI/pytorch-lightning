@@ -18,7 +18,7 @@ pip3 list
 
 echo "--- Sanity check TPU availability ---"
 python3 -c "import torch, torch_tpu; print(torch_tpu, torch.accelerator.current_accelerator())"
-python3 -c "from lightning.fabric.accelerators import TorchTPUAccelerator; assert TorchTPUAccelerator.is_available()"
+python3 -c "from lightning.fabric.accelerators import TPUAccelerator; assert TPUAccelerator.is_available()"
 echo "Sanity check passed!"
 
 echo "--- Running Fabric tests ---"

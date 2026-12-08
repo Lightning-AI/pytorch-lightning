@@ -18,7 +18,7 @@ from typing import Optional, Union
 
 import lightning.pytorch as pl
 from lightning.fabric.utilities.warnings import PossibleUserWarning
-from lightning.pytorch.accelerators import CUDAAccelerator, MPSAccelerator, TorchTPUAccelerator
+from lightning.pytorch.accelerators import CUDAAccelerator, MPSAccelerator, TPUAccelerator
 from lightning.pytorch.loggers.logger import DummyLogger
 from lightning.pytorch.profilers import (
     AdvancedProfiler,
@@ -161,8 +161,8 @@ def _log_device_info(trainer: "pl.Trainer") -> None:
     gpu_used = isinstance(trainer.accelerator, (CUDAAccelerator, MPSAccelerator))
     rank_zero_info(f"GPU available: {gpu_available}{gpu_type}, used: {gpu_used}")
 
-    tpu_available = TorchTPUAccelerator.is_available()
-    num_tpu_cores = trainer.num_devices if isinstance(trainer.accelerator, TorchTPUAccelerator) else 0
+    tpu_available = TPUAccelerator.is_available()
+    num_tpu_cores = trainer.num_devices if isinstance(trainer.accelerator, TPUAccelerator) else 0
     rank_zero_info(f"TPU available: {tpu_available}, using: {num_tpu_cores} TPU cores")
 
     if (
@@ -176,7 +176,7 @@ def _log_device_info(trainer: "pl.Trainer") -> None:
             category=PossibleUserWarning,
         )
 
-    if tpu_available and not isinstance(trainer.accelerator, TorchTPUAccelerator):
+    if tpu_available and not isinstance(trainer.accelerator, TPUAccelerator):
         rank_zero_warn("TPU available but not used. You can set it by doing `Trainer(accelerator='tpu')`.")
 
 

@@ -22,7 +22,7 @@ from torch.utils.data import DataLoader
 import tests_pytorch.helpers.pipelines as tpipes
 from lightning.fabric.plugins.environments import LightningEnvironment
 from lightning.pytorch import Trainer
-from lightning.pytorch.accelerators import TorchTPUAccelerator
+from lightning.pytorch.accelerators import TPUAccelerator
 from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset
 from lightning.pytorch.strategies import DDPStrategy
@@ -234,10 +234,10 @@ def test_tpu_invalid_devices_value(devices, tpu_available):
         Trainer(accelerator="tpu", devices=devices)
 
 
-@pytest.mark.skipif(TorchTPUAccelerator.is_available(), reason="test requires missing TPU")
+@pytest.mark.skipif(TPUAccelerator.is_available(), reason="test requires missing TPU")
 def test_exception_when_no_tpu_found():
     """Test if exception is thrown when TPU devices are not available."""
-    with pytest.raises(MisconfigurationException, match="`TorchTPUAccelerator` can not run on your system"):
+    with pytest.raises(MisconfigurationException, match="`TPUAccelerator` can not run on your system"):
         Trainer(accelerator="tpu", devices=8)
 
 
@@ -246,13 +246,13 @@ def test_exception_when_no_tpu_found():
 @mock.patch.dict(os.environ, os.environ.copy(), clear=True)
 def test_accelerator_set_when_using_tpu(devices):
     """Test if the accelerator is set to `tpu` when devices is not None."""
-    assert isinstance(Trainer(accelerator="tpu", devices=devices).accelerator, TorchTPUAccelerator)
+    assert isinstance(Trainer(accelerator="tpu", devices=devices).accelerator, TPUAccelerator)
 
 
 @pytest.mark.parametrize("devices", [1, 4, [0]])
 def test_accelerator_set_when_using_tpu_mocked(devices, tpu_available):
     """Test if the accelerator is set to `tpu` for single and multi-device counts under mocks."""
-    assert isinstance(Trainer(accelerator="tpu", devices=devices).accelerator, TorchTPUAccelerator)
+    assert isinstance(Trainer(accelerator="tpu", devices=devices).accelerator, TPUAccelerator)
 
 
 @RunIf(tpu=True, standalone=True)
@@ -281,10 +281,10 @@ def wrap_launch_function(fn, strategy, *args, **kwargs):
 
 
 def tpu_launch(fn):
-    accelerator = TorchTPUAccelerator()
+    accelerator = TPUAccelerator()
     strategy = DDPStrategy(
         accelerator=accelerator,
-        parallel_devices=TorchTPUAccelerator.get_parallel_devices(TorchTPUAccelerator.auto_device_count()),
+        parallel_devices=TPUAccelerator.get_parallel_devices(TPUAccelerator.auto_device_count()),
         cluster_environment=LightningEnvironment(),
         start_method="spawn",
     )
@@ -312,4 +312,4 @@ def test_tpu_sync_dist():
 def test_device_type_when_tpu_strategy_passed(tmp_path):
     trainer = Trainer(default_root_dir=tmp_path, strategy=DDPStrategy(), accelerator="tpu", devices="auto")
     assert isinstance(trainer.strategy, DDPStrategy)
-    assert isinstance(trainer.accelerator, TorchTPUAccelerator)
+    assert isinstance(trainer.accelerator, TPUAccelerator)

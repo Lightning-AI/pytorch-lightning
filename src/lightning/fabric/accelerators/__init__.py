@@ -17,7 +17,7 @@ from lightning.fabric.accelerators.cpu import CPUAccelerator  # noqa: F401
 from lightning.fabric.accelerators.cuda import CUDAAccelerator, find_usable_cuda_devices  # noqa: F401
 from lightning.fabric.accelerators.mps import MPSAccelerator  # noqa: F401
 from lightning.fabric.accelerators.registry import _AcceleratorRegistry
-from lightning.fabric.accelerators.torch_tpu import TorchTPUAccelerator  # noqa: F401
+from lightning.fabric.accelerators.tpu import TPUAccelerator  # noqa: F401
 from lightning.fabric.utilities.registry import _register_classes
 
 ACCELERATOR_REGISTRY = _AcceleratorRegistry()

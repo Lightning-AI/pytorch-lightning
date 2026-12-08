@@ -39,7 +39,7 @@ def _is_tpu_current_accelerator() -> bool:
 
 def _prepare_tpu_distributed_launch(accelerator: Optional[Accelerator], num_processes: int, num_nodes: int = 1) -> None:
     """Populate TorchTPU's parent-process launch environment before worker processes start."""
-    if not isinstance(accelerator, TorchTPUAccelerator) or num_processes * num_nodes <= 1:
+    if not isinstance(accelerator, TPUAccelerator) or num_processes * num_nodes <= 1:
         return
     if not _is_tpu_current_accelerator():
         return
@@ -52,7 +52,7 @@ def _prepare_tpu_distributed_launch(accelerator: Optional[Accelerator], num_proc
         set_launch_env(nproc_per_node=num_processes, nnodes=num_nodes if num_nodes > 1 else None)
 
 
-def _parse_torch_tpu_devices_str(devices: str) -> Union[int, list[int]]:
+def _parse_tpu_devices_str(devices: str) -> Union[int, list[int]]:
     stripped = devices.strip()
     if stripped == "-1":
         return -1
@@ -70,7 +70,7 @@ def _parse_torch_tpu_devices_str(devices: str) -> Union[int, list[int]]:
         raise ValueError(f"Could not parse the selected TPU devices: {devices!r}") from ex
 
 
-def _validate_torch_tpu_device_count(count: int, available_count: int) -> None:
+def _validate_tpu_device_count(count: int, available_count: int) -> None:
     if available_count == 0:
         raise MisconfigurationException("TPUs requested but none are available.")
     if count < -1:
@@ -81,7 +81,7 @@ def _validate_torch_tpu_device_count(count: int, available_count: int) -> None:
         )
 
 
-def _validate_torch_tpu_device_list(device_ids: list[int], available_count: int) -> None:
+def _validate_tpu_device_list(device_ids: list[int], available_count: int) -> None:
     if available_count == 0:
         raise MisconfigurationException("TPUs requested but none are available.")
     if len(device_ids) != len(set(device_ids)):
@@ -106,7 +106,7 @@ def _is_torchelastic_worker(available_count: int) -> bool:
     return available_count == 1 and torch.distributed.is_available() and torch.distributed.is_torchelastic_launched()
 
 
-class TorchTPUAccelerator(Accelerator):
+class TPUAccelerator(Accelerator):
     """Accelerator for Cloud TPU devices via TorchTPU (PyTorch ``PrivateUse1`` ``'tpu'`` backend)."""
 
     @override
@@ -124,7 +124,9 @@ class TorchTPUAccelerator(Accelerator):
     @override
     def teardown(self) -> None:
         if _is_tpu_current_accelerator():
-            torch.accelerator.empty_cache()
+            empty_cache = getattr(torch.accelerator, "empty_cache", None)
+            if callable(empty_cache):
+                empty_cache()
 
     @staticmethod
     @override
@@ -140,22 +142,22 @@ class TorchTPUAccelerator(Accelerator):
 
         normalized: Union[int, Sequence[int]]
         if isinstance(devices, str):
-            normalized = _parse_torch_tpu_devices_str(devices)
+            normalized = _parse_tpu_devices_str(devices)
             if normalized == 0:
                 return None
         else:
             normalized = devices
 
-        available_count = TorchTPUAccelerator.auto_device_count()
+        available_count = TPUAccelerator.auto_device_count()
         if isinstance(normalized, int):
-            _validate_torch_tpu_device_count(normalized, available_count)
+            _validate_tpu_device_count(normalized, available_count)
             count = available_count if normalized == -1 else normalized
             return list(range(count))
 
         device_list = list(normalized)
         if not device_list:
             return None
-        _validate_torch_tpu_device_list(device_list, available_count)
+        _validate_tpu_device_list(device_list, available_count)
         return device_list
 
     @staticmethod
@@ -167,7 +169,7 @@ class TorchTPUAccelerator(Accelerator):
         visible TPU device and use ``torch.device("tpu", 0)`` in each worker rank.
 
         """
-        parsed_devices = TorchTPUAccelerator.parse_devices(devices)
+        parsed_devices = TPUAccelerator.parse_devices(devices)
         if not parsed_devices:
             raise ValueError(f"`devices` cannot be {devices!r} for TorchTPU.")
         return [torch.device("tpu", 0) for _ in parsed_devices]
@@ -206,7 +208,7 @@ class TorchTPUAccelerator(Accelerator):
     @classmethod
     @override
     def register_accelerators(cls, accelerator_registry: _AcceleratorRegistry) -> None:
-        # Allow overwriting an existing "tpu" entry when both Fabric and PyTorch register `TorchTPUAccelerator`.
+        # Allow overwriting an existing "tpu" entry when both Fabric and PyTorch register `TPUAccelerator`.
         accelerator_registry.register(
             cls.name(),
             cls,

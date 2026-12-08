@@ -136,11 +136,6 @@ class _SignalConnector:
             self._register_signal(signum, handlers)
 
     @staticmethod
-    def _valid_signals() -> set[signal.Signals]:
-        """Returns all valid signals supported on the current platform."""
-        return signal.valid_signals()
-
-    @staticmethod
     def _has_already_handler(signum: _SIGNUM) -> bool:
         return signal.getsignal(signum) not in (None, signal.SIG_DFL)
 

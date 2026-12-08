@@ -23,7 +23,7 @@ from lightning.fabric.accelerators import ACCELERATOR_REGISTRY
 from lightning.fabric.accelerators.accelerator import Accelerator
 from lightning.fabric.accelerators.cuda import CUDAAccelerator
 from lightning.fabric.accelerators.mps import MPSAccelerator
-from lightning.fabric.accelerators.torch_tpu import TorchTPUAccelerator
+from lightning.fabric.accelerators.tpu import TPUAccelerator
 from lightning.fabric.plugins import (
     BitsandbytesPrecision,
     CheckpointIO,
@@ -320,7 +320,7 @@ class _Connector:
     @staticmethod
     def _choose_auto_accelerator() -> str:
         """Choose the accelerator type (str) based on availability when ``accelerator='auto'``."""
-        if TorchTPUAccelerator.is_available():
+        if TPUAccelerator.is_available():
             return "tpu"
         if MPSAccelerator.is_available():
             return "mps"
@@ -372,7 +372,7 @@ class _Connector:
             return
         if (
             _IS_INTERACTIVE
-            and isinstance(self.accelerator, (CUDAAccelerator, TorchTPUAccelerator))
+            and isinstance(self.accelerator, (CUDAAccelerator, TPUAccelerator))
             and self.accelerator.auto_device_count() > 1
         ):
             self._devices_flag = 1
@@ -403,7 +403,7 @@ class _Connector:
         if self._num_nodes_flag > 1:
             return "ddp"
         if len(self._parallel_devices) <= 1:
-            if isinstance(self.accelerator, (CUDAAccelerator, MPSAccelerator, TorchTPUAccelerator)) or (
+            if isinstance(self.accelerator, (CUDAAccelerator, MPSAccelerator, TPUAccelerator)) or (
                 isinstance(self._accelerator_flag, str) and self._accelerator_flag in ("cuda", "gpu", "mps", "tpu")
             ):
                 device = _determine_root_gpu_device(self._parallel_devices)
@@ -412,7 +412,7 @@ class _Connector:
             # TODO: lazy initialized device, then here could be self._strategy_flag = "single_device"
             return SingleDeviceStrategy(device=device)  # type: ignore
         if len(self._parallel_devices) > 1 and _IS_INTERACTIVE:
-            if isinstance(self.accelerator, TorchTPUAccelerator):
+            if isinstance(self.accelerator, TPUAccelerator):
                 return "ddp_spawn"
             return "ddp_fork"
         return "ddp"
@@ -439,7 +439,7 @@ class _Connector:
                 "You selected the FSDP strategy but FSDP is only available on GPU. Set `Fabric(accelerator='gpu', ...)`"
                 " to continue or select a different strategy."
             )
-        if isinstance(self.accelerator, TorchTPUAccelerator):
+        if isinstance(self.accelerator, TPUAccelerator):
             if strategy_flag == "dp" or isinstance(self._strategy_flag, DataParallelStrategy):
                 raise ValueError(
                     "The `dp` (`DataParallelStrategy`) strategy is not supported on TPU. Use `strategy='ddp'` instead."
@@ -493,7 +493,7 @@ class _Connector:
             )
             self._precision_input = "bf16-mixed"
 
-        if self._precision_input == "16-mixed" and isinstance(self.accelerator, TorchTPUAccelerator):
+        if self._precision_input == "16-mixed" and isinstance(self.accelerator, TPUAccelerator):
             raise ValueError(
                 "Automatic Mixed Precision with float16 (`precision='16-mixed'`) is not supported on TPU because "
                 "`GradScaler` operations are unavailable in TorchTPU. Use `precision='bf16-mixed'` instead."
@@ -505,7 +505,7 @@ class _Connector:
                 if self._precision_input == "16-mixed"
                 else "Using bfloat16 Automatic Mixed Precision (AMP)"
             )
-            if isinstance(self.accelerator, TorchTPUAccelerator):
+            if isinstance(self.accelerator, TPUAccelerator):
                 device = "tpu"
             elif self._accelerator_flag in ("cpu", "mps"):
                 device = self._accelerator_flag
@@ -538,7 +538,7 @@ class _Connector:
         self.strategy._configure_launcher()
 
         if _IS_INTERACTIVE and self.strategy.launcher and not self.strategy.launcher.is_interactive_compatible:
-            if isinstance(self.accelerator, TorchTPUAccelerator):
+            if isinstance(self.accelerator, TPUAccelerator):
                 raise RuntimeError(
                     f"`Fabric(strategy={self._strategy_flag!r})` is not compatible with an interactive"
                     " environment on TPU. Run multi-device TPU code as a script (e.g., via `fabric run` or"

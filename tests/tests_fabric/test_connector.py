@@ -26,7 +26,7 @@ from lightning_utilities.test.warning import no_warning_call
 
 import lightning.fabric
 from lightning.fabric import Fabric
-from lightning.fabric.accelerators import TorchTPUAccelerator
+from lightning.fabric.accelerators import TPUAccelerator
 from lightning.fabric.accelerators.accelerator import Accelerator
 from lightning.fabric.accelerators.cpu import CPUAccelerator
 from lightning.fabric.accelerators.cuda import CUDAAccelerator
@@ -77,7 +77,7 @@ def test_accelerator_choice_tpu(accelerator, devices, tpu_available, monkeypatch
     monkeypatch.setattr(torch, "device", DeviceMock())
 
     connector = _Connector(accelerator=accelerator, devices=devices)
-    assert isinstance(connector.accelerator, TorchTPUAccelerator)
+    assert isinstance(connector.accelerator, TPUAccelerator)
     if devices == "auto" or (isinstance(devices, int) and devices > 1):
         assert isinstance(connector.strategy, DDPStrategy)
         assert isinstance(connector.strategy.cluster_environment, LightningEnvironment)
@@ -335,9 +335,9 @@ def test_cuda_accelerator_can_not_run_on_system(_):
         _Connector(accelerator="cuda", devices=1)
 
 
-@pytest.mark.skipif(TorchTPUAccelerator.is_available(), reason="test requires missing TPU")
+@pytest.mark.skipif(TPUAccelerator.is_available(), reason="test requires missing TPU")
 def test_tpu_accelerator_can_not_run_on_system():
-    with pytest.raises(RuntimeError, match="TorchTPUAccelerator` can not run on your system"):
+    with pytest.raises(RuntimeError, match="TPUAccelerator` can not run on your system"):
         _Connector(accelerator="tpu", devices=8)
 
 
@@ -691,7 +691,7 @@ def test_strategy_choice_ddp_cpu_slurm(strategy):
 def test_connector_with_tpu_accelerator_instance(tpu_available, monkeypatch):
     monkeypatch.setattr(torch, "device", DeviceMock())
 
-    accelerator = TorchTPUAccelerator()
+    accelerator = TPUAccelerator()
     connector = _Connector(accelerator=accelerator, devices=1)
     assert connector.accelerator is accelerator
     assert isinstance(connector.strategy, SingleDeviceStrategy)
@@ -1063,10 +1063,10 @@ def test_connector_auto_selection(monkeypatch, is_interactive):
     # single TPU
     with no_cuda, no_mps, monkeypatch.context():
         mock_tpu_available(monkeypatch, True)
-        monkeypatch.setattr(lightning.fabric.accelerators.TorchTPUAccelerator, "auto_device_count", lambda *_: 1)
+        monkeypatch.setattr(lightning.fabric.accelerators.TPUAccelerator, "auto_device_count", lambda *_: 1)
         monkeypatch.setattr(torch, "device", DeviceMock())
         connector = _Connector()
-    assert isinstance(connector.accelerator, TorchTPUAccelerator)
+    assert isinstance(connector.accelerator, TPUAccelerator)
     assert isinstance(connector.strategy, SingleDeviceStrategy)
     assert connector._devices_flag == [0]
 
@@ -1077,7 +1077,7 @@ def test_connector_auto_selection(monkeypatch, is_interactive):
     with no_cuda, no_mps, monkeypatch.context():
         mock_tpu_available(monkeypatch, True)
         connector = _Connector()
-    assert isinstance(connector.accelerator, TorchTPUAccelerator)
+    assert isinstance(connector.accelerator, TPUAccelerator)
     assert isinstance(connector.strategy, (SingleDeviceStrategy if is_interactive else DDPStrategy))
     assert connector._devices_flag == ([0] if is_interactive else list(range(8)))
     if not is_interactive:
@@ -1093,7 +1093,7 @@ def test_connector_auto_selection(monkeypatch, is_interactive):
                 _Connector(devices=8)
         else:
             connector = _Connector(devices=8)
-            assert isinstance(connector.accelerator, TorchTPUAccelerator)
+            assert isinstance(connector.accelerator, TPUAccelerator)
             assert isinstance(connector.strategy, DDPStrategy)
             assert connector._devices_flag == list(range(8))
             assert isinstance(connector.strategy.cluster_environment, LightningEnvironment)
@@ -1104,7 +1104,7 @@ def test_connector_auto_selection(monkeypatch, is_interactive):
     with multi_cuda, no_mps, monkeypatch.context():
         mock_tpu_available(monkeypatch, True)
         connector = _Connector()
-    assert isinstance(connector.accelerator, TorchTPUAccelerator)
+    assert isinstance(connector.accelerator, TPUAccelerator)
     assert isinstance(connector.strategy, (SingleDeviceStrategy if is_interactive else DDPStrategy))
     assert connector._devices_flag == ([0] if is_interactive else list(range(8)))
     if not is_interactive:

@@ -21,7 +21,7 @@ from typing_extensions import override
 
 import lightning.pytorch as pl
 from lightning.fabric.accelerators.accelerator import Accelerator
-from lightning.fabric.accelerators.torch_tpu import _prepare_tpu_distributed_launch
+from lightning.fabric.accelerators.tpu import _prepare_tpu_distributed_launch
 from lightning.fabric.plugins import ClusterEnvironment
 from lightning.fabric.strategies.launchers.subprocess_script import (
     _basic_subprocess_cmd,
