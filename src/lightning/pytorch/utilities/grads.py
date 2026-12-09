@@ -43,7 +43,9 @@ def grad_norm(module: Module, norm_type: Union[float, int, str], group_separator
         raise ValueError(f"`norm_type` must be a positive number or 'inf' (infinity norm). Got {norm_type}")
 
     norms = {
-        f"grad_{norm_type}_norm{group_separator}{name}": p.grad.data.norm(norm_type)
+        f"grad_{norm_type}_norm{group_separator}{name}": (
+            p.grad.data.float() if p.grad.data.dtype in (torch.float16, torch.bfloat16) else p.grad.data
+        ).norm(norm_type)
         for name, p in module.named_parameters()
         if p.grad is not None
     }
