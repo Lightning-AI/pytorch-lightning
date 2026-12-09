@@ -326,4 +326,6 @@ class _AutomaticOptimization(_Loop):
                 " place."
             )
 
-        return self.output_result_cls.from_training_step_output(training_step_output, trainer.accumulate_grad_batches)
+        # normalize by the number of batches actually accumulated, the last window of the epoch can be shorter
+        normalize = trainer.fit_loop.epoch_loop._num_batches_to_accumulate()
+        return self.output_result_cls.from_training_step_output(training_step_output, normalize)

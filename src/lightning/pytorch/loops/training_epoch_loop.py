@@ -445,6 +445,20 @@ class _TrainingEpochLoop(loops._Loop):
         epoch_finished_on_ready = self.batch_progress.current.ready == self.trainer.num_training_batches
         return epoch_finished_on_ready or self.batch_progress.is_last_batch
 
+    def _num_batches_to_accumulate(self) -> int:
+        """Number of batches accumulated into the optimizer step that the current batch belongs to.
+
+        Lightning steps on the last batch of the epoch, so the last accumulation window can hold fewer than
+        ``accumulate_grad_batches`` batches.
+
+        """
+        accumulate_grad_batches = self.trainer.accumulate_grad_batches
+        num_training_batches = self.trainer.num_training_batches
+        if self.trainer.strategy.handles_gradient_accumulation or num_training_batches == float("inf"):
+            return accumulate_grad_batches
+        window_start = self.batch_idx - self.batch_idx % accumulate_grad_batches
+        return max(1, min(accumulate_grad_batches, int(num_training_batches) - window_start))
+
     def _should_accumulate(self) -> bool:
         """Checks if the optimizer step should be performed or gradients should be accumulated for the current step."""
         accumulation_done = self._accumulated_batches_reached()
