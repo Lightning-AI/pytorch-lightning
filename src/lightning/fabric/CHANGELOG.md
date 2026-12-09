@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- Python integer inputs to `Fabric.all_gather`, `Fabric.all_reduce`, and `LightningModule.all_gather` now use `torch.int64` instead of `torch.int32` to preserve 64-bit IDs and counters ([#22276](https://github.com/Lightning-AI/pytorch-lightning/pull/22276))
+
 -
 
 ### Removed
