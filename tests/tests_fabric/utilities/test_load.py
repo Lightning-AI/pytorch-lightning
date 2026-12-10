@@ -62,6 +62,40 @@ def test_lazy_load_tensor(tmp_path):
         assert torch.equal(t0, t1_materialized)
 
 
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        torch.float8_e4m3fn,
+        torch.float8_e5m2,
+        torch.float8_e4m3fnuz,
+        torch.float8_e5m2fnuz,
+        torch.uint16,
+        torch.uint32,
+        torch.uint64,
+    ],
+)
+def test_lazy_load_untyped_storage(tmp_path, dtype):
+    tensor = torch.arange(12, dtype=torch.float32).reshape(3, 4).to(dtype)
+    checkpoint = {"weight": tensor[:, 1::2], "parameter": nn.Parameter(tensor, requires_grad=False)}
+    path = tmp_path / "untyped.pt"
+    torch.save(checkpoint, path)
+    expected = torch.load(path, weights_only=True)
+
+    loaded = _lazy_load(path)
+    assert all(isinstance(value, _NotYetLoadedTensor) for value in loaded.values())
+    actual = _materialize_tensors(loaded)
+    for key, value in expected.items():
+        assert type(actual[key]) is type(value)
+        assert actual[key].dtype == value.dtype
+        assert actual[key].stride() == value.stride()
+        assert actual[key].storage_offset() == value.storage_offset()
+        torch.testing.assert_close(actual[key].float(), value.float())
+
+    model = nn.Linear(2, 3, bias=False)
+    model.load_state_dict({"weight": loaded["weight"]})
+    torch.testing.assert_close(model.weight, expected["weight"].float())
+
+
 def test_lazy_load_mixed_state(tmp_path):
     model0 = nn.Linear(2, 2)
     optim0 = torch.optim.Adam(model0.parameters())
