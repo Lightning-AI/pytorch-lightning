@@ -12,10 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from argparse import Namespace
+from collections import UserDict
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 
 import numpy as np
+import pytest
 import torch
 
 from lightning.fabric.utilities.logger import (
@@ -213,3 +216,75 @@ def test_convert_json_serializable():
         "tensor": "tensor(1)",
     }
     assert _convert_json_serializable(data) == expected
+
+
+def test_convert_json_serializable_nested_and_mappings():
+    inner = MappingProxyType({"path": Path("nested"), "tensor": torch.tensor(2)})
+    data = MappingProxyType({
+        "nested_mapping": inner,
+        "user_dict": UserDict({"a": 1, "b": MappingProxyType({"c": 3})}),
+        "list_with_mapping": [1, MappingProxyType({"p": Path("item")})],
+        "tuple_with_mapping": (MappingProxyType({"k": Path("v")}), 4),
+    })
+
+    result = _convert_json_serializable(data)
+    assert type(result) is dict
+    assert type(result["nested_mapping"]) is dict
+    assert type(result["user_dict"]) is dict
+    assert type(result["user_dict"]["b"]) is dict
+    assert type(result["list_with_mapping"][1]) is dict
+    assert type(result["tuple_with_mapping"][0]) is dict
+    assert result == {
+        "nested_mapping": {"path": "nested", "tensor": "tensor(2)"},
+        "user_dict": {"a": 1, "b": {"c": 3}},
+        "list_with_mapping": [1, {"p": "item"}],
+        "tuple_with_mapping": ({"k": "v"}, 4),
+    }
+
+    circular: dict = {}
+    circular["self"] = circular
+    circular_result = _convert_json_serializable(circular)
+    assert isinstance(circular_result["self"], str)
+
+    # Shared non-cyclic references must both convert cleanly
+    shared = MappingProxyType({"k": Path("v")})
+    dag_result = _convert_json_serializable({"x": shared, "y": shared, Path("key"): 1})
+    assert dag_result == {"x": {"k": "v"}, "y": {"k": "v"}, "key": 1}
+
+
+def test_convert_json_serializable_omegaconf():
+    omegaconf = pytest.importorskip("omegaconf")
+
+    cfg = omegaconf.OmegaConf.create({
+        "base_lr": 0.01,
+        "model": {"lr": "${base_lr}", "dims": [64, 128]},
+        "nested_list": [{"k": "v"}],
+    })
+    result = _convert_json_serializable(cfg)
+    assert type(result) is dict
+    assert type(result["model"]) is dict
+    assert type(result["model"]["dims"]) is list
+    assert result == {
+        "base_lr": 0.01,
+        "model": {"lr": 0.01, "dims": [64, 128]},
+        "nested_list": [{"k": "v"}],
+    }
+
+    nested_in_plain = {
+        "cfg": cfg,
+        "items": [omegaconf.OmegaConf.create({"x": 1})],
+        "list_cfg": omegaconf.OmegaConf.create([1, {"a": 2}]),
+    }
+    nested_result = _convert_json_serializable(nested_in_plain)
+    assert type(nested_result["cfg"]) is dict
+    assert type(nested_result["items"][0]) is dict
+    assert type(nested_result["list_cfg"]) is list
+    assert type(nested_result["list_cfg"][1]) is dict
+    assert nested_result["cfg"] == result
+    assert nested_result["items"] == [{"x": 1}]
+    assert nested_result["list_cfg"] == [1, {"a": 2}]
+
+    unresolved = omegaconf.OmegaConf.create({"a": 1, "missing": "???", "bad": "${missing_key}"})
+    assert _convert_json_serializable(unresolved) == {"a": 1, "missing": "???", "bad": "${missing_key}"}
+
+    assert _convert_json_serializable(omegaconf.DictConfig(None)) == {}
