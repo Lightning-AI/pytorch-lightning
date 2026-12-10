@@ -66,11 +66,14 @@ class Profiler(ABC):
         stop once you exit the code block.
 
         """
+        started = False
         try:
             self.start(action_name)
+            started = True
             yield action_name
         finally:
-            self.stop(action_name)
+            if started:
+                self.stop(action_name)
 
     def _rank_zero_info(self, *args: Any, **kwargs: Any) -> None:
         if self._local_rank in (None, 0):
