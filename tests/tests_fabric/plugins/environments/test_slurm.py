@@ -129,14 +129,38 @@ def test_detect():
     with mock.patch.dict(os.environ, {"SLURM_JOB_NAME": "interactive"}):
         assert not SLURMEnvironment.detect()
 
-    # `srun` launched from inside an `salloc` interactive allocation sets
-    # SLURM_STEP_ID, which indicates srun is actively driving the process.
+    # Multi-task `srun` launched inside an `salloc` interactive allocation sets
+    # SLURM_STEP_ID without SLURM_PTY_PORT, indicating srun is actively driving the processes.
     with mock.patch.dict(
         os.environ,
         {"SLURM_NTASKS": "2", "SLURM_JOB_NAME": "interactive", "SLURM_STEP_ID": "0"},
         clear=True,
     ):
         assert SLURMEnvironment.detect()
+
+    # `srun -n1 --pty bash` sets SLURM_STEP_ID and SLURM_PTY_PORT; keep interactive mode active.
+    with mock.patch.dict(
+        os.environ,
+        {"SLURM_NTASKS": "1", "SLURM_JOB_NAME": "bash", "SLURM_STEP_ID": "0", "SLURM_PTY_PORT": "12345"},
+        clear=True,
+    ):
+        assert not SLURMEnvironment.detect()
+
+    # Even with multiple tasks, a PTY shell step (`srun --pty`) remains interactive.
+    with mock.patch.dict(
+        os.environ,
+        {"SLURM_NTASKS": "2", "SLURM_JOB_NAME": "bash", "SLURM_STEP_ID": "0", "SLURM_PTY_PORT": "12345"},
+        clear=True,
+    ):
+        assert not SLURMEnvironment.detect()
+
+    # Documented `srun --job-name=interactive` single-task opt-out still disables SLURMEnvironment.
+    with mock.patch.dict(
+        os.environ,
+        {"SLURM_NTASKS": "1", "SLURM_JOB_NAME": "interactive", "SLURM_STEP_ID": "0"},
+        clear=True,
+    ):
+        assert not SLURMEnvironment.detect()
 
 
 @RunIf(skip_windows=True)
@@ -219,3 +243,22 @@ def test_validate_user_settings():
     ):
         env = SLURMEnvironment()
         env.validate_settings(num_devices=4, num_nodes=1)  # no error
+
+    # multi-task `srun` inside an `salloc` allocation is not interactive mode, so validation and job_id still apply
+    with mock.patch.dict(
+        os.environ,
+        {
+            "SLURM_JOB_ID": "98765",
+            "SLURM_JOB_NAME": "interactive",
+            "SLURM_STEP_ID": "0",
+            "SLURM_NTASKS": "8",
+            "SLURM_NTASKS_PER_NODE": "4",
+            "SLURM_NNODES": "2",
+        },
+        clear=True,
+    ):
+        env = SLURMEnvironment()
+        assert env.job_id() == 98765
+        env.validate_settings(num_devices=4, num_nodes=2)
+        with pytest.raises(ValueError, match="the number of nodes configured in SLURM .* does not match"):
+            env.validate_settings(num_devices=4, num_nodes=1)
