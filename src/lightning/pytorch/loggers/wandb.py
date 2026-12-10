@@ -29,6 +29,7 @@ from typing_extensions import override
 
 from lightning.fabric.utilities.logger import (
     _add_prefix,
+    _convert_containers,
     _convert_json_serializable,
     _convert_params,
     _sanitize_callable_params,
@@ -345,6 +346,9 @@ class WandbLogger(Logger):
             "anonymous": ("allow" if anonymous else None),
         }
         self._wandb_init.update(**kwargs)
+        if isinstance(self._wandb_init.get("config"), Mapping):
+            converted = _convert_containers(self._wandb_init["config"])
+            self._wandb_init["config"] = converted if isinstance(converted, dict) else None
         # extract parameters
         self._project = self._wandb_init.get("project")
         self._save_dir = self._wandb_init.get("dir")
@@ -428,11 +432,17 @@ class WandbLogger(Logger):
 
     @override
     @rank_zero_only
-    def log_hyperparams(self, params: Union[dict[str, Any], Namespace]) -> None:
-        params = _convert_params(params)
-        params = _sanitize_callable_params(params)
-        params = _convert_json_serializable(params)
-        self.experiment.config.update(params, allow_val_change=True)
+    def log_hyperparams(self, params: Union[Mapping[str, Any], Namespace]) -> None:
+        if isinstance(params, dict):
+            converted_params: dict[str, Any] = params
+        elif isinstance(params, Mapping):
+            converted = _convert_containers(params)
+            converted_params = converted if isinstance(converted, dict) else {}
+        else:
+            converted_params = _convert_params(params)
+        converted_params = _sanitize_callable_params(converted_params)
+        converted_params = _convert_json_serializable(converted_params)
+        self.experiment.config.update(converted_params, allow_val_change=True)
 
     @override
     @rank_zero_only
