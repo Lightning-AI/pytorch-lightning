@@ -176,8 +176,9 @@ class ModelCheckpoint(Checkpoint):
             validation.
             If ``check_val_every_n_epoch != 1``, checkpointing will not be performed at the end of
             every training epoch. If there are no validation batches of data, checkpointing will occur at the
-            end of the training epoch. If there is a non-default number of validation runs per training epoch
-            (``val_check_interval != 1``), checkpointing is performed after validation.
+            end of the training epoch. When validation is enabled and ``check_val_every_n_epoch=1``, the default
+            fractional interval ``1.0`` uses train epoch end. Other intervals, including integer ``1`` (every
+            training batch), use validation end.
         enable_version_counter: Whether to append a version to the existing file name.
             If ``False``, then the checkpoint files will be overwritten.
 
@@ -686,7 +687,8 @@ class ModelCheckpoint(Checkpoint):
 
         # if the user runs validation multiple times per training epoch, then we run after validation
         # instead of on train epoch end
-        return trainer.val_check_interval == 1.0
+        interval = trainer.val_check_interval
+        return not isinstance(interval, int) and interval == 1.0
 
     def __validate_init_configuration(self) -> None:
         if self.save_top_k < -1:

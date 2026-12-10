@@ -203,15 +203,20 @@ def test_pickling():
 
 
 @RunIf(sklearn=True)
-def test_early_stopping_no_val_step(tmp_path):
+@pytest.mark.parametrize("check_on_train_epoch_end", [True, None])
+def test_early_stopping_no_val_step(tmp_path, check_on_train_epoch_end):
     """Test that early stopping callback falls back to training metrics when no validation defined."""
     model = ClassificationModel()
     dm = ClassifDataModule()
     model.validation_step = None
     model.val_dataloader = None
 
-    stopping = EarlyStopping(monitor="train_loss", min_delta=0.1, patience=0, check_on_train_epoch_end=True)
-    trainer = Trainer(default_root_dir=tmp_path, callbacks=[stopping], overfit_batches=0.20, max_epochs=10)
+    stopping = EarlyStopping(
+        monitor="train_loss", min_delta=0.1, patience=0, check_on_train_epoch_end=check_on_train_epoch_end
+    )
+    trainer = Trainer(
+        default_root_dir=tmp_path, callbacks=[stopping], overfit_batches=0.20, max_epochs=10, val_check_interval=1
+    )
     trainer.fit(model, datamodule=dm)
 
     assert trainer.state.finished, f"Training failed with {trainer.state}"
@@ -471,6 +476,34 @@ def test_check_on_train_epoch_end_smart_handling(tmp_path, case):
         assert trainer.global_step == len(side_effect)  # a zero interval validates after every batch
     else:
         assert trainer.current_epoch == len(side_effect) * trainer.check_val_every_n_epoch
+
+
+@pytest.mark.parametrize(("val_check_interval", "expected_step"), [(1, 2), (1.0, 4)])
+def test_early_stopping_checks_per_batch_validation(tmp_path, val_check_interval, expected_step):
+    class TestModel(BoringModel):
+        def validation_step(self, batch, batch_idx):
+            self.log("score", float(self.global_step))
+
+    early_stopping = EarlyStopping("score", mode="max", stopping_threshold=1.0)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        devices=1,
+        max_epochs=1,
+        limit_train_batches=4,
+        limit_val_batches=1,
+        num_sanity_val_steps=0,
+        val_check_interval=val_check_interval,
+        callbacks=[early_stopping],
+        enable_checkpointing=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        logger=False,
+    )
+    trainer.fit(TestModel())
+
+    assert early_stopping.stopping_reason == EarlyStoppingReason.STOPPING_THRESHOLD
+    assert trainer.global_step == expected_step
 
 
 def test_early_stopping_squeezes():

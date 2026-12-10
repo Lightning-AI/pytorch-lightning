@@ -154,17 +154,18 @@ class EarlyStopping(Callback):
     def state_key(self) -> str:
         return self._generate_state_key(monitor=self.monitor, mode=self.mode)
 
-    @override
-    def setup(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule", stage: str) -> None:
-        if self._check_on_train_epoch_end is None:
-            # if the user runs validation multiple times per training epoch or multiple training epochs without
-            # validation, then we run after validation instead of on train epoch end
-            # a time-based `val_check_interval` leaves `trainer.val_check_interval` unset and validates mid-epoch
-            self._check_on_train_epoch_end = (
-                getattr(trainer, "_val_check_time_interval", None) is None
-                and trainer.val_check_interval == 1.0
-                and trainer.check_val_every_n_epoch == 1
-            )
+    def _should_check_on_train_epoch_end(self, trainer: "pl.Trainer") -> bool:
+        if self._check_on_train_epoch_end is not None:
+            return self._check_on_train_epoch_end
+
+        if getattr(trainer, "_val_check_time_interval", None) is not None or trainer.check_val_every_n_epoch != 1:
+            return False
+
+        interval = trainer.val_check_interval
+        # Integer 1 validates after each batch. With no validation batches, keep the epoch-end check.
+        return interval == 1.0 and (
+            not isinstance(interval, int) or not trainer.enable_validation or not any(trainer.num_val_batches)
+        )
 
     def _validate_condition_metric(self, logs: dict[str, Tensor]) -> bool:
         monitor_val = logs.get(self.monitor)
@@ -217,13 +218,13 @@ class EarlyStopping(Callback):
 
     @override
     def on_train_epoch_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
-        if not self._check_on_train_epoch_end or self._should_skip_check(trainer):
+        if self._should_skip_check(trainer) or not self._should_check_on_train_epoch_end(trainer):
             return
         self._run_early_stopping_check(trainer)
 
     @override
     def on_validation_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
-        if self._check_on_train_epoch_end or self._should_skip_check(trainer):
+        if self._should_skip_check(trainer) or self._should_check_on_train_epoch_end(trainer):
             return
         self._run_early_stopping_check(trainer)
 
