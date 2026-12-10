@@ -222,9 +222,9 @@ def _lr_find(
             - ``'exponential'``: Increases the learning rate exponentially.
             - ``'linear'``: Increases the learning rate linearly.
 
-        early_stop_threshold: Threshold for stopping the search. If the
-            loss at any point is larger than early_stop_threshold*best_loss
-            then the search is stopped. To disable, set to None.
+        early_stop_threshold: Stop if the smoothed loss exceeds the best loss by more than
+            ``(early_stop_threshold - 1) * abs(best_loss)``. For nonnegative best losses, this is equivalent to
+            stopping above ``early_stop_threshold * best_loss``. To disable, set to ``None``.
         update_attr: Whether to update the learning rate attribute or not.
         attr_name: Name of the attribute which stores the learning rate. The names 'learning_rate' or 'lr' get
             automatically detected. Otherwise, set the name here.
@@ -359,9 +359,9 @@ class _LRCallback(Callback):
 
     Args:
         num_training: number of iterations done by the learning rate finder
-        early_stop_threshold: threshold for stopping the search. If the
-            loss at any point is larger than ``early_stop_threshold*best_loss``
-            then the search is stopped. To disable, set to ``None``.
+        early_stop_threshold: Stop if the smoothed loss exceeds the best loss by more than
+            ``(early_stop_threshold - 1) * abs(best_loss)``. For nonnegative best losses, this is equivalent to
+            stopping above ``early_stop_threshold * best_loss``. To disable, set to ``None``.
         progress_bar_refresh_rate: rate to refresh the progress bar for
             the learning rate finder
         beta: smoothing value, the loss being logged is a running average of
@@ -431,7 +431,7 @@ class _LRCallback(Callback):
         if (
             self.early_stop_threshold is not None
             and current_step > 1
-            and smoothed_loss > self.early_stop_threshold * self.best_loss
+            and smoothed_loss > self.best_loss + (self.early_stop_threshold - 1) * abs(self.best_loss)
         ):
             trainer.should_stop = True  # stop signal
             if self.progress_bar:
