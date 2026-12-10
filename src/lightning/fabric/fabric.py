@@ -271,11 +271,30 @@ class Fabric:
         self._validate_setup(module, optimizers)
         module, compile_kwargs = _unwrap_compiled(module) if _reapply_compile else (module, None)
         original_module = module
+        parameters_before_conversion = (
+            set(module.parameters())
+            if optimizers and torch.__future__.get_overwrite_module_params_on_conversion()
+            else set()
+        )
 
         module = self._precision.convert_module(module)
 
         if move_to_device:
             module = self._move_model_to_device(model=module, optimizers=list(optimizers))
+
+        if parameters_before_conversion:
+            replaced_parameters = parameters_before_conversion.difference(module.parameters())
+            if any(
+                parameter in replaced_parameters
+                for optimizer in optimizers
+                for group in optimizer.param_groups
+                for parameter in group["params"]
+            ):
+                raise RuntimeError(
+                    "The model conversion replaced parameters that are still referenced by an optimizer."
+                    " Call `fabric.setup_module(model)` first, create or restore the optimizer using the converted"
+                    " model's parameters, then call `fabric.setup_optimizers(optimizer)`."
+                )
 
         # Let accelerator/plugin wrap and connect the models and optimizers
         if optimizers:
