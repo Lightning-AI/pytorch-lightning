@@ -620,3 +620,82 @@ def test_datamodule_string_iterable():
     output = str(dm)
 
     assert output == expected_output
+
+
+def test_dm_multiple_inheritance():
+    """Test that multiple inheritance with ``LightningDataModule`` does not leak ``super().__init__()`` into sibling
+    base classes (issue #17478)."""
+
+    class Base:
+        def __init__(self, foo: str):
+            self.foo = foo
+            self.base_init_calls = getattr(self, "base_init_calls", 0) + 1
+
+    class BaseWithDefault:
+        def __init__(self, foo: str = "default"):
+            self.foo = foo
+            self.base_init_calls = getattr(self, "base_init_calls", 0) + 1
+
+    # Explicit parent __init__ calls with LightningDataModule first (MRE from issue #17478)
+    class CustomDMExplicit(LightningDataModule, Base):
+        def __init__(self, foo: str):
+            LightningDataModule.__init__(self)
+            Base.__init__(self, foo=foo)
+
+    dm = CustomDMExplicit(foo="bar")
+    assert dm.foo == "bar"
+    assert dm.base_init_calls == 1
+    assert dm.trainer is None
+    assert dm.prepare_data_per_node is True
+    assert dm.allow_zero_length_dataloader_with_multiple_devices is False
+    assert dm._log_hyperparams is False
+
+    # super().__init__() does not double-invoke a sibling base class with default args and works with hparams
+    class CustomDMSuper(LightningDataModule, BaseWithDefault):
+        def __init__(self, foo: str):
+            super().__init__()
+            BaseWithDefault.__init__(self, foo=foo)
+            self.save_hyperparameters()
+
+    dm_super = CustomDMSuper(foo="baz")
+    assert dm_super.foo == "baz"
+    assert dm_super.base_init_calls == 1
+    assert dm_super.prepare_data_per_node is True
+    assert dm_super._log_hyperparams is True
+    assert dm_super.hparams == {"foo": "baz"}
+
+    # Cooperative left-hand mixin still works via super().__init__()
+    class LeftMixin:
+        def __init__(self):
+            super().__init__()
+            self.mixin_initialized = True
+
+    class CustomDMWithLeftMixin(LeftMixin, LightningDataModule):
+        def __init__(self):
+            super().__init__()
+
+    dm_mixin = CustomDMWithLeftMixin()
+    assert dm_mixin.mixin_initialized is True
+    assert dm_mixin.trainer is None
+    assert dm_mixin.prepare_data_per_node is True
+
+    # Diamond inheritance between LightningDataModule subclasses still works
+    class SubA(LightningDataModule):
+        def __init__(self):
+            super().__init__()
+            self.a = True
+
+    class SubB(LightningDataModule):
+        def __init__(self):
+            super().__init__()
+            self.b = True
+
+    class DiamondDM(SubA, SubB):
+        def __init__(self):
+            super().__init__()
+
+    dm_diamond = DiamondDM()
+    assert dm_diamond.a is True
+    assert dm_diamond.b is True
+    assert dm_diamond.trainer is None
+    assert dm_diamond.prepare_data_per_node is True

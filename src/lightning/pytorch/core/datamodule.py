@@ -31,7 +31,20 @@ from lightning.pytorch.utilities.model_helpers import _restricted_classmethod
 from lightning.pytorch.utilities.types import EVAL_DATALOADERS, TRAIN_DATALOADERS
 
 
-class LightningDataModule(DataHooks, HyperparametersMixin):
+class _BaseDataModule:
+    """Terminates the ``super().__init__()`` chain of ``LightningDataModule`` mixins.
+
+    Without this base class, ``super().__init__()`` in ``DataHooks`` and ``HyperparametersMixin`` would continue into
+    sibling base classes during multiple inheritance (e.g., ``class MyDM(LightningDataModule, OtherBase)``) and invoke
+    ``OtherBase.__init__()`` with no arguments.
+
+    """
+
+    def __init__(self) -> None:
+        pass
+
+
+class LightningDataModule(DataHooks, HyperparametersMixin, _BaseDataModule):
     """A DataModule standardizes the training, val, test splits, data preparation and transforms. The main advantage is
     consistent data splits, data preparation and transforms across models.
 
