@@ -180,3 +180,88 @@ def test_validate_user_settings():
     ):
         env = SLURMEnvironment()
         env.validate_settings(num_devices=4, num_nodes=1)  # no error
+
+
+@pytest.mark.parametrize(
+    "env_vars",
+    [
+        {"SLURM_NTASKS": "3", "SLURM_HET_SIZE": "2"},
+        {"SLURM_NTASKS": "3", "SLURM_PACK_SIZE": "2"},
+        {"SLURM_NTASKS": "3", "SLURM_TASKS_PER_NODE": "2(x1),1(x1)"},
+        {"SLURM_NTASKS": "10", "SLURM_TASKS_PER_NODE": "4(x2),2"},
+    ],
+)
+def test_srun_variable_validation_heterogeneous(monkeypatch, env_vars):
+    monkeypatch.delenv("SLURM_NTASKS_PER_NODE", raising=False)
+    monkeypatch.delenv("SLURM_TASKS_PER_NODE", raising=False)
+    monkeypatch.delenv("SLURM_HET_SIZE", raising=False)
+    monkeypatch.delenv("SLURM_PACK_SIZE", raising=False)
+    for key, value in env_vars.items():
+        monkeypatch.setenv(key, value)
+
+    env = SLURMEnvironment()
+    assert env.world_size() == int(env_vars["SLURM_NTASKS"])
+
+
+@pytest.mark.parametrize(
+    "extra_env",
+    [
+        {"SLURM_TASKS_PER_NODE": "2(x2)"},
+        {"SLURM_HET_SIZE": "1"},
+    ],
+)
+def test_srun_variable_validation_homogeneous_still_raises(monkeypatch, extra_env):
+    monkeypatch.delenv("SLURM_NTASKS_PER_NODE", raising=False)
+    monkeypatch.delenv("SLURM_TASKS_PER_NODE", raising=False)
+    monkeypatch.delenv("SLURM_HET_SIZE", raising=False)
+    monkeypatch.delenv("SLURM_PACK_SIZE", raising=False)
+    monkeypatch.setenv("SLURM_NTASKS", "4")
+    for key, value in extra_env.items():
+        monkeypatch.setenv(key, value)
+
+    with pytest.raises(RuntimeError, match="You set `--ntasks=4`"):
+        SLURMEnvironment()
+
+
+def test_validate_settings_heterogeneous_tasks_per_node(monkeypatch):
+    monkeypatch.delenv("SLURM_NTASKS_PER_NODE", raising=False)
+    monkeypatch.setenv("SLURM_NTASKS", "3")
+    monkeypatch.setenv("SLURM_NNODES", "2")
+    monkeypatch.setenv("SLURM_TASKS_PER_NODE", "2(x1),1(x1)")
+
+    # Node 0 expects 2 tasks
+    monkeypatch.setenv("SLURM_NODEID", "0")
+    env = SLURMEnvironment()
+    env.validate_settings(num_devices=2, num_nodes=2)
+    with pytest.raises(ValueError, match="node 0 is configured with 2 tasks"):
+        env.validate_settings(num_devices=1, num_nodes=2)
+
+    # Node 1 expects 1 task
+    monkeypatch.setenv("SLURM_NODEID", "1")
+    env.validate_settings(num_devices=1, num_nodes=2)
+    with pytest.raises(ValueError, match="node 1 is configured with 1 tasks"):
+        env.validate_settings(num_devices=2, num_nodes=2)
+
+
+def test_validate_settings_heterogeneous_compressed_ntasks_per_node(monkeypatch):
+    monkeypatch.setenv("SLURM_NTASKS", "5")
+    monkeypatch.setenv("SLURM_NNODES", "3")
+    monkeypatch.setenv("SLURM_NTASKS_PER_NODE", "2(x2),1")
+    monkeypatch.setenv("SLURM_NODEID", "2")
+
+    env = SLURMEnvironment()
+    env.validate_settings(num_devices=1, num_nodes=3)
+    with pytest.raises(ValueError, match="node 2 is configured with 1 tasks"):
+        env.validate_settings(num_devices=2, num_nodes=3)
+
+
+def test_validate_settings_heterogeneous_het_size_only(monkeypatch):
+    monkeypatch.delenv("SLURM_NTASKS_PER_NODE", raising=False)
+    monkeypatch.delenv("SLURM_TASKS_PER_NODE", raising=False)
+    monkeypatch.setenv("SLURM_NTASKS", "3")
+    monkeypatch.setenv("SLURM_NNODES", "2")
+    monkeypatch.setenv("SLURM_HET_SIZE", "2")
+    monkeypatch.setenv("SLURM_NODEID", "0")
+
+    env = SLURMEnvironment()
+    env.validate_settings(num_devices=2, num_nodes=2)

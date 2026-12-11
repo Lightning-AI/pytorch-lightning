@@ -159,11 +159,22 @@ class SLURMEnvironment(ClusterEnvironment):
         if _is_slurm_interactive_mode():
             return
         ntasks_per_node = os.environ.get("SLURM_NTASKS_PER_NODE")
-        if ntasks_per_node is not None and int(ntasks_per_node) != num_devices:
-            raise ValueError(
-                f"You set `devices={num_devices}` in Lightning, but the number of tasks per node configured in SLURM"
-                f" `--ntasks-per-node={ntasks_per_node}` does not match. HINT: Set `devices={ntasks_per_node}`."
-            )
+        if ntasks_per_node is not None:
+            try:
+                expected_ntasks = int(ntasks_per_node)
+            except ValueError:
+                _validate_per_node_tasks(num_devices, "SLURM_NTASKS_PER_NODE", ntasks_per_node)
+            else:
+                if expected_ntasks != num_devices:
+                    raise ValueError(
+                        f"You set `devices={num_devices}` in Lightning, but the number of tasks per node configured in"
+                        f" SLURM `--ntasks-per-node={ntasks_per_node}` does not match."
+                        f" HINT: Set `devices={ntasks_per_node}`."
+                    )
+        elif _is_heterogeneous_slurm_job():
+            tasks_per_node = os.environ.get("SLURM_TASKS_PER_NODE")
+            if tasks_per_node is not None:
+                _validate_per_node_tasks(num_devices, "SLURM_TASKS_PER_NODE", tasks_per_node)
         nnodes = os.environ.get("SLURM_NNODES")
         if nnodes is not None and int(nnodes) != num_nodes:
             raise ValueError(
@@ -177,9 +188,9 @@ class SLURMEnvironment(ClusterEnvironment):
 
         This function selects the first host name from
 
-        - a space-separated list of host names, e.g., 'host0 host1 host3' yields 'host0' as the root
-        - a comma-separated list of host names, e.g., 'host0,host1,host3' yields 'host0' as the root
-        - the range notation with brackets, e.g., 'host[5-9]' yields 'host5' as the root
+- a space-separated list of host names, e.g., 'host0 host1 host3' yields 'host0' as the root
+- a comma-separated list of host names, e.g., 'host0,host1,host3' yields 'host0' as the root
+- the range notation with brackets, e.g., 'host[5-9]' yields 'host5' as the root
 
         """
         nodes = re.sub(r"\[(.*?)[,-].*\]", "\\1", nodes)  # Take the first node of every node range
@@ -217,7 +228,7 @@ class SLURMEnvironment(ClusterEnvironment):
 
         """
         ntasks = int(os.environ.get("SLURM_NTASKS", "1"))
-        if ntasks > 1 and "SLURM_NTASKS_PER_NODE" not in os.environ:
+        if ntasks > 1 and "SLURM_NTASKS_PER_NODE" not in os.environ and not _is_heterogeneous_slurm_job():
             raise RuntimeError(
                 f"You set `--ntasks={ntasks}` in your SLURM bash script, but this variable is not supported."
                 f" HINT: Use `--ntasks-per-node={ntasks}` instead."
@@ -230,3 +241,57 @@ def _is_srun_used() -> bool:
 
 def _is_slurm_interactive_mode() -> bool:
     return SLURMEnvironment.job_name() in ("bash", "interactive")
+
+
+def _parse_slurm_tasks_per_node(tasks_per_node: str) -> list[int]:
+    """Parse SLURM's compressed tasks-per-node string (e.g., ``'2(x3),1'`` -> ``[2, 2, 2, 1]``)."""
+    counts: list[int] = []
+    for part in tasks_per_node.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        match = re.fullmatch(r"(\d+)(?:\(x(\d+)\))?", part)
+        if not match:
+            return []
+        tasks = int(match.group(1))
+        repeat = int(match.group(2)) if match.group(2) else 1
+        counts.extend([tasks] * repeat)
+    return counts
+
+
+def _is_heterogeneous_slurm_job() -> bool:
+    """Detect whether the current SLURM allocation uses a heterogeneous topology."""
+    for env_var in ("SLURM_HET_SIZE", "SLURM_PACK_SIZE"):
+        value = os.environ.get(env_var)
+        if value is not None:
+            try:
+                if int(value) > 1:
+                    return True
+            except ValueError:
+                pass
+
+    for env_var in ("SLURM_TASKS_PER_NODE", "SLURM_NTASKS_PER_NODE"):
+        value = os.environ.get(env_var)
+        if value is not None:
+            counts = _parse_slurm_tasks_per_node(value)
+            if len(set(counts)) > 1:
+                return True
+
+    return False
+
+
+def _validate_per_node_tasks(num_devices: int, env_var: str, raw_tasks_per_node: str) -> None:
+    counts = _parse_slurm_tasks_per_node(raw_tasks_per_node)
+    node_id_str = os.environ.get("SLURM_NODEID")
+    if not counts or node_id_str is None:
+        return
+    try:
+        node_id = int(node_id_str)
+    except ValueError:
+        return
+    if 0 <= node_id < len(counts) and counts[node_id] != num_devices:
+        expected = counts[node_id]
+        raise ValueError(
+            f"You set `devices={num_devices}` in Lightning, but node {node_id} is configured with"
+            f" {expected} tasks in SLURM (`{env_var}={raw_tasks_per_node}`). HINT: Set `devices={expected}`."
+        )
