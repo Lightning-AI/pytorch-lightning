@@ -29,6 +29,7 @@ from lightning.fabric.utilities.cloud_io import (
     _checkpoint_join,
     _is_checkpoint_dir,
     _is_dir,
+    _join_path,
     _prepare_directory_checkpoint,
     _remove_checkpoint,
     _resolve_path,
@@ -324,6 +325,21 @@ def test_checkpoint_join_does_not_corrupt_remote_urls():
     assert _checkpoint_join(Path("/tmp/ckpt"), "meta.pt") == Path("/tmp/ckpt/meta.pt")
     assert _checkpoint_join("gs://bucket/ckpt", "meta.pt") == "gs://bucket/ckpt/meta.pt"
     assert _checkpoint_join("gs://bucket/ckpt/", "meta.pt") == "gs://bucket/ckpt/meta.pt"
+
+
+def test_join_path_local_matches_os_path_join():
+    assert _join_path("/tmp/logs", "lightning_logs", "version_0") == os.path.join(
+        "/tmp/logs", "lightning_logs", "version_0"
+    )
+    # empty components are ignored, just like os.path.join
+    assert _join_path("/tmp/logs", "", "version_0") == os.path.join("/tmp/logs", "", "version_0")
+
+
+def test_join_path_does_not_corrupt_remote_urls():
+    assert _join_path("s3://bucket/logs", "lightning_logs", "version_0") == "s3://bucket/logs/lightning_logs/version_0"
+    assert _join_path("s3://bucket/logs/", "lightning_logs", "version_0") == "s3://bucket/logs/lightning_logs/version_0"
+    # an empty name (e.g. name="") must not introduce a double slash
+    assert _join_path("gs://bucket/logs", "", "version_0") == "gs://bucket/logs/version_0"
 
 
 def test_is_checkpoint_dir_local(tmp_path):

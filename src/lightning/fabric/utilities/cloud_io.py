@@ -247,6 +247,21 @@ def _checkpoint_join(path: Union[str, Path], name: str) -> Union[str, Path]:
     return str(path).rstrip("/") + "/" + name
 
 
+def _join_path(base: _PATH, *parts: _PATH) -> str:
+    """Join path components, keeping remote (fsspec) URLs valid on every platform.
+
+    ``os.path.join`` uses the local separator, so on Windows it builds remote URLs such as
+    ``s3://bucket/logs`` with backslashes (``s3://bucket/logs\\version_0``), which breaks them. For
+    remote paths the components are joined with ``/`` regardless of the operating system.
+
+    """
+    segments = [os.fspath(base), *(os.fspath(p) for p in parts)]
+    if _is_local_file_protocol(segments[0]):
+        return os.path.join(*segments)
+    # Drop empty segments to mirror `os.path.join`, which ignores them.
+    return "/".join(segment.strip("/") for segment in segments if segment)
+
+
 def _is_checkpoint_dir(path: Union[str, Path]) -> bool:
     """Return whether ``path`` points to an existing directory, supporting fsspec paths."""
     if isinstance(path, Path):

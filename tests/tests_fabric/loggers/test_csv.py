@@ -226,3 +226,10 @@ def test_log_metrics_column_order_sorted(tmp_path):
         lines = fp.readlines()
 
     assert lines[0].strip() == "a,b,c,d,step"
+
+
+def test_log_dir_uses_forward_slashes_for_remote_paths():
+    """Remote save dirs must keep forward slashes so they stay valid URLs regardless of the OS (issue #17601)."""
+    logger = CSVLogger("memory://bucket/logs", name="my_model")
+    assert logger.log_dir == "memory://bucket/logs/my_model/version_0"
+    assert "\\" not in logger.log_dir
