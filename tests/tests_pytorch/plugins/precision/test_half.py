@@ -72,9 +72,13 @@ def test_forward_context(precision, expected_dtype):
 def test_convert_module(precision, expected_dtype):
     precision = HalfPrecision(precision=precision)
     module = torch.nn.Linear(2, 2)
+    module.register_buffer("running_stat", torch.ones(2, dtype=torch.float64))
+    module.register_buffer("count", torch.tensor(0, dtype=torch.int64))
     assert module.weight.dtype == module.bias.dtype == torch.float32
     module = precision.convert_module(module)
     assert module.weight.dtype == module.bias.dtype == expected_dtype
+    assert module.running_stat.dtype == expected_dtype
+    assert module.count.dtype == torch.int64
 
 
 @pytest.mark.parametrize(
