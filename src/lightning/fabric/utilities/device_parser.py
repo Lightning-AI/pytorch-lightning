@@ -109,7 +109,7 @@ def _normalize_parse_gpu_string_input(s: Union[int, str, list[int]]) -> Union[in
     if s == "-1":
         return -1
     if "," in s:
-        return [int(x.strip()) for x in s.split(",") if len(x) > 0]
+        return [int(x.strip()) for x in s.split(",") if x.strip()]
     return int(s.strip())
 
 
