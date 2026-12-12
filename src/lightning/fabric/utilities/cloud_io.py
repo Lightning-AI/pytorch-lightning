@@ -258,8 +258,11 @@ def _join_path(base: _PATH, *parts: _PATH) -> str:
     segments = [os.fspath(base), *(os.fspath(p) for p in parts)]
     if _is_local_file_protocol(segments[0]):
         return os.path.join(*segments)
-    # Drop empty segments to mirror `os.path.join`, which ignores them.
-    return "/".join(segment.strip("/") for segment in segments if segment)
+    # Keep the base's `scheme://` prefix intact; the `//` must not be stripped as a separator.
+    scheme, sep, segments[0] = segments[0].partition("://")
+    # Strip separators from each component, then drop the empties (mirrors `os.path.join`).
+    joined = "/".join(stripped for stripped in (segment.strip("/") for segment in segments) if stripped)
+    return f"{scheme}{sep}{joined}" if sep else joined
 
 
 def _is_checkpoint_dir(path: Union[str, Path]) -> bool:
