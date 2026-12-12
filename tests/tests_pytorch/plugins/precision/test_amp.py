@@ -91,6 +91,76 @@ def test_optimizer_amp_scaling_support_in_step_method(precision, scaler, should_
         plugin.clip_grad_by_norm.assert_called_once()
 
 
+def test_builtin_fused_adamw_clips_like_the_nonfused_optimizer():
+    from lightning.pytorch.core.optimizer import LightningOptimizer
+
+    torch.manual_seed(0)
+    layer = nn.Linear(4, 1)
+    fused_layer = nn.Linear(4, 1)
+    fused_layer.load_state_dict(layer.state_dict())
+    x = torch.randn(8, 4)
+    y = torch.randn(8, 1)
+
+    class ClippingPrecision(MixedPrecision):
+        def _after_closure(self, model, optimizer):
+            self.clip_gradients(optimizer, clip_val=0.1, gradient_clip_algorithm=GradClipAlgorithmType.NORM)
+
+    def run(model, optimizer):
+        plugin = ClippingPrecision(
+            precision="16-mixed",
+            device="cpu",
+            scaler=torch.amp.GradScaler(device="cpu", init_scale=16.0),
+        )
+
+        def closure():
+            optimizer.zero_grad(set_to_none=True)
+            loss = plugin.scaler.scale(nn.functional.mse_loss(model(x), y))
+            loss.backward()
+            return loss
+
+        plugin.optimizer_step(optimizer, model=Mock(automatic_optimization=True), closure=closure)
+
+    run(layer, torch.optim.AdamW(layer.parameters(), lr=0.1))
+    fused = torch.optim.AdamW(fused_layer.parameters(), lr=0.1, fused=True)
+    run(fused_layer, fused)
+    torch.testing.assert_close(fused_layer.weight, layer.weight)
+    torch.testing.assert_close(fused_layer.bias, layer.bias)
+
+    # The same fused optimizer, seen through the manual-optimization wrapper, can be clipped.
+    wrapped = LightningOptimizer(torch.optim.AdamW(fused_layer.parameters(), lr=0.1, fused=True))
+    plugin = ClippingPrecision(precision="16-mixed", device="cpu", scaler=torch.amp.GradScaler(device="cpu"))
+    plugin.clip_gradients(wrapped, clip_val=0.1, gradient_clip_algorithm=GradClipAlgorithmType.NORM)
+
+
+def test_manual_fused_sgd_clips_after_unscale():
+    """Manual optimization clips before ``opt.step``.
+
+    The clip has to see the unscaled gradient. Clipping the scaled one and then
+    unscaling turns a 0.5 clip into 0.03125 and moves a weight of 1 to 0.996875
+    instead of 0.95.
+    """
+    from lightning.pytorch.core.optimizer import LightningOptimizer
+
+    class QuietPrecision(MixedPrecision):
+        def _after_closure(self, model, optimizer):
+            return
+
+    weight = nn.Parameter(torch.tensor(1.0))
+    optimizer = torch.optim.SGD([weight], lr=0.1, fused=True)
+    wrapped = LightningOptimizer(optimizer)
+    plugin = QuietPrecision(
+        precision="16-mixed",
+        device="cpu",
+        scaler=torch.amp.GradScaler(device="cpu", init_scale=16.0),
+    )
+    loss = plugin.scaler.scale(weight * 10)
+    loss.backward()
+    plugin.clip_gradients(wrapped, clip_val=0.5, gradient_clip_algorithm=GradClipAlgorithmType.NORM)
+    plugin.optimizer_step(optimizer, model=Mock(automatic_optimization=False), closure=lambda: None)
+    torch.testing.assert_close(weight.detach(), torch.tensor(0.95))
+    torch.testing.assert_close(weight.grad, torch.tensor(0.5))
+
+
 def test_amp_with_no_grad():
     """Test that asserts using `no_grad` context wrapper with a persistent AMP context wrapper does not break gradient
     tracking."""
