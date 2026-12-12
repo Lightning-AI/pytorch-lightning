@@ -27,7 +27,7 @@ from torch.utils.data import DataLoader
 
 from lightning.fabric.utilities.imports import _TORCH_GREATER_EQUAL_2_6
 from lightning.pytorch import Trainer
-from lightning.pytorch.callbacks import StochasticWeightAveraging
+from lightning.pytorch.callbacks import Callback, StochasticWeightAveraging
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset, RandomIterableDataset
 from lightning.pytorch.strategies import Strategy
 from lightning.pytorch.strategies.launchers import _MultiProcessingLauncher
@@ -420,3 +420,36 @@ def test_swa_with_infinite_epochs_and_batchnorm(tmp_path):
 
 def _backward_patch(trainer: Trainer) -> AbstractContextManager:
     return mock.patch.object(Strategy, "backward", wraps=trainer.strategy.backward)
+
+
+@pytest.mark.parametrize("swa_epoch_start", [2, 4])
+def test_swa_averages_weights_of_swa_epochs(tmp_path, swa_epoch_start):
+    """The average covers the weights at the end of every SWA epoch, including the last one (Izmailov et al., 2018)."""
+
+    class RecordWeights(Callback):
+        def __init__(self):
+            self.weights = []
+
+        def on_train_epoch_end(self, trainer, pl_module):
+            self.weights.append(pl_module.layer[0].weight.detach().clone())
+
+    max_epochs = 4
+    record = RecordWeights()
+    model = SwaTestModel(batchnorm=False)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=max_epochs,
+        limit_train_batches=3,
+        limit_val_batches=0,
+        callbacks=[record, StochasticWeightAveraging(swa_lrs=0.1, swa_epoch_start=swa_epoch_start)],
+        accelerator="cpu",
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        logger=False,
+        enable_checkpointing=False,
+    )
+    trainer.fit(model)
+
+    # `swa_epoch_start` is 1-based, so the SWA epochs are `swa_epoch_start - 1, ..., max_epochs - 1` (0-based)
+    expected = torch.stack(record.weights[swa_epoch_start - 1 :]).mean(0)
+    torch.testing.assert_close(model.layer[0].weight, expected)

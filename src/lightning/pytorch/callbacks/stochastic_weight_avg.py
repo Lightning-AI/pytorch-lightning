@@ -241,13 +241,9 @@ class StochasticWeightAveraging(Callback):
             if self.n_averaged is None:
                 self.n_averaged = torch.tensor(self._init_n_averaged, dtype=torch.long, device=pl_module.device)
 
-        if (self.swa_start <= trainer.current_epoch <= self.swa_end) and (
-            trainer.current_epoch > self._latest_update_epoch
-        ):
-            assert self.n_averaged is not None
-            assert self._average_model is not None
-            self.update_parameters(self._average_model, pl_module, self.n_averaged, self._avg_fn)
-            self._latest_update_epoch = trainer.current_epoch
+        # The average is updated at the end of each SWA epoch. When resuming from a checkpoint saved before that
+        # update (e.g. on validation end), catch up with the weights of the previous epoch.
+        self._update_average(pl_module, trainer.current_epoch - 1)
 
         # Note: No > here in case the callback is saved with the model and training continues
         if self._max_epochs != -1 and trainer.current_epoch == self.swa_end + 1:
@@ -268,8 +264,17 @@ class StochasticWeightAveraging(Callback):
             trainer.accumulate_grad_batches = trainer.fit_loop.max_batches
 
     @override
-    def on_train_epoch_end(self, trainer: "pl.Trainer", *args: Any) -> None:
+    def on_train_epoch_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
+        self._update_average(pl_module, trainer.current_epoch)
         trainer.fit_loop._skip_backward = False
+
+    def _update_average(self, pl_module: "pl.LightningModule", epoch: int) -> None:
+        if (self.swa_start <= epoch <= self.swa_end) and (epoch > self._latest_update_epoch):
+            if self.n_averaged is None:
+                self.n_averaged = torch.tensor(self._init_n_averaged, dtype=torch.long, device=pl_module.device)
+            assert self._average_model is not None
+            self.update_parameters(self._average_model, pl_module, self.n_averaged, self._avg_fn)
+            self._latest_update_epoch = epoch
 
     @override
     def on_train_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
