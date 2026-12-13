@@ -1980,7 +1980,7 @@ def test_lightning_cli_callback_trainer_default(cleandir):
     assert any(isinstance(c, ModelCheckpoint) for c in cli.trainer.callbacks)
 
 
-def test_cli_strategy_and_accelerator_class_paths():
+def test_cli_strategy_and_accelerator_class_paths(cuda_count_0, mps_count_0):
     """Verify class paths, shorthands, and invalid names for trainer strategy and accelerator."""
     cli = LightningCLI(
         BoringModel,
