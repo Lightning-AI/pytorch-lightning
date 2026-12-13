@@ -19,7 +19,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 ### Changed
 
 - Lightning deprecation warnings now also subclass `FutureWarning`, so they are shown to end users under Python's default warning filters while existing `DeprecationWarning` filters keep working ([#11525](https://github.com/Lightning-AI/pytorch-lightning/issues/11525))
-- Lightning deprecation warnings now also subclass `FutureWarning`, so they are shown to end users under Python's default warning filters while existing `DeprecationWarning` filters keep working ([#11525](https://github.com/Lightning-AI/pytorch-lightning/issues/11525))
 
 ### Removed
 
