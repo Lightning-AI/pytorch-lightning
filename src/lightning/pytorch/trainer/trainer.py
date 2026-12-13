@@ -454,7 +454,11 @@ class Trainer:
         self.test_loop = _EvaluationLoop(self, TrainerFn.TESTING, RunningStage.TESTING, inference_mode=inference_mode)
         self.predict_loop = _PredictionLoop(self, inference_mode=inference_mode)
 
-        if not isinstance(accumulate_grad_batches, int) or accumulate_grad_batches < 1:
+        if (
+            isinstance(accumulate_grad_batches, bool)
+            or not isinstance(accumulate_grad_batches, int)
+            or accumulate_grad_batches < 1
+        ):
             raise MisconfigurationException(
                 f"`accumulate_grad_batches` must be a positive integer. You passed in {accumulate_grad_batches!r}."
             )
