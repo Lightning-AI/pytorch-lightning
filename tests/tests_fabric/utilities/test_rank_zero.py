@@ -49,3 +49,18 @@ def test_rank_zero_priority(environ, expected_rank):
     """Test the priority in which the rank gets determined when multiple environment variables are available."""
     with mock.patch.dict(os.environ, environ):
         assert _get_rank() == expected_rank
+
+
+def test_lightning_deprecation_warning_is_a_future_warning():
+    from lightning.fabric.utilities.rank_zero import LightningDeprecationWarning
+
+    assert issubclass(LightningDeprecationWarning, FutureWarning)
+    # keep ``DeprecationWarning`` as a base so ``pytest.deprecated_call`` and user filters keep working
+    assert issubclass(LightningDeprecationWarning, DeprecationWarning)
+
+
+def test_rank_zero_deprecation_emits_a_future_warning():
+    from lightning.fabric.utilities.rank_zero import rank_zero_deprecation
+
+    with pytest.warns(FutureWarning, match="is deprecated"):
+        rank_zero_deprecation("This API is deprecated")
