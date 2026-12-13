@@ -118,7 +118,7 @@ class SpikeDetection:
 
         if fabric.global_rank == 0:
             assert self.exclude_batches_path is not None
-            os.makedirs(os.path.dirname(self.exclude_batches_path), exist_ok=True)
+            os.makedirs(os.path.dirname(self.exclude_batches_path) or ".", exist_ok=True)
 
             with open(self.exclude_batches_path, "w") as f:
                 json.dump(self.bad_batches, f, indent=4)
