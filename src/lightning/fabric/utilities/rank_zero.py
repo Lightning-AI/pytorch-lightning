@@ -50,8 +50,14 @@ rank_zero_only = rank_zero_module.rank_zero_only
 rank_zero_only.rank = getattr(rank_zero_only, "rank", _get_rank() or 0)
 
 
-class LightningDeprecationWarning(DeprecationWarning):
-    """Deprecation warnings raised by Lightning."""
+class LightningDeprecationWarning(FutureWarning, DeprecationWarning):
+    """Deprecation warnings raised by Lightning.
+
+    Subclasses both :class:`FutureWarning` and :class:`DeprecationWarning`:
+    Python's default filters hide ``DeprecationWarning`` from end users but show ``FutureWarning``,
+    while existing ``pytest.deprecated_call`` checks and downstream ``DeprecationWarning`` filters keep working.
+
+    """
 
 
 rank_zero_module.rank_zero_deprecation_category = LightningDeprecationWarning
