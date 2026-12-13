@@ -324,6 +324,9 @@ class Trainer:
             MisconfigurationException:
                 If ``gradient_clip_algorithm`` is invalid.
 
+            MisconfigurationException:
+                If ``accumulate_grad_batches`` is not a positive integer.
+
         """
         super().__init__()
         log.debug(f"{self.__class__.__name__}: Initializing trainer with parameters: {locals()}")
@@ -451,6 +454,10 @@ class Trainer:
         self.test_loop = _EvaluationLoop(self, TrainerFn.TESTING, RunningStage.TESTING, inference_mode=inference_mode)
         self.predict_loop = _PredictionLoop(self, inference_mode=inference_mode)
 
+        if not isinstance(accumulate_grad_batches, int) or accumulate_grad_batches < 1:
+            raise MisconfigurationException(
+                f"`accumulate_grad_batches` must be a positive integer. You passed in {accumulate_grad_batches!r}."
+            )
         self.accumulate_grad_batches = accumulate_grad_batches
 
         # init callbacks
