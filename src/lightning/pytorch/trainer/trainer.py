@@ -91,8 +91,8 @@ class Trainer:
     def __init__(
         self,
         *,
-        accelerator: Union[str, Accelerator] = "auto",
-        strategy: Union[str, Strategy] = "auto",
+        accelerator: Union[Accelerator, str] = "auto",
+        strategy: Union[Strategy, str] = "auto",
         devices: Union[list[int], str, int] = "auto",
         num_nodes: int = 1,
         precision: Optional[_PRECISION_INPUT] = None,
