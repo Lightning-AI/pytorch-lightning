@@ -15,7 +15,7 @@ from collections.abc import Iterable
 
 import pytest
 import torch
-from torch.utils.data import BatchSampler, SequentialSampler
+from torch.utils.data import BatchSampler, DistributedSampler, SequentialSampler
 
 from lightning.fabric.utilities.data import has_len
 from lightning.pytorch import LightningModule, Trainer, seed_everything
@@ -69,6 +69,32 @@ def test_unrepeated_distributed_sampler(shuffle):
     assert indices[1][-1] == 30 if shuffle else 101
     assert indices[2][-1] == 29 if shuffle else 102
     assert indices[3][-1] == 35 if shuffle else 99
+
+
+def test_unrepeated_distributed_sampler_seed():
+    """The inherited seed reaches the shuffle, as it does in the native sampler."""
+    dataset = range(11)
+    world_size = 3
+    seed = 57
+
+    partitions = []
+    for rank in range(world_size):
+        kwargs = dict(rank=rank, num_replicas=world_size, shuffle=True, seed=seed)
+        sampler = UnrepeatedDistributedSampler(dataset, **kwargs)
+        reference = DistributedSampler(dataset, **kwargs)
+        sampler.set_epoch(0)
+        reference.set_epoch(0)
+        partition = list(sampler)
+        partitions.append(partition)
+        # the native sampler pads to an even split; compare the unpadded prefix
+        assert partition == list(reference)[: len(partition)]
+
+    # every sample is covered exactly once across ranks
+    assert sorted(index for partition in partitions for index in partition) == list(dataset)
+
+    # a nonzero seed changes the order relative to the default
+    default_order = list(UnrepeatedDistributedSampler(dataset, rank=0, num_replicas=world_size, shuffle=True))
+    assert partitions[0] != default_order
 
 
 def test_index_batch_sampler():
