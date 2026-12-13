@@ -514,9 +514,9 @@ def test_trainer_max_steps_and_epochs_validation(max_epochs, max_steps, incorrec
         Trainer(max_epochs=max_epochs, max_steps=max_steps)
 
 
-@pytest.mark.parametrize("accumulate_grad_batches", [0, -1, 2.5])
+@pytest.mark.parametrize("accumulate_grad_batches", [0, -1, 2.5, True, False])
 def test_trainer_accumulate_grad_batches_validation(accumulate_grad_batches):
-    """Don't allow accumulate_grad_batches to be less than 1 or a float."""
+    """Don't allow accumulate_grad_batches to be less than 1, a float, or a bool."""
     with pytest.raises(MisconfigurationException, match="`accumulate_grad_batches` must be a positive integer"):
         Trainer(accumulate_grad_batches=accumulate_grad_batches)
 
