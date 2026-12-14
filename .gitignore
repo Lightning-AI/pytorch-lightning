@@ -22,6 +22,8 @@ docs/source-pytorch/integrations/hpu
 docs/source-pytorch/integrations/strategies/Hivemind.rst
 
 docs/source-fabric/*/generated
+docs/paper/jats/
+docs/paper/paper.pdf
 
 # C extensions
 *.so
