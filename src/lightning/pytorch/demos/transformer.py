@@ -147,7 +147,7 @@ class WikiText2(Dataset):
         if os.path.exists(destination):
             return
         with open(destination, "w") as f:
-            f.write(requests.get(url).text)
+            f.write(requests.get(url, timeout=60).text)
 
 
 class Dictionary:
