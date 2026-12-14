@@ -32,6 +32,7 @@ from lightning.fabric.strategies.fsdp import (
     _get_full_state_dict_context,
     _is_full_checkpoint,
     _is_sharded_checkpoint,
+    _prepare_sharded_checkpoint_dir,
 )
 from lightning.fabric.strategies.launchers.subprocess_script import _SubprocessScriptLauncher
 from lightning.fabric.strategies.parallel import ParallelStrategy
@@ -47,7 +48,6 @@ from lightning.fabric.utilities.cloud_io import (
     _is_checkpoint_dir,
     _is_local_file_protocol,
     _load,
-    _prepare_directory_checkpoint,
     _remove_checkpoint,
     _resolve_path,
 )
@@ -272,6 +272,7 @@ class ModelParallelStrategy(ParallelStrategy):
             full_state_dict=(not self._save_distributed_checkpoint),
             rank=self.global_rank,
             filter=filter,
+            barrier=self.barrier,
         )
 
     @override
@@ -365,6 +366,7 @@ def _save_checkpoint(
     full_state_dict: bool,
     rank: int,
     filter: Optional[dict[str, Callable[[str, Any], bool]]] = None,
+    barrier: Optional[Callable[[], None]] = None,
 ) -> None:
     if _is_checkpoint_dir(path) and full_state_dict and not _is_sharded_checkpoint(path):
         raise IsADirectoryError(f"The checkpoint path exists and is a directory: {path}")
@@ -412,7 +414,7 @@ def _save_checkpoint(
         if rank == 0:
             _atomic_save(converted_state, path)
     else:
-        _prepare_directory_checkpoint(path)
+        _prepare_sharded_checkpoint_dir(path, rank, barrier)
         _distributed_checkpoint_save(converted_state, path)
         if rank == 0:
             _atomic_save(metadata, _checkpoint_join(path, _METADATA_FILENAME))

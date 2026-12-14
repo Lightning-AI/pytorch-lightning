@@ -585,7 +585,7 @@ def test_save_checkpoint_does_not_corrupt_remote_path(monkeypatch):
         "lightning.fabric.strategies.fsdp._distributed_checkpoint_save",
         lambda state, path: captured.update(path=path),
     )
-    monkeypatch.setattr("lightning.fabric.strategies.fsdp._prepare_directory_checkpoint", lambda p: None)
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp._prepare_sharded_checkpoint_dir", lambda *_: None)
     monkeypatch.setattr("lightning.fabric.strategies.fsdp._is_checkpoint_dir", lambda p: False)
     monkeypatch.setattr("lightning.fabric.strategies.fsdp._atomic_save", lambda obj, path: None)
     monkeypatch.setattr(
@@ -751,3 +751,59 @@ def test_distributed_checkpoint_load_strict(tmp_path):
     _distributed_checkpoint_load(module_state, tmp_path, strict=False)
     assert torch.equal(module_state["model"]["weight"], torch.ones(2))
     assert torch.equal(module_state["model"]["extra"], torch.zeros(2))
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("rank", [0, 1])
+def test_prepare_sharded_checkpoint_dir_removes_metadata_before_barrier(tmp_path, remote, rank):
+    """Rank 0 removes the metadata file of the previous save before any rank passes the barrier and writes shards."""
+    import fsspec
+
+    from lightning.fabric.strategies.fsdp import _prepare_sharded_checkpoint_dir
+
+    if remote:
+        fs = fsspec.filesystem("memory")
+        path = f"memory://{tmp_path.name}/last.ckpt"
+        fs.pipe({f"{path}/meta.pt": b"old", f"{path}/__0_0.distcp": b"old"})
+        shard_exists = lambda: fs.isfile(f"{path}/__0_0.distcp")
+    else:
+        path = tmp_path / "last.ckpt"
+        path.mkdir()
+        (path / "meta.pt").write_bytes(b"old")
+        (path / "__0_0.distcp").write_bytes(b"old")
+        shard_exists = (path / "__0_0.distcp").is_file
+    assert _is_sharded_checkpoint(path)
+
+    at_barrier = []
+    _prepare_sharded_checkpoint_dir(path, rank=rank, barrier=lambda: at_barrier.append(_is_sharded_checkpoint(path)))
+    # on rank 1 the removal is left to rank 0, which all ranks wait for at the barrier
+    assert at_barrier == [rank != 0]
+    assert shard_exists()
+
+    if remote:
+        fs.rm(f"memory://{tmp_path.name}", recursive=True)
+
+
+@mock.patch("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: isinstance(m, nn.Module))
+@mock.patch("lightning.fabric.strategies.fsdp._get_sharded_state_dict_context", return_value=MagicMock())
+def test_sharded_resave_crash_does_not_leave_loadable_checkpoint(_, tmp_path, monkeypatch):
+    """A crash after the shards of a re-save are written must not leave a checkpoint that loads as a mix of the shards
+    of the new save and the metadata of the previous one."""
+    path = tmp_path / "last.ckpt"
+    path.mkdir()
+    torch.save({"step": 2}, path / "meta.pt")
+    strategy = FSDPStrategy(state_dict_type="sharded")
+
+    def crash(state, dest):
+        (path / "__0_0.distcp").write_text("4")
+        raise RuntimeError("killed")
+
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp._distributed_checkpoint_save", crash)
+    with pytest.raises(RuntimeError, match="killed"):
+        strategy.save_checkpoint(path, state={"model": nn.Linear(2, 2), "step": 4})
+    assert not _is_sharded_checkpoint(path)
+
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp._distributed_checkpoint_save", lambda state, dest: None)
+    strategy.save_checkpoint(path, state={"model": nn.Linear(2, 2), "step": 4})
+    assert _is_sharded_checkpoint(path)
+    assert torch.load(path / "meta.pt")["step"] == 4

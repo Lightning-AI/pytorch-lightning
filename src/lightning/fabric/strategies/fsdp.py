@@ -478,7 +478,7 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
         module = modules[0]
 
         if self._state_dict_type == "sharded":
-            _prepare_directory_checkpoint(path)
+            _prepare_sharded_checkpoint_dir(path, self.global_rank, self.barrier)
 
             state_dict_ctx = _get_sharded_state_dict_context(module)
 
@@ -963,6 +963,23 @@ def _move_torchmetrics_to_device(module: torch.nn.Module, device: torch.device) 
 
     for metric in (m for m in module.modules() if isinstance(m, Metric)):
         metric.to(device)  # `.to()` is in-place
+
+
+def _prepare_sharded_checkpoint_dir(path: _PATH, rank: int, barrier: Optional[Callable[[], None]] = None) -> None:
+    """Prepare ``path`` to receive the shards of a new sharded checkpoint.
+
+    A save into an existing sharded checkpoint (e.g. ``last.ckpt`` with ``ModelCheckpoint(save_last=True)``) rewrites
+    the shards in place, and rank 0 writes the metadata file only after all shards are written. If the old metadata
+    file were still there, a crash in between would leave a directory that :func:`_is_sharded_checkpoint` accepts but
+    whose shards and metadata come from two different saves. Rank 0 therefore removes the old metadata file first, and
+    all ranks wait for it before any shard is written, so that such a directory fails to load instead.
+
+    """
+    _prepare_directory_checkpoint(path)
+    if rank == 0:
+        _remove_checkpoint(_checkpoint_join(path, _METADATA_FILENAME))
+    if barrier is not None:
+        barrier()
 
 
 def _distributed_checkpoint_save(converted_state: dict[str, Any], path: _PATH) -> None:

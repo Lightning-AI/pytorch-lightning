@@ -1094,7 +1094,7 @@ def test_pl_save_checkpoint_does_not_corrupt_remote_path(monkeypatch):
         "lightning.pytorch.strategies.fsdp._distributed_checkpoint_save",
         lambda state, path: captured.update(path=path),
     )
-    monkeypatch.setattr("lightning.pytorch.strategies.fsdp._prepare_directory_checkpoint", lambda p: None)
+    monkeypatch.setattr("lightning.pytorch.strategies.fsdp._prepare_sharded_checkpoint_dir", lambda *_: None)
     monkeypatch.setattr("lightning.pytorch.strategies.fsdp._is_checkpoint_dir", lambda p: False)
     monkeypatch.setattr("lightning.pytorch.strategies.fsdp._atomic_save", lambda obj, path: None)
     checkpoint = {"state_dict": {"w": torch.zeros(2)}, "optimizer_states": []}
@@ -1118,3 +1118,26 @@ def test_fsdp_distributed_sampler_kwargs_uses_world_size(monkeypatch):
     strategy.num_nodes = 2
 
     assert strategy.distributed_sampler_kwargs == {"num_replicas": 3, "rank": 0}
+
+
+def test_sharded_resave_crash_does_not_leave_loadable_checkpoint(tmp_path, monkeypatch):
+    """A crash after the shards of a re-save (e.g. of ``last.ckpt``) are written must not leave a checkpoint that
+    loads as a mix of the shards of the new save and the trainer state of the previous one."""
+    path = tmp_path / "last.ckpt"
+    path.mkdir()
+    torch.save({"global_step": 2}, path / "meta.pt")
+    strategy = FSDPStrategy(state_dict_type="sharded")
+
+    def crash(state, dest):
+        (path / "__0_0.distcp").write_text("4")
+        raise RuntimeError("killed")
+
+    monkeypatch.setattr("lightning.pytorch.strategies.fsdp._distributed_checkpoint_save", crash)
+    with pytest.raises(RuntimeError, match="killed"):
+        strategy.save_checkpoint({"state_dict": {}, "optimizer_states": [], "global_step": 4}, path)
+    assert not _is_sharded_checkpoint(path)
+
+    monkeypatch.setattr("lightning.pytorch.strategies.fsdp._distributed_checkpoint_save", lambda state, dest: None)
+    strategy.save_checkpoint({"state_dict": {}, "optimizer_states": [], "global_step": 4}, path)
+    assert _is_sharded_checkpoint(path)
+    assert torch.load(path / "meta.pt")["global_step"] == 4

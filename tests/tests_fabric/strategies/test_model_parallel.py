@@ -363,7 +363,7 @@ def test_model_parallel_save_checkpoint_does_not_corrupt_remote_path(monkeypatch
     captured = {}
     monkeypatch.setattr(mp, "_has_dtensor_modules", lambda m: True)
     monkeypatch.setattr(mp, "_distributed_checkpoint_save", lambda state, path: captured.update(path=path))
-    monkeypatch.setattr(mp, "_prepare_directory_checkpoint", lambda p: None)
+    monkeypatch.setattr(mp, "_prepare_sharded_checkpoint_dir", lambda *_: None)
     monkeypatch.setattr(mp, "_is_checkpoint_dir", lambda p: False)
     monkeypatch.setattr(mp, "_atomic_save", lambda obj, path: captured.update(meta=str(path)))
     monkeypatch.setattr(
@@ -435,3 +435,34 @@ def test_model_parallel_load_checkpoint_loads_non_tensor_metadata(monkeypatch, t
     assert captured["strict"] is False
     assert isinstance(state["user_meta"], _NonTensorMeta)
     assert state["user_meta"].value == 42
+
+
+@RunIf(min_torch="2.4")
+def test_sharded_resave_crash_does_not_leave_loadable_checkpoint(tmp_path, monkeypatch):
+    """A crash after the shards of a re-save are written must not leave a checkpoint that loads as a mix of the shards
+    of the new save and the metadata of the previous one."""
+    from lightning.fabric.strategies import model_parallel as mp
+
+    path = tmp_path / "last.ckpt"
+    path.mkdir()
+    torch.save({"step": 2}, path / "meta.pt")
+    monkeypatch.setattr(mp, "_has_dtensor_modules", lambda m: isinstance(m, nn.Module))
+    monkeypatch.setattr(
+        "torch.distributed.checkpoint.state_dict.get_model_state_dict", lambda obj, options=None: {"w": 1}
+    )
+
+    def crash(state, dest):
+        (path / "__0_0.distcp").write_text("4")
+        raise RuntimeError("killed")
+
+    barrier = Mock()
+    monkeypatch.setattr(mp, "_distributed_checkpoint_save", crash)
+    with pytest.raises(RuntimeError, match="killed"):
+        mp._save_checkpoint(path, {"model": nn.Linear(2, 2), "step": 4}, full_state_dict=False, rank=0, barrier=barrier)
+    assert not _is_sharded_checkpoint(path)
+    barrier.assert_called_once()
+
+    monkeypatch.setattr(mp, "_distributed_checkpoint_save", lambda state, dest: None)
+    mp._save_checkpoint(path, {"model": nn.Linear(2, 2), "step": 4}, full_state_dict=False, rank=0)
+    assert _is_sharded_checkpoint(path)
+    assert torch.load(path / "meta.pt")["step"] == 4
