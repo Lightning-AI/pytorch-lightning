@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import copy
 import logging
 import re
 import time
@@ -325,6 +326,9 @@ def test_val_check_interval_unit_step_manual_optimization_multiple_steps(
         ("on_validation_end", 4, [6, 10]),
         # saved after the first batch, which didn't step: no validation was due at step 0
         ("on_train_batch_end", 0, [4, 6, 10]),
+        # saved after the batch that passed step 3, before its validation: like with `val_check_interval_unit="batch"`,
+        # resuming from `on_train_batch_end` of a batch that is due for validation fast-forwards that validation
+        ("on_train_batch_end", 4, [6, 10]),
     ],
 )
 def test_val_check_interval_unit_step_manual_optimization_restart(
@@ -399,7 +403,9 @@ def test_val_check_interval_unit_step_manual_optimization_restart(
     epoch_loop = trainer.fit_loop.epoch_loop
 
     if interrupt_at == "validation_step":
-        interrupted_trainer = Trainer(callbacks=OnExceptionCheckpoint(tmp_path), **trainer_kwargs)
+        interrupted_trainer = Trainer(
+            callbacks=OnExceptionCheckpoint(tmp_path), **{**trainer_kwargs, "enable_checkpointing": True}
+        )
         with pytest.raises(FailInValidation):
             interrupted_trainer.fit(TestModel(fail_in_validation=True))
     else:
@@ -413,7 +419,12 @@ def test_val_check_interval_unit_step_manual_optimization_restart(
     assert resumed_model.validation_called_at_step == expected_after_resume
     assert resumed_trainer.global_step == trainer.global_step
     assert resumed_epoch_loop._batches_that_stepped == epoch_loop._batches_that_stepped
-    assert resumed_epoch_loop.val_loop.batch_progress.total == epoch_loop.val_loop.batch_progress.total
+    expected_val_progress = copy.deepcopy(epoch_loop.val_loop.batch_progress.total)
+    if interrupt_at == "validation_step":
+        # the validation batch that failed was started but never completed
+        expected_val_progress.ready += 1
+        expected_val_progress.started += 1
+    assert resumed_epoch_loop.val_loop.batch_progress.total == expected_val_progress
 
 
 @pytest.mark.parametrize(
