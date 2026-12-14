@@ -1121,8 +1121,8 @@ def test_fsdp_distributed_sampler_kwargs_uses_world_size(monkeypatch):
 
 
 def test_sharded_resave_crash_does_not_leave_loadable_checkpoint(tmp_path, monkeypatch):
-    """A crash after the shards of a re-save (e.g. of ``last.ckpt``) are written must not leave a checkpoint that
-    loads as a mix of the shards of the new save and the trainer state of the previous one."""
+    """A crash after the shards of a re-save (e.g. of ``last.ckpt``) are written must not leave a checkpoint that loads
+    as a mix of the shards of the new save and the trainer state of the previous one."""
     path = tmp_path / "last.ckpt"
     path.mkdir()
     torch.save({"global_step": 2}, path / "meta.pt")

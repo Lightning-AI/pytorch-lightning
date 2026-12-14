@@ -346,8 +346,8 @@ def test_model_parallel_pytorch_save_checkpoint_remote_path(monkeypatch):
 
 @RunIf(min_torch="2.4")
 def test_sharded_resave_crash_does_not_leave_loadable_checkpoint(tmp_path, monkeypatch):
-    """A crash after the shards of a re-save (e.g. of ``last.ckpt``) are written must not leave a checkpoint that
-    loads as a mix of the shards of the new save and the trainer state of the previous one."""
+    """A crash after the shards of a re-save (e.g. of ``last.ckpt``) are written must not leave a checkpoint that loads
+    as a mix of the shards of the new save and the trainer state of the previous one."""
     from lightning.pytorch.strategies import model_parallel as mp
 
     path = tmp_path / "last.ckpt"

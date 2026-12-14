@@ -941,6 +941,29 @@ def _is_sharded_checkpoint(path: _PATH) -> bool:
     return fs.isfile(str(path).rstrip("/") + "/" + _METADATA_FILENAME)
 
 
+def _is_incomplete_sharded_checkpoint(path: _PATH) -> bool:
+    """Whether the path points to a directory left behind by a sharded save that did not finish.
+
+    The metadata file of a sharded checkpoint is written last, after all shards (see
+    :func:`_prepare_sharded_checkpoint_dir`). A directory without it that is empty or holds files of
+    ``torch.distributed.checkpoint`` was therefore not completely saved. Directories of other formats (e.g. DeepSpeed)
+    do not match.
+
+    """
+    if _is_local_file_protocol(str(path)):
+        path = Path(path)
+        if not path.is_dir() or (path / _METADATA_FILENAME).is_file():
+            return False
+        names = [child.name for child in path.iterdir()]
+    else:
+        fs = get_filesystem(path)
+        path = str(path).rstrip("/")
+        if not fs.isdir(path) or fs.isfile(path + "/" + _METADATA_FILENAME):
+            return False
+        names = [child.rstrip("/").rsplit("/", 1)[-1] for child in fs.ls(path, detail=False)]
+    return not names or any(name == ".metadata" or name.endswith(".distcp") for name in names)
+
+
 def _is_full_checkpoint(path: _PATH) -> bool:
     if _is_local_file_protocol(str(path)):
         return Path(path).is_file()

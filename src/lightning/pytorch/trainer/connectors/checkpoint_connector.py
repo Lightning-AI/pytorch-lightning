@@ -24,7 +24,9 @@ from torch import Tensor
 
 import lightning.pytorch as pl
 from lightning.fabric.plugins.environments.slurm import SLURMEnvironment
-from lightning.fabric.utilities.cloud_io import _is_dir, get_filesystem
+from lightning.fabric.strategies.fsdp import _is_incomplete_sharded_checkpoint, _is_sharded_checkpoint
+from lightning.fabric.utilities.cloud_io import _checkpoint_join, _is_dir, get_filesystem
+from lightning.fabric.utilities.load import _METADATA_FILENAME
 from lightning.fabric.utilities.types import _PATH
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.plugins.precision import MixedPrecision
@@ -115,6 +117,34 @@ class _CheckpointConnector:
             )
         return ckpt_path
 
+    def _newest_complete_checkpoint(self, incomplete_path: _PATH, fn: str) -> str:
+        """Find the newest complete checkpoint saved by a ``ModelCheckpoint``, to resume from instead of a last
+        checkpoint whose save did not finish."""
+        candidates: set[str] = set()
+        for callback in self.trainer.checkpoint_callbacks:
+            if isinstance(callback, ModelCheckpoint):
+                candidates |= callback._find_checkpoints(self.trainer)
+        candidates_ts = {}
+        for path in candidates:
+            if _is_incomplete_sharded_checkpoint(path):
+                continue
+            # the metadata file is written last, so its time is when the sharded checkpoint was completed
+            stamp = _checkpoint_join(path, _METADATA_FILENAME) if _is_sharded_checkpoint(path) else path
+            candidates_ts[path] = get_filesystem(stamp).modified(stamp)
+        if not candidates_ts:
+            raise ValueError(
+                f'`.{fn}(ckpt_path="last")` is set, but the last checkpoint {str(incomplete_path)!r} is incomplete,'
+                " which happens when the process stops while it is being saved, and no complete checkpoint was found"
+                f" to resume from instead. Pass the path of a checkpoint with `.{fn}(ckpt_path=...)`."
+            )
+        newest = max(candidates_ts, key=candidates_ts.get)  # type: ignore[arg-type]
+        rank_zero_warn(
+            f'`.{fn}(ckpt_path="last")` is set, but the last checkpoint {str(incomplete_path)!r} is incomplete, which'
+            " happens when the process stops while it is being saved. Resuming from the newest complete checkpoint"
+            f" {newest!r} instead."
+        )
+        return newest
+
     def _parse_ckpt_path(
         self, state_fn: TrainerFn, ckpt_path: Optional[_PATH], model_provided: bool, model_connected: bool
     ) -> Optional[_PATH]:
@@ -195,6 +225,8 @@ class _CheckpointConnector:
                 )
                 return None
             ckpt_path = max(candidates_ts, key=candidates_ts.get)  # type: ignore[arg-type]
+            if _is_incomplete_sharded_checkpoint(ckpt_path):
+                ckpt_path = self._newest_complete_checkpoint(ckpt_path, fn)
 
         elif ckpt_path == "hpc":
             if not self._hpc_resume_path:

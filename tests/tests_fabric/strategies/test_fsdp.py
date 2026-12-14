@@ -807,3 +807,40 @@ def test_sharded_resave_crash_does_not_leave_loadable_checkpoint(_, tmp_path, mo
     strategy.save_checkpoint(path, state={"model": nn.Linear(2, 2), "step": 4})
     assert _is_sharded_checkpoint(path)
     assert torch.load(path / "meta.pt")["step"] == 4
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize(
+    ("files", "incomplete"),
+    [
+        ([], True),  # the save stopped before any file was written
+        (["__0_0.distcp"], True),
+        ([".metadata", "__0_0.distcp"], True),
+        (["meta.pt", ".metadata", "__0_0.distcp"], False),
+        (["latest", "zero_to_fp32.py"], False),  # another format, e.g. DeepSpeed
+    ],
+)
+def test_is_incomplete_sharded_checkpoint(tmp_path, remote, files, incomplete):
+    import fsspec
+
+    from lightning.fabric.strategies.fsdp import _is_incomplete_sharded_checkpoint
+
+    if remote:
+        fs = fsspec.filesystem("memory")
+        path = f"memory://{tmp_path.name}/last.ckpt"
+        fs.makedirs(path, exist_ok=True)
+        fs.pipe({f"{path}/{name}": b"" for name in files})
+    else:
+        path = tmp_path / "last.ckpt"
+        path.mkdir()
+        for name in files:
+            (path / name).touch()
+    try:
+        if remote and not files:
+            # object storage has no empty directories, so nothing to detect
+            incomplete = fs.isdir(path)
+        assert _is_incomplete_sharded_checkpoint(path) is incomplete
+        assert _is_incomplete_sharded_checkpoint(f"{path}/missing.ckpt") is False
+    finally:
+        if remote:
+            fs.rm(f"memory://{tmp_path.name}", recursive=True)

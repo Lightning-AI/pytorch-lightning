@@ -27,7 +27,7 @@ import warnings
 from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any, Literal, Optional, Union
+from typing import Any, Callable, Literal, Optional, Union
 from weakref import proxy
 
 import torch
@@ -890,15 +890,18 @@ class ModelCheckpoint(Checkpoint):
         return ckpt_path
 
     def _find_last_checkpoints(self, trainer: "pl.Trainer") -> set[str]:
-        # find all checkpoints in the folder
-        ckpt_path = self.__resolve_ckpt_dir(trainer)
         last_pattern = rf"^{self.CHECKPOINT_NAME_LAST}(-(\d+))?"
+        return self._find_checkpoints(trainer, lambda path: bool(re.match(last_pattern, path.stem)))
 
-        def _is_last(path: Path) -> bool:
-            return path.suffix == self.FILE_EXTENSION and bool(re.match(last_pattern, path.stem))
-
+    def _find_checkpoints(self, trainer: "pl.Trainer", keep: Callable[[Path], bool] = lambda _: True) -> set[str]:
+        """Find the checkpoints in the folder of this callback for which ``keep`` returns ``True``."""
+        ckpt_path = self.__resolve_ckpt_dir(trainer)
         if self._fs.exists(ckpt_path):
-            candidates = [p for p in self._fs.ls(ckpt_path, detail=False) if _is_last(Path(p))]
+            candidates = [
+                p
+                for p in self._fs.ls(ckpt_path, detail=False)
+                if Path(p).suffix == self.FILE_EXTENSION and keep(Path(p))
+            ]
             if _is_local_file_protocol(ckpt_path):
                 return {os.path.normpath(p) for p in candidates}
             # `ls` returns remote paths without their protocol, and `normpath` would corrupt one

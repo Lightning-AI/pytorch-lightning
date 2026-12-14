@@ -334,3 +334,55 @@ def test_resume_with_tuner_callback_restores_training_state(tmp_path, tuner_call
     assert probe.state == (2, 8, True, 8)
     assert trainer.global_step == 12
     assert trainer.ckpt_path == ckpt_path
+
+
+def _make_checkpoint_dir(path, files, mtime):
+    path.mkdir()
+    for name in files:
+        (path / name).touch()
+        os.utime(path / name, (mtime, mtime))
+    os.utime(path, (mtime, mtime))
+
+
+def test_ckpt_path_last_falls_back_from_incomplete_sharded_checkpoint(tmp_path):
+    """A sharded last checkpoint whose save did not finish is skipped in favor of the newest complete checkpoint."""
+    complete = ["meta.pt", ".metadata", "__0_0.distcp"]
+    _make_checkpoint_dir(tmp_path / "epoch=0-step=2.ckpt", complete, mtime=1000)
+    _make_checkpoint_dir(tmp_path / "epoch=0-step=4.ckpt", complete, mtime=2000)
+    # a top-k checkpoint whose save did not finish either
+    _make_checkpoint_dir(tmp_path / "epoch=0-step=6.ckpt", [".metadata", "__0_0.distcp"], mtime=3000)
+    _make_checkpoint_dir(tmp_path / "last.ckpt", [".metadata", "__0_0.distcp"], mtime=3000)
+    trainer = Trainer(default_root_dir=tmp_path, callbacks=ModelCheckpoint(dirpath=tmp_path), logger=False)
+    connector = trainer._checkpoint_connector
+
+    with pytest.warns(UserWarning, match=r"last\.ckpt' is incomplete.*epoch=0-step=4\.ckpt' instead"):
+        ckpt_path = connector._parse_ckpt_path(TrainerFn.FITTING, "last", model_provided=True, model_connected=True)
+    assert ckpt_path == str(tmp_path / "epoch=0-step=4.ckpt")
+
+    # the time of a sharded checkpoint is the time its metadata file was written
+    os.utime(tmp_path / "epoch=0-step=2.ckpt" / "meta.pt", (2500, 2500))
+    with pytest.warns(UserWarning, match="incomplete"):
+        ckpt_path = connector._parse_ckpt_path(TrainerFn.FITTING, "last", model_provided=True, model_connected=True)
+    assert ckpt_path == str(tmp_path / "epoch=0-step=2.ckpt")
+
+
+def test_ckpt_path_last_incomplete_sharded_checkpoint_without_fallback(tmp_path):
+    """Without a complete checkpoint to fall back to, an incomplete last checkpoint raises an error."""
+    _make_checkpoint_dir(tmp_path / "last.ckpt", [], mtime=1000)
+    trainer = Trainer(default_root_dir=tmp_path, callbacks=ModelCheckpoint(dirpath=tmp_path), logger=False)
+    with pytest.raises(ValueError, match=r"last\.ckpt' is incomplete.*no complete checkpoint was found"):
+        trainer._checkpoint_connector._parse_ckpt_path(
+            TrainerFn.FITTING, "last", model_provided=True, model_connected=True
+        )
+
+
+@pytest.mark.parametrize("last_files", [["meta.pt", ".metadata", "__0_0.distcp"], ["latest", "zero_to_fp32.py"]])
+def test_ckpt_path_last_complete_directory_is_kept(tmp_path, last_files):
+    """A complete sharded last checkpoint, and directories of other formats (e.g. DeepSpeed), are used as before."""
+    _make_checkpoint_dir(tmp_path / "epoch=0-step=4.ckpt", ["meta.pt", ".metadata"], mtime=1000)
+    _make_checkpoint_dir(tmp_path / "last.ckpt", last_files, mtime=2000)
+    trainer = Trainer(default_root_dir=tmp_path, callbacks=ModelCheckpoint(dirpath=tmp_path), logger=False)
+    ckpt_path = trainer._checkpoint_connector._parse_ckpt_path(
+        TrainerFn.FITTING, "last", model_provided=True, model_connected=True
+    )
+    assert ckpt_path == str(tmp_path / "last.ckpt")
