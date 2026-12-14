@@ -55,8 +55,7 @@ def test_lightning_deprecation_warning_is_a_future_warning():
     from lightning.fabric.utilities.rank_zero import LightningDeprecationWarning
 
     assert issubclass(LightningDeprecationWarning, FutureWarning)
-    # keep ``DeprecationWarning`` as a base so ``pytest.deprecated_call`` and user filters keep working
-    assert issubclass(LightningDeprecationWarning, DeprecationWarning)
+    assert not issubclass(LightningDeprecationWarning, DeprecationWarning)
 
 
 def test_rank_zero_deprecation_emits_a_future_warning():
