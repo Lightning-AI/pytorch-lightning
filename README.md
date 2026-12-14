@@ -123,7 +123,7 @@ pip install https://github.com/Lightning-AI/lightning/archive/refs/heads/master.
 or from testing PyPI
 
 ```bash
-pip install -U -i https://test.pypi.org/simple/ lightning
+pip install -iU https://test.pypi.org/simple/ pytorch-lightning
 ```
 
 </details>
