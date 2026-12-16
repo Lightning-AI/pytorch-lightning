@@ -53,7 +53,9 @@ class Tqdm(_tqdm):
         if should_be_padded and "e" not in n:
             if "." not in n and len(n) < _PAD_SIZE:
                 try:
-                    _ = float(n)
+                    if not math.isfinite(float(n)):
+                        # padding "nan" or "inf" would produce "nan.0" or "-inf."
+                        return n
                 except ValueError:
                     return n
                 n += "."
