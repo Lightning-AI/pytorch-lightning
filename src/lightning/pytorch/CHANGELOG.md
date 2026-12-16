@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `TQDMProgressBar` showing non-finite metric values as `nan.0`, `inf.0` or `-inf.` instead of `nan`, `inf` and `-inf`
+- Fixed `TQDMProgressBar` showing non-finite metric values as `nan.0`, `inf.0` or `-inf.` instead of `nan`, `inf` and `-inf` ([#22368](https://github.com/Lightning-AI/pytorch-lightning/pull/22368))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
