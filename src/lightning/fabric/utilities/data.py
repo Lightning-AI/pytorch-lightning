@@ -15,6 +15,7 @@
 import functools
 import inspect
 import os
+import sys
 from collections import OrderedDict
 from collections.abc import Generator, Iterable, Sized
 from contextlib import contextmanager
@@ -22,7 +23,7 @@ from functools import partial
 from typing import Any, Callable, Optional, Union
 
 from lightning_utilities.core.inheritance import get_all_subclasses
-from torch.utils.data import BatchSampler, DataLoader, IterableDataset, Sampler
+from torch.utils.data import BatchSampler, DataLoader, IterableDataset, RandomSampler, Sampler
 from typing_extensions import TypeGuard
 
 from lightning.fabric.utilities.enums import LightningEnum
@@ -43,6 +44,20 @@ class _WrapAttrTag(LightningEnum):
 
 def has_iterable_dataset(dataloader: object) -> bool:
     return hasattr(dataloader, "dataset") and isinstance(dataloader.dataset, IterableDataset)
+
+
+def _is_random_sampler(sampler: object) -> bool:
+    """Checks if the sampler is PyTorch's ``RandomSampler`` or torchdata's stateful replacement for it.
+
+    ``torchdata.stateful_dataloader.StatefulDataLoader(shuffle=True)`` builds torchdata's own ``RandomSampler``, which
+    is not a subclass of :class:`torch.utils.data.RandomSampler`.
+
+    """
+    if isinstance(sampler, RandomSampler):
+        return True
+    # if torchdata was never imported, the sampler cannot come from it
+    torchdata_sampler = sys.modules.get("torchdata.stateful_dataloader.sampler")
+    return torchdata_sampler is not None and isinstance(sampler, torchdata_sampler.RandomSampler)
 
 
 def sized_len(dataloader: object) -> Optional[int]:

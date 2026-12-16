@@ -19,11 +19,12 @@ from typing import Any, Optional, Union
 import torch
 from lightning_utilities.core.apply_func import is_dataclass_instance
 from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, IterableDataset, RandomSampler, Sampler, SequentialSampler
+from torch.utils.data import BatchSampler, DataLoader, IterableDataset, Sampler, SequentialSampler
 from typing_extensions import TypeGuard
 
 import lightning.pytorch as pl
 from lightning.fabric.utilities.data import (
+    _is_random_sampler,
     _reinstantiate_wrapped_cls,
     _replace_value_in_saved_args,
     has_iterable_dataset,
@@ -368,4 +369,4 @@ def _is_dataloader_shuffled(dataloader: object) -> bool:
         sampler = dataloader.sampler
     if isinstance(sampler, SequentialSampler):
         return False
-    return isinstance(sampler, RandomSampler)
+    return _is_random_sampler(sampler)
