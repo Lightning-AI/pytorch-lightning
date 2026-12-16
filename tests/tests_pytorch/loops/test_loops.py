@@ -1413,3 +1413,89 @@ def test_fit_loop_resume_from_last_batch_checkpoint_without_validation(tmp_path)
     assert trainer.global_step == 12
     progress = trainer.fit_loop.epoch_progress.total
     assert progress.ready == progress.started == progress.processed == progress.completed == 3
+
+
+@pytest.mark.parametrize("limit_val_batches", [0, 1])
+@pytest.mark.parametrize("access_estimated_stepping_batches", [False, True])
+def test_fit_loop_resume_stateful_dataloader_from_last_batch_checkpoint(
+    tmp_path, limit_val_batches, access_estimated_stepping_batches
+):
+    """Resuming with a stateful dataloader from a step checkpoint on an epoch's last batch must not skip the next
+    epoch."""
+
+    class ResettableStatefulIterable:
+        def __init__(self, length=4):
+            self.length = length
+            self.index = 0
+            self._next_start = 0
+
+        def __iter__(self):
+            start = self._next_start
+            self._next_start = 0
+            for i in range(start, self.length):
+                self.index = i
+                yield i
+
+        def __len__(self):
+            return self.length
+
+        def state_dict(self):
+            return {"index": self.index}
+
+        def load_state_dict(self, state_dict):
+            self._next_start = state_dict["index"] + 1
+
+    class RecordingModel(BoringModel):
+        def __init__(self, stop_at_step=None):
+            super().__init__()
+            self.stop_at_step = stop_at_step
+            self.seen_batches = []
+
+        def configure_optimizers(self):
+            if access_estimated_stepping_batches:
+                _ = int(self.trainer.estimated_stepping_batches)
+            return super().configure_optimizers()
+
+        def training_step(self, batch, batch_idx):
+            self.seen_batches.append((self.current_epoch, int(batch)))
+            loss = super().training_step(torch.ones(1, 32), batch_idx)
+            if self.stop_at_step is not None and self.trainer.global_step + 1 == self.stop_at_step:
+                self.trainer.should_stop = True
+            return loss
+
+        def train_dataloader(self):
+            return ResettableStatefulIterable(length=4)
+
+    def make_trainer():
+        return Trainer(
+            default_root_dir=tmp_path,
+            accelerator="cpu",
+            max_epochs=3,
+            limit_val_batches=limit_val_batches,
+            num_sanity_val_steps=0,
+            callbacks=[ModelCheckpoint(dirpath=tmp_path, every_n_train_steps=4, save_top_k=-1, save_last=True)],
+            logger=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+
+    # Train epoch 0 (saves at step 4, last batch of epoch 0) and stop during epoch 1 (step 6).
+    make_trainer().fit(RecordingModel(stop_at_step=6))
+
+    resumed_model = RecordingModel()
+    resumed_trainer = make_trainer()
+    resumed_trainer.fit(resumed_model, ckpt_path=str(tmp_path / "last.ckpt"))
+
+    assert resumed_model.seen_batches == [
+        (1, 0),
+        (1, 1),
+        (1, 2),
+        (1, 3),
+        (2, 0),
+        (2, 1),
+        (2, 2),
+        (2, 3),
+    ]
+    assert resumed_trainer.global_step == 12
+    progress = resumed_trainer.fit_loop.epoch_progress.total
+    assert progress.ready == progress.started == progress.processed == progress.completed == 3
