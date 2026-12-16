@@ -424,6 +424,8 @@ class _FitLoop(_Loop):
             self.epoch_progress.increment_processed()
             self.epoch_progress.increment_completed()
             self.reset_restart_stage()
+            # The saved loader state is from the completed epoch; discard it so the next epoch starts fresh.
+            self._combined_loader_states_to_load = []
         elif (
             self.epoch_loop.restarted_on_train_batch_end
             and self.epoch_loop.batch_progress.is_last_batch
