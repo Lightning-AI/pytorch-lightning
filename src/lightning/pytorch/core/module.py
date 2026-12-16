@@ -1718,6 +1718,8 @@ class LightningModule(
         hparams_file: Optional[_PATH] = None,
         strict: Optional[bool] = None,
         weights_only: Optional[bool] = None,
+        *,
+        preserve_rng_state: bool = False,
         **kwargs: Any,
     ) -> Self:
         r"""Primary way of loading a model from a checkpoint. When Lightning saves a checkpoint it stores the arguments
@@ -1756,6 +1758,14 @@ class LightningModule(
                 ``weights_only=False``. If loading checkpoint from an untrusted source, we recommend using
                 ``weights_only=True``. For more information, please refer to the
                 `PyTorch Developer Notes on Serialization Semantics <https://docs.pytorch.org/docs/main/notes/serialization.html#id3>`_.
+            preserve_rng_state: If ``True``, restore the global PyTorch CPU, Python, and NumPy (if available) RNG
+                states after construction and ``configure_model()``, even on failure. Defaults to ``False``.
+                CUDA RNG states are restored only if CUDA was already initialized when construction began.
+                This option does not cover MPS or independent generators. RNG changes in ``on_load_checkpoint()``
+                and ``load_state_dict()`` are retained.
+                With ``strict=False``, missing parameters keep their initial values, which may repeat across loads
+                from the same RNG state. This keyword is reserved for loading and can no longer override a constructor
+                argument of the same name. A value saved in the checkpoint still reaches the constructor.
             \**kwargs: Any extra keyword args needed to init the model. Can also be used to override saved
                 hyperparameter values.
 
@@ -1812,7 +1822,8 @@ class LightningModule(
             hparams_file,
             strict,
             weights_only,
-            **kwargs,
+            preserve_rng_state=preserve_rng_state,
+            kwargs=kwargs,
         )
         return cast(Self, loaded)
 

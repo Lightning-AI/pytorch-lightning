@@ -42,6 +42,7 @@ from lightning.pytorch.utilities.migration.utils import _pl_migrate_checkpoint
 from lightning.pytorch.utilities.model_helpers import is_overridden
 from lightning.pytorch.utilities.parsing import parse_class_init_keys
 from lightning.pytorch.utilities.rank_zero import rank_zero_warn
+from lightning.pytorch.utilities.seed import isolate_rng
 
 if TYPE_CHECKING:
     from torch.storage import UntypedStorage
@@ -64,7 +65,9 @@ def _load_from_checkpoint(
     hparams_file: Optional[_PATH] = None,
     strict: Optional[bool] = None,
     weights_only: Optional[bool] = None,
-    **kwargs: Any,
+    *,
+    kwargs: dict[str, Any],
+    preserve_rng_state: bool = False,
 ) -> Union["pl.LightningModule", "pl.LightningDataModule"]:
     map_location = map_location or _default_map_location
 
@@ -95,9 +98,9 @@ def _load_from_checkpoint(
     checkpoint[cls.CHECKPOINT_HYPER_PARAMS_KEY].update(kwargs)
 
     if issubclass(cls, pl.LightningDataModule):
-        return _load_state(cls, checkpoint, **kwargs)
+        return _load_state(cls, checkpoint, kwargs)
     if issubclass(cls, pl.LightningModule):
-        model = _load_state(cls, checkpoint, strict=strict, **kwargs)
+        model = _load_state(cls, checkpoint, kwargs, strict=strict, preserve_rng_state=preserve_rng_state)
         state_dict = checkpoint["state_dict"]
         if not state_dict:
             rank_zero_warn(f"The state dict in {checkpoint_path!r} contains no parameters.")
@@ -126,8 +129,9 @@ def _default_map_location(storage: "UntypedStorage", location: str) -> Optional[
 def _load_state(
     cls: Union[type["pl.LightningModule"], type["pl.LightningDataModule"]],
     checkpoint: dict[str, Any],
+    cls_kwargs_new: dict[str, Any],
     strict: Optional[bool] = None,
-    **cls_kwargs_new: Any,
+    preserve_rng_state: bool = False,
 ) -> Union["pl.LightningModule", "pl.LightningDataModule"]:
     cls_spec = inspect.getfullargspec(cls.__init__)
     cls_init_args_name = inspect.signature(cls.__init__).parameters.keys()
@@ -183,14 +187,17 @@ def _load_state(
         # filter kwargs according to class init unless it allows any argument via kwargs
         _cls_kwargs = {k: v for k, v in _cls_kwargs.items() if k in cls_init_args_name}
 
-    obj = instantiator(cls, _cls_kwargs) if instantiator else cls(**_cls_kwargs)
+    rng_context = (
+        isolate_rng(include_cuda=torch.cuda.is_initialized()) if preserve_rng_state else contextlib.nullcontext()
+    )
+    with rng_context:
+        obj = instantiator(cls, _cls_kwargs) if instantiator else cls(**_cls_kwargs)
 
-    if isinstance(obj, pl.LightningDataModule):
-        if obj.__class__.__qualname__ in checkpoint:
-            obj.load_state_dict(checkpoint[obj.__class__.__qualname__])
-        return obj
+        if isinstance(obj, pl.LightningDataModule):
+            if obj.__class__.__qualname__ in checkpoint:
+                obj.load_state_dict(checkpoint[obj.__class__.__qualname__])
+            return obj
 
-    if isinstance(obj, pl.LightningModule):
         if obj._strict_loading is not None and strict is not None and strict != obj.strict_loading:
             raise ValueError(
                 f"You set `.load_from_checkpoint(..., strict={strict!r})` which is in conflict with"
@@ -201,8 +208,8 @@ def _load_state(
         if is_overridden("configure_model", obj):
             obj.configure_model()
 
-        # give model a chance to load something
-        obj.on_load_checkpoint(checkpoint)
+    # Let the hook intentionally change the RNG state after initialization.
+    obj.on_load_checkpoint(checkpoint)
 
     # load the state_dict on the model automatically
     keys = obj.load_state_dict(checkpoint["state_dict"], strict=strict)  # type: ignore[arg-type]
