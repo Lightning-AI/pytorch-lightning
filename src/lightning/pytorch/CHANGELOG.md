@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `trainer.save_checkpoint` after `fit` saving a reset state for stateful dataloaders such as `StatefulDataLoader`, so resuming replayed and skipped batches ([#22365](https://github.com/Lightning-AI/pytorch-lightning/issues/22365))
+- Fixed `trainer.save_checkpoint` after `fit` saving a reset state for stateful dataloaders such as `StatefulDataLoader`, so resuming replayed and skipped batches ([#22371](https://github.com/Lightning-AI/pytorch-lightning/pull/22371))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
