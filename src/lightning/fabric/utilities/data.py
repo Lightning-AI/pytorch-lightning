@@ -15,6 +15,7 @@
 import functools
 import inspect
 import os
+import sys
 from collections import OrderedDict
 from collections.abc import Generator, Iterable, Sized
 from contextlib import contextmanager
@@ -45,6 +46,21 @@ def has_iterable_dataset(dataloader: object) -> bool:
     return hasattr(dataloader, "dataset") and isinstance(dataloader.dataset, IterableDataset)
 
 
+def _is_litdata_streaming_dataset(dataloader: object) -> bool:
+    dataset = getattr(dataloader, "dataset", None)
+    if dataset is None:
+        return False
+    litdata_streaming = sys.modules.get("litdata.streaming")
+    if litdata_streaming is None:
+        return False
+    streaming_classes = tuple(
+        cls
+        for name in ("StreamingDataset", "CombinedStreamingDataset", "ParallelStreamingDataset")
+        if isinstance(cls := getattr(litdata_streaming, name, None), type)
+    )
+    return bool(streaming_classes) and isinstance(dataset, streaming_classes)
+
+
 def sized_len(dataloader: object) -> Optional[int]:
     """Try to get the length of an object, return ``None`` otherwise."""
     try:
@@ -62,7 +78,7 @@ def has_len(dataloader: object) -> TypeGuard[Sized]:
         rank_zero_warn(
             f"`{dataloader.__class__.__name__}` returned 0 length. Please make sure this was your intention."
         )
-    if length is not None and has_iterable_dataset(dataloader):
+    if length is not None and has_iterable_dataset(dataloader) and not _is_litdata_streaming_dataset(dataloader):
         rank_zero_warn(
             "Your `IterableDataset` has `__len__` defined."
             " In combination with multi-process data loading (when num_workers > 1),"

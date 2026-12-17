@@ -1,3 +1,5 @@
+import sys
+import types
 from dataclasses import dataclass
 from unittest.mock import Mock
 
@@ -6,7 +8,7 @@ import pytest
 import torch
 from lightning_utilities.test.warning import no_warning_call
 from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler, SequentialSampler
+from torch.utils.data import BatchSampler, DataLoader, IterableDataset, RandomSampler, SequentialSampler
 
 from lightning.fabric.utilities.data import _replace_dunder_methods
 from lightning.fabric.utilities.warnings import PossibleUserWarning
@@ -100,6 +102,33 @@ def test_has_len_all_rank():
         assert has_len_all_ranks(DataLoader(RandomDataset(0, 0)), trainer.strategy)
 
     assert has_len_all_ranks(DataLoader(RandomDataset(1, 1)), trainer.strategy)
+
+
+def test_has_len_all_ranks_litdata_streaming_dataset(monkeypatch):
+    class StreamingDataset(IterableDataset):
+        def __iter__(self):
+            yield 1
+
+        def __len__(self):
+            return 1
+
+    class PlainIterableWithLen(IterableDataset):
+        def __iter__(self):
+            yield 1
+
+        def __len__(self):
+            return 1
+
+    fake_litdata_streaming = types.ModuleType("litdata.streaming")
+    fake_litdata_streaming.StreamingDataset = StreamingDataset
+    monkeypatch.setitem(sys.modules, "litdata.streaming", fake_litdata_streaming)
+
+    trainer = Trainer(fast_dev_run=True)
+    with no_warning_call(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
+        assert has_len_all_ranks(DataLoader(StreamingDataset()), trainer.strategy)
+
+    with pytest.warns(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
+        assert has_len_all_ranks(DataLoader(PlainIterableWithLen()), trainer.strategy)
 
 
 def test_update_dataloader_typerror_custom_exception():

@@ -1,6 +1,8 @@
 import contextlib
 import os
 import random
+import sys
+import types
 from unittest import mock
 from unittest.mock import Mock
 
@@ -9,7 +11,7 @@ import pytest
 import torch
 from lightning_utilities.test.warning import no_warning_call
 from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler
+from torch.utils.data import BatchSampler, DataLoader, IterableDataset, RandomSampler
 
 import lightning.fabric
 from lightning.fabric.utilities.data import (
@@ -48,6 +50,54 @@ def test_has_len():
         assert has_len(DataLoader(RandomDataset(0, 0)))
 
     assert not has_len(DataLoader(RandomIterableDataset(1, 1)))
+
+
+def test_has_len_litdata_streaming_dataset(monkeypatch):
+    class StreamingDataset(IterableDataset):
+        def __iter__(self):
+            yield 1
+
+        def __len__(self):
+            return 1
+
+    class CombinedStreamingDataset(IterableDataset):
+        def __iter__(self):
+            yield 1
+
+        def __len__(self):
+            return 1
+
+    class ParallelStreamingDataset(IterableDataset):
+        def __iter__(self):
+            yield 1
+
+        def __len__(self):
+            return 1
+
+    class CustomStreamingDataset(StreamingDataset):
+        pass
+
+    class PlainIterableWithLen(IterableDataset):
+        def __iter__(self):
+            yield 1
+
+        def __len__(self):
+            return 1
+
+    fake_litdata_streaming = types.ModuleType("litdata.streaming")
+    fake_litdata_streaming.StreamingDataset = StreamingDataset
+    fake_litdata_streaming.CombinedStreamingDataset = CombinedStreamingDataset
+    fake_litdata_streaming.ParallelStreamingDataset = ParallelStreamingDataset
+    monkeypatch.setitem(sys.modules, "litdata.streaming", fake_litdata_streaming)
+
+    for dataset_cls in (StreamingDataset, CombinedStreamingDataset, ParallelStreamingDataset, CustomStreamingDataset):
+        dataloader = DataLoader(dataset_cls())
+        assert has_iterable_dataset(dataloader)
+        with no_warning_call(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
+            assert has_len(dataloader)
+
+    with pytest.warns(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
+        assert has_len(DataLoader(PlainIterableWithLen()))
 
 
 def test_replace_dunder_methods_multiple_loaders_without_init():
