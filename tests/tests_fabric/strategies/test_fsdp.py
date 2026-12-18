@@ -406,6 +406,24 @@ def test_load_unknown_checkpoint_type(tmp_path):
         strategy.load_checkpoint(path=path, state={"model": model})
 
 
+@mock.patch("lightning.fabric.strategies.fsdp.FSDPStrategy.broadcast", lambda _, x: x)
+@mock.patch("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: isinstance(m, nn.Module))
+@mock.patch("lightning.fabric.strategies.fsdp._get_sharded_state_dict_context", MagicMock())
+@mock.patch("lightning.fabric.strategies.fsdp._distributed_checkpoint_load", Mock())
+def test_load_sharded_checkpoint_stateful_objects(tmp_path):
+    """Test that loading a sharded checkpoint restores stateful objects through `load_state_dict`."""
+    scheduler = torch.optim.lr_scheduler.StepLR(Adam(nn.Linear(2, 2).parameters()), step_size=1)
+    torch.save({"scheduler": {**scheduler.state_dict(), "last_epoch": 5}, "steps": 5}, tmp_path / "meta.pt")
+
+    state = {"model": nn.Linear(2, 2), "scheduler": scheduler, "steps": 0}
+    remainder = FSDPStrategy().load_checkpoint(path=tmp_path, state=state)
+
+    assert state["scheduler"] is scheduler
+    assert scheduler.last_epoch == 5
+    assert state["steps"] == 5
+    assert not remainder
+
+
 def test_load_raw_checkpoint_validate_single_file(tmp_path):
     """Test that we validate the given checkpoint is a single file when loading a raw PyTorch state-dict checkpoint."""
     strategy = FSDPStrategy()
