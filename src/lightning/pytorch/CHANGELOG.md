@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Fixed a mid-epoch resume of a torchdata `StatefulDataLoader(shuffle=True)` under a distributed strategy continuing with a different permutation, because its `RandomSampler` was wrapped in `DistributedSamplerWrapper` instead of being replaced by a seeded `DistributedSampler` ([#22367](https://github.com/Lightning-AI/pytorch-lightning/issues/22367))
+
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
 - Fixed `WeightAveraging` losing the non-averaged training weights in checkpoints saved at or after normal training completion ([#22156](https://github.com/Lightning-AI/pytorch-lightning/pull/22156))

@@ -18,12 +18,13 @@ from datetime import timedelta
 from typing import Any, Optional, Union
 
 import torch.multiprocessing as mp
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler, Sampler, SequentialSampler
+from torch.utils.data import BatchSampler, DataLoader, Sampler, SequentialSampler
 from torch.utils.data.distributed import DistributedSampler
 
 import lightning.pytorch as pl
 from lightning.fabric.utilities.data import (
     _auto_add_worker_init_fn,
+    _is_random_sampler,
     _replace_dunder_methods,
     _set_sampler_epoch,
     has_iterable_dataset,
@@ -239,7 +240,7 @@ def _get_distributed_sampler(
     kwargs.setdefault("seed", int(os.getenv("PL_GLOBAL_SEED", 0)))
     if mode == RunningStage.PREDICTING:
         return UnrepeatedDistributedSamplerWrapper(dataloader.sampler, **kwargs)
-    if isinstance(dataloader.sampler, (RandomSampler, SequentialSampler)):
+    if _is_random_sampler(dataloader.sampler) or isinstance(dataloader.sampler, SequentialSampler):
         return DistributedSampler(dataloader.dataset, **kwargs)
     return DistributedSamplerWrapper(dataloader.sampler, **kwargs)
 
