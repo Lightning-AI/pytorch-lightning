@@ -1,4 +1,5 @@
 import contextlib
+import json
 
 import pytest
 import torch
@@ -81,3 +82,12 @@ def test_fabric_spike_detection_integration(tmp_path, global_rank_spike, num_dev
         spike_value=spike_value,
         should_raise=should_raise,
     )
+
+
+@pytest.mark.skipif(not _TORCHMETRICS_GREATER_EQUAL_1_0_0, reason="requires torchmetrics>=1.0.0")
+def test_spike_detection_saves_relative_filename(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    callback = SpikeDetection(exclude_batches_path="batches.json")
+    with pytest.raises(TrainingSpikeException):
+        callback._handle_spike(Fabric(), batch_idx=4)
+    assert json.loads((tmp_path / "batches.json").read_text()) == [3, 4]
