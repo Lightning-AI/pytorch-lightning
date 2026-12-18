@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import warnings
+from contextlib import nullcontext
 from datetime import timedelta
 from re import escape
 from unittest import mock
@@ -24,7 +25,7 @@ from torch.distributed.fsdp.fully_sharded_data_parallel import CPUOffload, Fully
 from torch.distributed.fsdp.wrap import ModuleWrapPolicy
 from torch.optim import Adam
 
-from lightning.fabric.plugins import HalfPrecision
+from lightning.fabric.plugins import FSDPPrecision, HalfPrecision
 from lightning.fabric.plugins.environments import LightningEnvironment, TorchElasticEnvironment
 from lightning.fabric.strategies import FSDPStrategy
 from lightning.fabric.strategies.fsdp import (
@@ -251,6 +252,19 @@ def test_grad_clipping_norm_error_if_nonfinite(total_norm):
         strategy.clip_gradients_norm(module, optimizer, max_norm=1.0, error_if_nonfinite=True)
 
     module.clip_grad_norm_.assert_called_once_with(max_norm=1.0, norm_type=2.0)
+
+
+@pytest.mark.parametrize("scaler_enabled", [True, False])
+def test_grad_clipping_norm_with_grad_scaler(scaler_enabled):
+    """A non-finite norm only raises if there is no enabled grad scaler to skip the optimizer step."""
+    precision = FSDPPrecision("16-mixed", scaler=torch.amp.GradScaler("cpu", enabled=scaler_enabled))
+    strategy = FSDPStrategy(precision=precision)
+    module = MagicMock(spec=FullyShardedDataParallel)
+    module.clip_grad_norm_.return_value = torch.tensor(float("inf"))
+    raises = nullcontext() if scaler_enabled else pytest.raises(RuntimeError, match="is non-finite")
+
+    with mock.patch.object(precision, "unscale_gradients"), raises:
+        assert torch.isinf(strategy.clip_gradients_norm(module, Mock(), max_norm=1.0))
 
 
 def test_grad_clipping_norm_nonfinite_allowed():

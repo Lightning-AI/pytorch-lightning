@@ -420,6 +420,9 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
             )
         self.precision.unscale_gradients(optimizer)
         total_norm = module.clip_grad_norm_(max_norm=max_norm, norm_type=norm_type)
+        if self._has_grad_scaler():
+            # non-finite gradients are expected here: the scaler skips the optimizer step and lowers the scale
+            error_if_nonfinite = False
         if error_if_nonfinite and torch.logical_or(total_norm.isnan(), total_norm.isinf()):
             raise RuntimeError(
                 f"The total norm of order {float(norm_type)} for gradients from `parameters` is non-finite, so it "
