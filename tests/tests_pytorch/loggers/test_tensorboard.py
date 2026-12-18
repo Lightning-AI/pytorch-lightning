@@ -336,3 +336,10 @@ def test_tensorboard_with_symlink(tmp_path, monkeypatch):
 
     logger = TensorBoardLogger(save_dir=dest, name="")
     _ = logger.version
+
+
+def test_log_dir_uses_forward_slashes_for_remote_paths():
+    """Remote save dirs must keep forward slashes so they stay valid URLs regardless of the OS (issue #17601)."""
+    logger = TensorBoardLogger("memory://bucket/logs", name="my_model")
+    assert logger.log_dir == "memory://bucket/logs/my_model/version_0"
+    assert "\\" not in logger.log_dir
