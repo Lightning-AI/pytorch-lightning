@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from lightning.pytorch import Trainer
+from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.loggers.mlflow import (
     _MLFLOW_AVAILABLE,
@@ -449,6 +450,36 @@ def test_mlflow_log_model(mlflow_mock, log_model, tmp_path):
         assert not client.return_value.log_artifact.called
         # Metadata and aliases log
         assert not client.return_value.log_artifacts.called
+
+
+@mock.patch("lightning.pytorch.loggers.mlflow._get_resolve_tags", Mock())
+def test_mlflow_log_model_multiple_checkpoint_callbacks(mlflow_mock, tmp_path):
+    """Test that MLFlowLogger logs checkpoints from all ModelCheckpoint callbacks when log_model=True (#17097)."""
+    client = mlflow_mock.tracking.MlflowClient
+
+    model = BoringModel()
+    logger = MLFlowLogger("test", save_dir=str(tmp_path), log_model=True)
+    logger = mock_mlflow_run_creation(logger, experiment_id="test-id", run_id="run-id")
+
+    best_ckpt = ModelCheckpoint(dirpath=tmp_path / "best", monitor="epoch", save_top_k=2, filename="best-{epoch}")
+    last_ckpt = ModelCheckpoint(dirpath=tmp_path / "last", save_top_k=0, save_last=True)
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        logger=logger,
+        max_epochs=2,
+        limit_train_batches=3,
+        limit_val_batches=3,
+        callbacks=[best_ckpt, last_ckpt],
+    )
+    trainer.fit(model)
+
+    expected_paths = set(best_ckpt.best_k_models.keys()) | {last_ckpt.last_model_path}
+    assert len(expected_paths) == 3
+    logged_paths = [call.args[1] for call in client.return_value.log_artifact.call_args_list]
+    assert len(logged_paths) == 3
+    assert set(logged_paths) == expected_paths
+    assert client.return_value.log_artifacts.call_count == 3
 
 
 @mock.patch("lightning.pytorch.loggers.mlflow._get_resolve_tags", Mock())
