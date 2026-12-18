@@ -35,7 +35,8 @@ class ServableModuleValidator(Callback):
         server: The library used to evaluate the model serving. The default is FastAPI.
         host: The host address associated with the server.
         port: The port associated with the server.
-        timeout: Timeout period in seconds, that the process should wait for the server to start.
+        timeout: Timeout period in seconds, that the process should wait for the server to start and for each
+            request sent to it.
         exit_on_failure: Whether to exit the process on failure.
 
     """
@@ -103,8 +104,8 @@ class ServableModuleValidator(Callback):
         ready = False
         t0 = time.time()
         while not ready:
-            with contextlib.suppress(requests.exceptions.ConnectionError):
-                resp = requests.get(f"http://{self.host}:{self.port}/ping")
+            with contextlib.suppress(requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+                resp = requests.get(f"http://{self.host}:{self.port}/ping", timeout=self.timeout)
                 ready = resp.status_code == 200
             if time.time() - t0 > self.timeout:
                 process.kill()
@@ -116,8 +117,10 @@ class ServableModuleValidator(Callback):
         if "body" not in payload:
             raise Exception(f'Your provided payload {payload} should have a field named "body".')
 
-        self.resp = requests.post(f"http://{self.host}:{self.port}/serve", json=payload)
-        process.kill()
+        try:
+            self.resp = requests.post(f"http://{self.host}:{self.port}/serve", json=payload, timeout=self.timeout)
+        finally:
+            process.kill()
 
         if is_overridden("configure_response", servable_module, ServableModule):
             response = servable_module.configure_response()
