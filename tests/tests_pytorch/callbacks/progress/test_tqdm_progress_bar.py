@@ -452,6 +452,10 @@ def test_tensor_to_float_conversion(tmp_path):
         ("1.0", "1.000"),
         ("10000", "10000"),
         ("abc", "abc"),
+        (float("nan"), "nan"),
+        (float("inf"), "inf"),
+        (float("-inf"), "-inf"),
+        ("nan", "nan"),
     ],
 )
 def test_tqdm_format_num(input_num: Union[str, int, float], expected: str):
