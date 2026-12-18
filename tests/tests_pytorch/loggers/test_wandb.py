@@ -48,6 +48,47 @@ def test_wandb_project_name(wandb_mock):
     assert logger.name == "project"
 
 
+def test_wandb_logger_save_dir_and_dir(wandb_mock, tmp_path):
+    """Test ``save_dir`` and ``dir`` alias resolution and precedence (#19830)."""
+    wandb_mock.run = None
+
+    # Default when neither is provided
+    logger = WandbLogger()
+    assert logger.save_dir == "."
+    assert logger._wandb_init["dir"] == "."
+
+    # `dir` alone is respected for both str and Path
+    custom_dir = tmp_path / "custom_dir"
+    logger = WandbLogger(dir=str(custom_dir))
+    assert logger.save_dir == str(custom_dir)
+    assert logger._wandb_init["dir"] == str(custom_dir)
+
+    logger = WandbLogger(dir=custom_dir)
+    assert logger.save_dir == str(custom_dir)
+    assert isinstance(logger.save_dir, str)
+    assert logger._wandb_init["dir"] == str(custom_dir)
+
+    # Non-default `save_dir` takes precedence over `dir`
+    custom_save_dir = tmp_path / "custom_save_dir"
+    logger = WandbLogger(save_dir=custom_save_dir, dir=custom_dir)
+    assert logger.save_dir == str(custom_save_dir)
+    assert logger._wandb_init["dir"] == str(custom_save_dir)
+
+    # Default `save_dir="."` (e.g. from CLI defaults) does not shadow explicit `dir`
+    logger = WandbLogger(save_dir=".", dir=custom_dir)
+    assert logger.save_dir == str(custom_dir)
+    assert logger._wandb_init["dir"] == str(custom_dir)
+
+    # Explicit `save_dir=None` uses `dir` if given, or stays `None` otherwise
+    logger = WandbLogger(save_dir=None, dir=custom_dir)
+    assert logger.save_dir == str(custom_dir)
+    assert logger._wandb_init["dir"] == str(custom_dir)
+
+    logger = WandbLogger(save_dir=None)
+    assert logger.save_dir is None
+    assert logger._wandb_init["dir"] is None
+
+
 def test_wandb_logger_init(wandb_mock):
     """Verify that basic functionality of wandb logger works.
 

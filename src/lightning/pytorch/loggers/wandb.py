@@ -258,10 +258,10 @@ class WandbLogger(Logger):
 
     Args:
         name: Display name for the run.
-        save_dir: Path where data is saved.
+        save_dir: Path where data is saved. Defaults to ``"."``.
         version: Sets the version, mainly used to resume a previous run.
         offline: Run offline (data can be streamed later to wandb servers).
-        dir: Same as save_dir.
+        dir: Alias for ``save_dir``. Used when ``save_dir`` is not explicitly set to a non-default path.
         id: Same as version.
         anonymous: Enables or explicitly disables anonymous logging.
         project: The name of the project to which this run will belong. If not set, the environment variable
@@ -330,8 +330,10 @@ class WandbLogger(Logger):
         # paths are processed as strings
         if save_dir is not None:
             save_dir = os.fspath(save_dir)
-        elif dir is not None:
+        if dir is not None:
             dir = os.fspath(dir)
+        if dir is not None and (save_dir is None or save_dir == "."):
+            save_dir = dir
 
         project = project or os.environ.get("WANDB_PROJECT", "lightning_logs")
 
