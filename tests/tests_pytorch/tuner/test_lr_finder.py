@@ -317,6 +317,28 @@ def test_lr_candidates_between_min_and_max(tmp_path):
     assert all(lr_min <= lr <= lr_max for lr in lr_candidates)
 
 
+def test_lr_finder_smoothed_loss_bias_correction(tmp_path):
+    """The bias-corrected moving average of a constant loss is that constant, and divergence is only detected once the
+    smoothed loss exceeds ``early_stop_threshold`` times the best loss."""
+
+    class TestModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.lr = 1e-3
+
+        def training_step(self, batch, batch_idx):
+            # constant loss of 1, then 3 (below the divergence threshold of 4 * best loss)
+            value = 1.0 if batch_idx < 20 else 3.0
+            return self.layer(batch).sum() * 0 + value
+
+    trainer = Trainer(default_root_dir=tmp_path, max_epochs=1, limit_train_batches=60, enable_progress_bar=False)
+    lr_finder = Tuner(trainer).lr_find(TestModel(), num_training=50, early_stop_threshold=4.0)
+
+    losses = lr_finder.results["loss"]
+    assert losses[:20] == pytest.approx([1.0] * 20)
+    assert len(losses) == 50
+
+
 def test_lr_finder_ends_before_num_training(tmp_path):
     """Tests learning rate finder ends before `num_training` steps."""
 
