@@ -75,13 +75,12 @@ def test_random_main_port():
     assert env.main_port == port
 
 
-@mock.patch.dict(os.environ, {"WORLD_SIZE": "1"})
-def test_teardown():
-    """Test that the GROUP_RANK substitutes NODE_RANK."""
+@mock.patch.dict(os.environ, {"WORLD_SIZE": "2"})
+def test_teardown_keeps_world_size():
+    """Test that teardown does not remove WORLD_SIZE, so it stays consistent with the other distributed variables."""
     env = LightningEnvironment()
-    assert "WORLD_SIZE" in os.environ
     env.teardown()
-    assert "WORLD_SIZE" not in os.environ
+    assert os.environ["WORLD_SIZE"] == "2"
 
 
 def test_detect():

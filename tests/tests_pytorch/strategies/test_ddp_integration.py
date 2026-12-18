@@ -216,6 +216,29 @@ def test_find_unused_parameters_ddp_exception():
         trainer.fit(UnusedParametersModel())
 
 
+@RunIf(standalone=True)
+def test_ddp_keeps_world_size_env_after_fit_and_test(tmp_path):
+    """Test that WORLD_SIZE set by the launcher is still set after fit and test, like LOCAL_RANK (#20232)."""
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        devices=2,
+        strategy="ddp",
+        max_steps=2,
+        limit_val_batches=1,
+        limit_test_batches=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    model = BoringModel()
+    trainer.fit(model)
+    assert os.environ["WORLD_SIZE"] == "2"
+    trainer.test(model)
+    assert os.environ["WORLD_SIZE"] == "2"
+
+
 class BoringCallbackDDPSpawnModel(BoringModel):
     def __init__(self, name: str, val: float):
         super().__init__()
