@@ -94,6 +94,7 @@ class _TrainingEpochLoop(loops._Loop):
         self._batches_that_stepped: int = 0
         self._restart_stage = RestartStage.NONE
         self._skip_next_val = False
+        self._prev_global_step: Optional[int] = None
 
     @property
     def total_batch_idx(self) -> int:
@@ -291,6 +292,10 @@ class _TrainingEpochLoop(loops._Loop):
             # fast forward progress counters to end of validation
             self.val_loop.increment_progress_to_evaluation_end()
 
+        # the step-based validation check compares against the step this batch started at. It's saved in checkpoints,
+        # so the restart check above sees the same value as the interrupted batch did
+        self._prev_global_step = self.global_step
+
         # we are going to train first so the val loop does not need to restart
         self.val_loop.restarting = False
 
@@ -430,11 +435,13 @@ class _TrainingEpochLoop(loops._Loop):
     def on_save_checkpoint(self) -> dict:
         state_dict = super().on_save_checkpoint()
         state_dict["_batches_that_stepped"] = self._batches_that_stepped
+        state_dict["_prev_global_step"] = self._prev_global_step
         return state_dict
 
     @override
     def on_load_checkpoint(self, state_dict: dict) -> None:
         self._batches_that_stepped = state_dict.get("_batches_that_stepped", 0)
+        self._prev_global_step = state_dict.get("_prev_global_step")
 
     def _accumulated_batches_reached(self) -> bool:
         """Determine if accumulation will be finished by the end of the current batch."""
@@ -557,6 +564,19 @@ class _TrainingEpochLoop(loops._Loop):
         is_val_check_batch = is_last_batch
         if isinstance(self.trainer.limit_train_batches, int) and is_infinite_dataset:
             is_val_check_batch = (self.batch_idx + 1) % self.trainer.limit_train_batches == 0
+        elif self.trainer.val_check_interval_unit == "step":
+            # count optimizer steps instead of batches, so a partial accumulation window at the end of an epoch
+            # (which still steps the optimizer) doesn't shift validation relative to `global_step`. With manual
+            # optimization a batch can take any number of steps, so validate when a multiple was reached since the
+            # previous batch, not only when `global_step` lands exactly on one
+            val_check_steps = self.trainer.val_check_batch
+            assert val_check_steps is not None
+            if self._prev_global_step is None:
+                # restart check with a checkpoint that doesn't have the step the restored batch started at
+                reached_multiple = self.global_step > 0 and self.global_step % val_check_steps == 0
+            else:
+                reached_multiple = self.global_step // val_check_steps > self._prev_global_step // val_check_steps
+            is_val_check_batch = not self._should_accumulate() and reached_multiple
         elif self.trainer.val_check_batch != float("inf"):
             # if we got here, we’re in batch-based mode, so this can’t be None
             assert self.trainer.val_check_batch is not None
