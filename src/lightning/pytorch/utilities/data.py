@@ -24,6 +24,7 @@ from typing_extensions import TypeGuard
 
 import lightning.pytorch as pl
 from lightning.fabric.utilities.data import (
+    _is_litdata_streaming_dataset,
     _reinstantiate_wrapped_cls,
     _replace_value_in_saved_args,
     has_iterable_dataset,
@@ -119,7 +120,7 @@ def has_len_all_ranks(
             " length. Please be cautious of uneven batch length."
         )
 
-    if has_iterable_dataset(dataloader):
+    if has_iterable_dataset(dataloader) and not _is_litdata_streaming_dataset(dataloader):
         rank_zero_warn(
             "Your `IterableDataset` has `__len__` defined."
             " In combination with multi-process data loading (when num_workers > 1),"
