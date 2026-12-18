@@ -1297,6 +1297,44 @@ class EagerStatefulIterable(StatefulIterable):
             yield index
 
 
+class _RangeIterator:
+    def __init__(self, start, stop):
+        self.next_index = start
+        self.stop = stop
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.next_index >= self.stop:
+            raise StopIteration
+        self.next_index += 1
+        return self.next_index - 1
+
+
+class IteratorStatefulIterable:
+    """Keeps its position in the active iterator, like ``torchdata``'s ``StatefulDataLoader``."""
+
+    def __init__(self):
+        self._iterator = None
+        self._start = 0
+
+    def __iter__(self):
+        self._iterator = _RangeIterator(self._start, len(self))
+        self._start = 0
+        return self._iterator
+
+    def __len__(self):
+        return 10
+
+    def state_dict(self):
+        # once the iterator is reset (`_iterator = None`), the position is lost, as in `StatefulDataLoader`
+        return {"start": self._start if self._iterator is None else self._iterator.next_index}
+
+    def load_state_dict(self, state_dict):
+        self._start = state_dict["start"]
+
+
 @pytest.mark.parametrize(
     ("train_dataloader_factory", "has_state", "batches_before", "batches_after"),
     [
@@ -1305,6 +1343,8 @@ class EagerStatefulIterable(StatefulIterable):
         # Single stateful DataLoader
         (lambda: StatefulIterable(), True, [0, 1], [2, 3]),
         pytest.param(EagerStatefulIterable, True, [0, 1], [2, 3], id="eager"),
+        # Stateful DataLoader that loses its position when its iterator is reset after `fit` (#22365)
+        pytest.param(IteratorStatefulIterable, True, [0, 1], [2, 3], id="state-in-iterator"),
         # Single, not stateful DataLoader
         (lambda: CombinedLoader(NotStatefulIterable()), False, [0, 1], [0, 1]),
         # Single stateful DataLoader
