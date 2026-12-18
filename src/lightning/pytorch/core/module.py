@@ -14,6 +14,7 @@
 """The LightningModule - an nn.Module with many additional features."""
 
 import copy
+import functools
 import logging
 import numbers
 import weakref
@@ -28,6 +29,7 @@ from typing import (
     Callable,
     Literal,
     Optional,
+    TypeVar,
     Union,
     cast,
     overload,
@@ -40,7 +42,7 @@ from torch import ScriptModule, Tensor
 from torch.nn import Module
 from torch.optim.optimizer import Optimizer
 from torchmetrics import Metric, MetricCollection
-from typing_extensions import Self, override
+from typing_extensions import Concatenate, ParamSpec, Self, override
 
 import lightning.fabric as lf
 import lightning.pytorch as pl
@@ -87,6 +89,28 @@ log = logging.getLogger(__name__)
 MODULE_OPTIMIZERS = Union[
     Optimizer, LightningOptimizer, _FabricOptimizer, list[Optimizer], list[LightningOptimizer], list[_FabricOptimizer]
 ]
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _restore_mode(
+    fn: Callable[Concatenate["LightningModule", _P], _R],
+) -> Callable[Concatenate["LightningModule", _P], _R]:
+    """Restores the ``LightningModule``'s training mode and device after executing the decorated method."""
+
+    @functools.wraps(fn)
+    def wrapper(self: "LightningModule", *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        mode = self.training
+        device = self.device
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            self.train(mode)
+            if self.device != device:
+                self.to(device)
+
+    return wrapper
 
 
 class LightningModule(
@@ -1450,6 +1474,7 @@ class LightningModule(
             )
 
     @torch.no_grad()
+    @_restore_mode
     def to_onnx(
         self,
         file_path: Union[str, Path, BytesIO, None] = None,
@@ -1487,8 +1512,6 @@ class LightningModule(
                 f"`{type(self).__name__}.to_onnx(dynamo=True)` requires `onnxscript` to be installed."
             )
 
-        mode = self.training
-
         if input_sample is None:
             if self.example_input_array is None:
                 raise ValueError(
@@ -1503,11 +1526,10 @@ class LightningModule(
         file_path = str(file_path) if isinstance(file_path, Path) else file_path
         # PyTorch (2.5) declares file_path to be str | PathLike[Any] | None, but
         #               BytesIO does work, too.
-        ret = torch.onnx.export(self, input_sample, file_path, **kwargs)  # type: ignore
-        self.train(mode)
-        return ret
+        return torch.onnx.export(self, input_sample, file_path, **kwargs)  # type: ignore
 
     @torch.no_grad()
+    @_restore_mode
     def to_torchscript(
         self,
         file_path: Optional[Union[str, Path]] = None,
@@ -1568,8 +1590,6 @@ class LightningModule(
             "TorchScript is deprecated in PyTorch. Use `torch.export.export()` for model exporting instead. "
             "See https://pytorch.org/docs/stable/export.html for more information."
         )
-        mode = self.training
-
         if method == "script":
             with _jit_is_scripting():
                 torchscript_module = torch.jit.script(self.eval(), **kwargs)
@@ -1595,8 +1615,6 @@ class LightningModule(
         else:
             raise ValueError(f"The 'method' parameter only supports 'script' or 'trace', but value given was: {method}")
 
-        self.train(mode)
-
         if file_path is not None:
             fs = get_filesystem(file_path)
             with fs.open(file_path, "wb") as f:
@@ -1605,6 +1623,7 @@ class LightningModule(
         return torchscript_module
 
     @torch.no_grad()
+    @_restore_mode
     def to_tensorrt(
         self,
         file_path: Optional[Union[str, Path, BytesIO]] = None,
@@ -1650,8 +1669,6 @@ class LightningModule(
                 f"`{type(self).__name__}.to_tensorrt` requires `torch_tensorrt` to be installed. "
             )
 
-        mode = self.training
-        device = self.device
         if self.device.type != "cuda":
             default_device = torch.device(default_device) if isinstance(default_device, str) else default_device
 
@@ -1684,8 +1701,6 @@ class LightningModule(
                 inputs=input_sample,
                 **compile_kwargs,
             )
-        self.train(mode)
-        self.to(device)
 
         if file_path is not None:
             if ir == "ts":
