@@ -575,3 +575,7 @@ class _FitLoop(_Loop):
             return
         self._combined_loader._load_state_dicts(self._combined_loader_states_to_load)
         self._combined_loader_states_to_load = []  # release memory
+        if self.epoch_loop.restarted_on_train_batch_end and self.epoch_loop.batch_progress.is_last_batch:
+            # these states belong to the epoch that already finished. use up the iterator that restores them, so the
+            # next epoch gets a new one
+            iter(self._combined_loader)
