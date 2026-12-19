@@ -651,11 +651,13 @@ class FSDPStrategy(ParallelStrategy):
             return metadata
 
         if _is_full_checkpoint(path):
-            checkpoint = (
-                _lazy_load(path)
-                if _is_local_file_protocol(str(path))
-                else _load(path, weights_only=False if weights_only is None else weights_only)
-            )
+            if not _is_local_file_protocol(str(path)):
+                checkpoint = _load(path, weights_only=False if weights_only is None else weights_only)
+            elif weights_only:
+                # `_lazy_load` uses an unrestricted unpickler, so it can't honor `weights_only=True`
+                checkpoint = torch.load(path, mmap=True, map_location="cpu", weights_only=True)
+            else:
+                checkpoint = _lazy_load(path)
             _load_raw_module_state(
                 checkpoint.pop("state_dict"),
                 module=self.model,

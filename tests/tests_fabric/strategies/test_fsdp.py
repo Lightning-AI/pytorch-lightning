@@ -11,7 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import pickle
 import warnings
+from argparse import Namespace
 from datetime import timedelta
 from re import escape
 from unittest import mock
@@ -609,7 +611,7 @@ def test_load_raw_module_state_from_path_remote(monkeypatch):
     )
     monkeypatch.setattr(
         "lightning.fabric.strategies.model_parallel._load",
-        lambda path, map_location=None: called.update(via_load=str(path)),
+        lambda path, map_location=None, weights_only=None: called.update(via_load=str(path)),
     )
     monkeypatch.setattr(
         "lightning.fabric.strategies.model_parallel.torch.load",
@@ -660,6 +662,80 @@ def test_load_full_checkpoint_remote_honors_explicit_weights_only(monkeypatch):
 
     strategy.load_checkpoint("memory:///x/full.ckpt", state={"model": nn.Linear(2, 2)}, weights_only=True)
     assert captured["weights_only"] is True
+
+
+@pytest.mark.parametrize("weights_only", [None, False, True])
+def test_load_full_checkpoint_local_weights_only(tmp_path, monkeypatch, weights_only):
+    """An explicit `weights_only=True` must be honored for local full-checkpoints too, while the default keeps
+    loading non-tensor metadata lazily."""
+    strategy = FSDPStrategy()
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
+    monkeypatch.setattr("lightning.fabric.strategies.model_parallel._load_raw_module_state", lambda *a, **k: None)
+
+    path = tmp_path / "full.ckpt"
+    # `argparse.Namespace` is not in torch's `weights_only` allowlist
+    torch.save({"model": nn.Linear(2, 2).state_dict(), "hparams": Namespace(lr=0.1)}, path)
+
+    if weights_only:
+        with pytest.raises(pickle.UnpicklingError):
+            strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=True)
+    else:
+        remainder = strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=weights_only)
+        assert remainder == {"hparams": Namespace(lr=0.1)}
+
+
+def test_load_full_checkpoint_local_weights_only_loads_tensors(tmp_path, monkeypatch):
+    """With `weights_only=True`, a local full-checkpoint holding only allowlisted types still loads."""
+    strategy = FSDPStrategy()
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
+    loaded = {}
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel._load_raw_module_state",
+        lambda state_dict, **kwargs: loaded.update(state_dict),
+    )
+
+    model = nn.Linear(2, 2)
+    path = tmp_path / "full.ckpt"
+    torch.save({"model": model.state_dict(), "step": 3}, path)
+
+    remainder = strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=True)
+    assert remainder == {"step": 3}
+    torch.testing.assert_close(loaded, model.state_dict())
+
+
+@pytest.mark.parametrize("path", ["full.ckpt", "memory:///x/full.ckpt"])
+@pytest.mark.parametrize("weights_only", [None, False, True])
+def test_load_raw_module_state_from_path_weights_only(monkeypatch, path, weights_only):
+    """`weights_only` must reach the loader when loading a full checkpoint directly into a module."""
+    from lightning.fabric.strategies.model_parallel import _load_raw_module_state_from_path
+
+    captured = {}
+    monkeypatch.setattr("lightning.fabric.strategies.model_parallel._is_full_checkpoint", lambda p: True)
+    monkeypatch.setattr("lightning.fabric.strategies.model_parallel._load_raw_module_state", lambda **kwargs: None)
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel.torch.load", lambda path, **kwargs: captured.update(kwargs)
+    )
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel._load", lambda path, **kwargs: captured.update(kwargs)
+    )
+    _load_raw_module_state_from_path(path, module=nn.Linear(2, 2), world_size=1, weights_only=weights_only)
+    assert captured["weights_only"] is weights_only
+
+
+@pytest.mark.parametrize("weights_only", [None, True])
+def test_load_checkpoint_module_state_forwards_weights_only(monkeypatch, weights_only):
+    """Loading directly into a module must forward `weights_only` to the loader."""
+    strategy = FSDPStrategy()
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    captured = {}
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel._load_raw_module_state_from_path",
+        lambda path, **kwargs: captured.update(kwargs),
+    )
+    strategy.load_checkpoint("full.ckpt", state=nn.Linear(2, 2), weights_only=weights_only)
+    assert captured["weights_only"] is weights_only
 
 
 def test_load_sharded_checkpoint_metadata_weights_only(monkeypatch):

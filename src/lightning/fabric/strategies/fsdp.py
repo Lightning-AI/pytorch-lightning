@@ -553,7 +553,9 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
         if isinstance(state, Module):
             from lightning.fabric.strategies.model_parallel import _load_raw_module_state_from_path
 
-            _load_raw_module_state_from_path(path, module=state, world_size=self.world_size, strict=strict)
+            _load_raw_module_state_from_path(
+                path, module=state, world_size=self.world_size, strict=strict, weights_only=weights_only
+            )
             return {}
 
         if isinstance(state, Optimizer):
@@ -623,11 +625,13 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
             return metadata
 
         if _is_full_checkpoint(path):
-            checkpoint = (
-                _lazy_load(path)
-                if _is_local_file_protocol(str(path))
-                else _load(path, weights_only=False if weights_only is None else weights_only)
-            )
+            if not _is_local_file_protocol(str(path)):
+                checkpoint = _load(path, weights_only=False if weights_only is None else weights_only)
+            elif weights_only:
+                # `_lazy_load` uses an unrestricted unpickler, so it can't honor `weights_only=True`
+                checkpoint = torch.load(path, mmap=True, map_location="cpu", weights_only=True)
+            else:
+                checkpoint = _lazy_load(path)
 
             from lightning.fabric.strategies.model_parallel import (
                 _load_raw_module_state,

@@ -1,4 +1,6 @@
 import os
+import pickle
+from argparse import Namespace
 from contextlib import nullcontext
 from copy import deepcopy
 from datetime import timedelta
@@ -943,6 +945,30 @@ def test_load_full_checkpoint_remote_allows_non_tensor_objects(load_mock, __, __
 
     strategy.load_checkpoint(checkpoint_path="memory:///x/full.ckpt")
     assert load_mock.call_args.kwargs["weights_only"] is False
+
+
+@pytest.mark.parametrize("weights_only", [None, False, True])
+@mock.patch("lightning.pytorch.strategies.fsdp._load_raw_module_state")
+def test_load_full_checkpoint_local_weights_only(_, tmp_path, weights_only):
+    """An explicit `weights_only=True` must be honored for local full-checkpoints too, while the default keeps
+    loading non-tensor metadata lazily."""
+    model = BoringModel()
+    path = tmp_path / "full.ckpt"
+    # `argparse.Namespace` is not in torch's `weights_only` allowlist
+    torch.save({"state_dict": model.state_dict(), "hparams": Namespace(lr=0.1)}, path)
+
+    strategy = FSDPStrategy()
+    trainer = Trainer()
+    model.trainer = trainer
+    strategy._lightning_module = model
+    strategy.model = model
+
+    if weights_only:
+        with pytest.raises(pickle.UnpicklingError):
+            strategy.load_checkpoint(checkpoint_path=path, weights_only=True)
+    else:
+        checkpoint = strategy.load_checkpoint(checkpoint_path=path, weights_only=weights_only)
+        assert checkpoint["hparams"] == Namespace(lr=0.1)
 
 
 @mock.patch("lightning.pytorch.strategies.fsdp._distributed_checkpoint_load")
