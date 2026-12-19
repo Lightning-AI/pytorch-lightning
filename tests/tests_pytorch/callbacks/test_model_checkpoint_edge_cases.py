@@ -65,6 +65,31 @@ class MultiValPerEpochModule(LightningModule):
         return torch.optim.SGD(self.parameters(), lr=0.01)
 
 
+@pytest.mark.parametrize(
+    ("val_check_interval", "val_scores", "best_score", "best_step"),
+    [(1, [1.0, 3.0, 1.0, 1.0], 3.0, 2), (1.0, [1.0], 1.0, 4)],
+)
+def test_checkpoint_considers_per_batch_validation(tmp_path, val_check_interval, val_scores, best_score, best_step):
+    train_loader, val_loader = _make_loaders(n=8, batch_size=2)
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, monitor="auroc", mode="max")
+    trainer = Trainer(
+        accelerator="cpu",
+        devices=1,
+        max_epochs=1,
+        limit_val_batches=1,
+        num_sanity_val_steps=0,
+        val_check_interval=val_check_interval,
+        callbacks=[checkpoint],
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        logger=False,
+    )
+    trainer.fit(MultiValPerEpochModule(val_scores), train_dataloaders=train_loader, val_dataloaders=val_loader)
+
+    assert checkpoint.best_model_score.item() == best_score
+    assert torch.load(checkpoint.best_model_path, weights_only=True)["global_step"] == best_step
+
+
 class ValOnceEveryTwoEpochsModule(LightningModule):
     """Logs a validation metric only when validation runs (e.g., every 2 epochs), indexed by current_epoch."""
 
