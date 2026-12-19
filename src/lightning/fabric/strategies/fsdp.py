@@ -68,7 +68,7 @@ from lightning.fabric.utilities.distributed import (
 )
 from lightning.fabric.utilities.distributed import group as _group
 from lightning.fabric.utilities.init import _has_meta_device_parameters_or_buffers
-from lightning.fabric.utilities.load import _METADATA_FILENAME, _lazy_load, _materialize_tensors, _move_state_into
+from lightning.fabric.utilities.load import _METADATA_FILENAME, _move_state_into
 from lightning.fabric.utilities.rank_zero import rank_zero_deprecation, rank_zero_only, rank_zero_warn
 from lightning.fabric.utilities.seed import reset_seed
 from lightning.fabric.utilities.types import _PATH, _Stateful
@@ -540,6 +540,10 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
             ``strict=False`` applies to module and metadata state loading. Loading sharded optimizer state
             remains strict and requires the model parameters to match the checkpoint.
 
+            ``weights_only`` does not cover the ``.metadata`` file of a sharded checkpoint, which
+            ``torch.distributed.checkpoint`` reads with ``pickle`` (`pytorch/pytorch#189308
+            <https://github.com/pytorch/pytorch/issues/189308>`_). Only load sharded checkpoints from trusted sources.
+
         """
         if not state:
             raise ValueError(
@@ -625,13 +629,12 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
             return metadata
 
         if _is_full_checkpoint(path):
-            if not _is_local_file_protocol(str(path)):
-                checkpoint = _load(path, weights_only=False if weights_only is None else weights_only)
-            elif weights_only:
-                # `_lazy_load` uses an unrestricted unpickler, so it can't honor `weights_only=True`
-                checkpoint = torch.load(path, mmap=True, map_location="cpu", weights_only=True)
+            weights_only = False if weights_only is None else weights_only
+            if _is_local_file_protocol(str(path)):
+                # Use `mmap` to avoid storing a copy of the full checkpoint per rank
+                checkpoint = torch.load(path, mmap=True, map_location="cpu", weights_only=weights_only)
             else:
-                checkpoint = _lazy_load(path)
+                checkpoint = _load(path, weights_only=weights_only)
 
             from lightning.fabric.strategies.model_parallel import (
                 _load_raw_module_state,
@@ -642,10 +645,6 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
 
             if isinstance(state, Module):
                 return {}
-
-            # Materialize lazy tensors if there are any left in the checkpoint
-            # The `torch.Optimizer.load_state_dict` method can't load lazy tensors because of deepcopy pickle issues
-            checkpoint = _materialize_tensors(checkpoint)
 
             # Load optimizer states
             for optim_key, optim in optimizers.items():

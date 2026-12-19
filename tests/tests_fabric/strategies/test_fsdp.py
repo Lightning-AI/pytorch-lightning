@@ -624,7 +624,7 @@ def test_load_raw_module_state_from_path_remote(monkeypatch):
 
 def test_load_full_checkpoint_remote_allows_non_tensor_objects(monkeypatch):
     """Regression: remote full-checkpoints are read with `weights_only=False` so non-tensor metadata
-    (which `torch.load` rejects by default since torch 2.6) loads just like the local `_lazy_load` path."""
+    (which `torch.load` rejects by default since torch 2.6) loads just like the local path."""
     strategy = FSDPStrategy()
     monkeypatch.setattr(strategy, "broadcast", lambda x: x)
     monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
@@ -666,8 +666,8 @@ def test_load_full_checkpoint_remote_honors_explicit_weights_only(monkeypatch):
 
 @pytest.mark.parametrize("weights_only", [None, False, True])
 def test_load_full_checkpoint_local_weights_only(tmp_path, monkeypatch, weights_only):
-    """An explicit `weights_only=True` must be honored for local full-checkpoints too, while the default keeps
-    loading non-tensor metadata lazily."""
+    """An explicit `weights_only=True` must be honored for local full-checkpoints too, while the default still loads
+    non-tensor metadata."""
     strategy = FSDPStrategy()
     monkeypatch.setattr(strategy, "broadcast", lambda x: x)
     monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
@@ -683,6 +683,21 @@ def test_load_full_checkpoint_local_weights_only(tmp_path, monkeypatch, weights_
     else:
         remainder = strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=weights_only)
         assert remainder == {"hparams": Namespace(lr=0.1)}
+
+
+@pytest.mark.parametrize(("weights_only", "expected"), [(None, False), (False, False), (True, True)])
+def test_load_full_checkpoint_local_uses_mmap(tmp_path, monkeypatch, weights_only, expected):
+    """Local full-checkpoints are memory-mapped on every rank instead of being read into memory."""
+    strategy = FSDPStrategy()
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
+    monkeypatch.setattr("lightning.fabric.strategies.model_parallel._load_raw_module_state", lambda *a, **k: None)
+    path = tmp_path / "full.ckpt"
+    torch.save({"model": nn.Linear(2, 2).state_dict()}, path)
+
+    with mock.patch("lightning.fabric.strategies.fsdp.torch.load", wraps=torch.load) as load_mock:
+        strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=weights_only)
+    load_mock.assert_called_once_with(path, mmap=True, map_location="cpu", weights_only=expected)
 
 
 def test_load_full_checkpoint_local_weights_only_loads_tensors(tmp_path, monkeypatch):

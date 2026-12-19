@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `FSDPStrategy` now loads local full checkpoints with `torch.load(..., mmap=True)` instead of a custom lazy loader, so `weights_only` and `TORCH_FORCE_WEIGHTS_ONLY_LOAD` are honored ([#TBD](https://github.com/Lightning-AI/pytorch-lightning/pull/TBD))
+
 - Changed the `dirpath` argument of `lightning.pytorch.profilers` profilers to accept `str | os.PathLike[str]` instead of `str | pathlib.Path` ([#21871](https://github.com/Lightning-AI/pytorch-lightning/pull/21871))
 
 - `LearningRateMonitor` no longer raises an error when the `Trainer` has no logger; values are still tracked and added to `trainer.callback_metrics` ([#22083](https://github.com/Lightning-AI/pytorch-lightning/pull/22083))
@@ -39,6 +41,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 ### Fixed
 
 - Fixed `FSDPStrategy` ignoring `weights_only=True` when loading a local full checkpoint ([#TBD](https://github.com/Lightning-AI/pytorch-lightning/pull/TBD))
+
+- Fixed `Trainer` not passing `weights_only` to strategies that restore the checkpoint after setup, such as `FSDPStrategy`, `DeepSpeedStrategy` and `ModelParallelStrategy` ([#TBD](https://github.com/Lightning-AI/pytorch-lightning/pull/TBD))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
