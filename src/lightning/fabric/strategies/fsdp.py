@@ -478,7 +478,7 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
         module = modules[0]
 
         if self._state_dict_type == "sharded":
-            _prepare_directory_checkpoint(path)
+            _prepare_sharded_checkpoint_dir(path, self.global_rank, self.barrier)
 
             state_dict_ctx = _get_sharded_state_dict_context(module)
 
@@ -941,6 +941,29 @@ def _is_sharded_checkpoint(path: _PATH) -> bool:
     return fs.isfile(str(path).rstrip("/") + "/" + _METADATA_FILENAME)
 
 
+def _is_incomplete_sharded_checkpoint(path: _PATH) -> bool:
+    """Whether the path points to a directory left behind by a sharded save that did not finish.
+
+    The metadata file of a sharded checkpoint is written last, after all shards (see
+    :func:`_prepare_sharded_checkpoint_dir`). A directory without it that is empty or holds files of
+    ``torch.distributed.checkpoint`` was therefore not completely saved. Directories of other formats (e.g. DeepSpeed)
+    do not match.
+
+    """
+    if _is_local_file_protocol(str(path)):
+        path = Path(path)
+        if not path.is_dir() or (path / _METADATA_FILENAME).is_file():
+            return False
+        names = [child.name for child in path.iterdir()]
+    else:
+        fs = get_filesystem(path)
+        path = str(path).rstrip("/")
+        if not fs.isdir(path) or fs.isfile(path + "/" + _METADATA_FILENAME):
+            return False
+        names = [child.rstrip("/").rsplit("/", 1)[-1] for child in fs.ls(path, detail=False)]
+    return not names or any(name == ".metadata" or name.endswith(".distcp") for name in names)
+
+
 def _is_full_checkpoint(path: _PATH) -> bool:
     if _is_local_file_protocol(str(path)):
         return Path(path).is_file()
@@ -963,6 +986,23 @@ def _move_torchmetrics_to_device(module: torch.nn.Module, device: torch.device) 
 
     for metric in (m for m in module.modules() if isinstance(m, Metric)):
         metric.to(device)  # `.to()` is in-place
+
+
+def _prepare_sharded_checkpoint_dir(path: _PATH, rank: int, barrier: Optional[Callable[[], None]] = None) -> None:
+    """Prepare ``path`` to receive the shards of a new sharded checkpoint.
+
+    A save into an existing sharded checkpoint (e.g. ``last.ckpt`` with ``ModelCheckpoint(save_last=True)``) rewrites
+    the shards in place, and rank 0 writes the metadata file only after all shards are written. If the old metadata
+    file were still there, a crash in between would leave a directory that :func:`_is_sharded_checkpoint` accepts but
+    whose shards and metadata come from two different saves. Rank 0 therefore removes the old metadata file first, and
+    all ranks wait for it before any shard is written, so that such a directory fails to load instead.
+
+    """
+    _prepare_directory_checkpoint(path)
+    if rank == 0:
+        _remove_checkpoint(_checkpoint_join(path, _METADATA_FILENAME))
+    if barrier is not None:
+        barrier()
 
 
 def _distributed_checkpoint_save(converted_state: dict[str, Any], path: _PATH) -> None:

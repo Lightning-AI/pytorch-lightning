@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Fixed `FSDPStrategy(state_dict_type="sharded")` and `ModelParallelStrategy` leaving a sharded checkpoint that loads as a mix of two saves when the process dies while an existing checkpoint is being re-saved; such a checkpoint now fails to load instead ([#22290](https://github.com/Lightning-AI/pytorch-lightning/issues/22290))
+
 - Fixed `_atomic_save` staging local checkpoints through `$TMPDIR`, which caused "no space left on device" on SLURM/HPC setups with a small `/tmp` ([#21744](https://github.com/Lightning-AI/pytorch-lightning/pull/21744))
 
 - Fixed Transformer Engine precision failing on `LayerNorm` layers without weight or bias by keeping those layers in PyTorch ([#21756](https://github.com/Lightning-AI/pytorch-lightning/pull/21756))

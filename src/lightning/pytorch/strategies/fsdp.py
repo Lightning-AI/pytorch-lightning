@@ -50,6 +50,7 @@ from lightning.fabric.strategies.fsdp import (
     _is_sharded_checkpoint,
     _move_torchmetrics_to_device,
     _optimizer_has_flat_params,
+    _prepare_sharded_checkpoint_dir,
     _setup_activation_checkpointing,
     _warn_if_shared_params_across_fsdp_units,
 )
@@ -60,7 +61,6 @@ from lightning.fabric.utilities.cloud_io import (
     _is_checkpoint_dir,
     _is_local_file_protocol,
     _load,
-    _prepare_directory_checkpoint,
     _remove_checkpoint,
     _resolve_path,
 )
@@ -577,7 +577,7 @@ class FSDPStrategy(ParallelStrategy):
             raise IsADirectoryError(f"The checkpoint path exists and is a directory: {path}")
 
         if self._state_dict_type == "sharded":
-            _prepare_directory_checkpoint(path)
+            _prepare_sharded_checkpoint_dir(path, self.global_rank, self.barrier)
 
             converted_state = {"model": checkpoint.pop("state_dict")}
             converted_state.update({
