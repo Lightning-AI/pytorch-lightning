@@ -129,16 +129,15 @@ class LearningRateMonitor(Callback):
             )
 
         if self.log_momentum:
-
-            def _check_no_key(key: str) -> bool:
-                if trainer.lr_scheduler_configs:
-                    return any(
-                        key not in config.scheduler.optimizer.defaults for config in trainer.lr_scheduler_configs
-                    )
-
-                return any(key not in optimizer.defaults for optimizer in trainer.optimizers)
-
-            if _check_no_key("momentum") and _check_no_key("betas"):
+            monitored_optimizers = [config.scheduler.optimizer for config in trainer.lr_scheduler_configs]
+            monitored_optimizers.extend(
+                optimizer.optimizer if hasattr(optimizer, "optimizer") else optimizer
+                for optimizer in trainer.optimizers
+            )
+            if any(
+                "momentum" not in optimizer.defaults and "betas" not in optimizer.defaults
+                for optimizer in monitored_optimizers
+            ):
                 rank_zero_warn(
                     "You have set log_momentum=True, but some optimizers do not"
                     " have momentum. This will log a value 0 for the momentum.",

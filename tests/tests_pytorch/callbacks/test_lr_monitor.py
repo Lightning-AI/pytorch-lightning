@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import warnings
 
 import pytest
 import torch
@@ -211,6 +212,103 @@ def test_log_momentum_no_momentum_optimizer_no_lr_scheduler(tmp_path):
     assert all(v == 0 for v in lr_monitor.last_momentum_values.values()), "Expected momentum to be logged"
     assert len(lr_monitor.last_momentum_values) == len(trainer.optimizers)
     assert all(k == "lr-ASGD-momentum" for k in lr_monitor.last_momentum_values)
+
+
+@pytest.mark.parametrize("with_schedulers", [False, True])
+def test_log_momentum_mixed_momentum_and_betas_optimizers_no_warning(tmp_path, with_schedulers: bool):
+    """Test that mixing momentum-based (SGD) and betas-based (Adam) optimizers does not emit a false warning."""
+
+    class MixedMomentumModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+
+        def training_step(self, batch, batch_idx):
+            opt1, opt2 = self.optimizers()
+            for opt in (opt1, opt2):
+                loss = self.loss(self.step(batch))
+                opt.zero_grad()
+                self.manual_backward(loss)
+                opt.step()
+
+        def configure_optimizers(self):
+            opt_sgd = optim.SGD(self.parameters(), lr=1e-2, momentum=0.9)
+            opt_adam = optim.Adam(self.parameters(), lr=1e-2, betas=(0.85, 0.999))
+            if with_schedulers:
+                sched_sgd = optim.lr_scheduler.StepLR(opt_sgd, step_size=1)
+                sched_adam = optim.lr_scheduler.StepLR(opt_adam, step_size=1)
+                return [opt_sgd, opt_adam], [sched_sgd, sched_adam]
+            return [opt_sgd, opt_adam]
+
+    lr_monitor = LearningRateMonitor(log_momentum=True)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=1,
+        limit_val_batches=0,
+        limit_train_batches=2,
+        log_every_n_steps=1,
+        callbacks=[lr_monitor],
+        logger=CSVLogger(tmp_path),
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        trainer.fit(MixedMomentumModel())
+
+    momentum_warnings = [
+        w
+        for w in caught
+        if issubclass(w.category, RuntimeWarning) and "optimizers do not have momentum" in str(w.message)
+    ]
+    assert not momentum_warnings, f"Unexpected momentum warning: {momentum_warnings}"
+    assert lr_monitor.last_momentum_values == {
+        "lr-SGD-momentum": 0.9,
+        "lr-Adam-momentum": 0.85,
+    }
+
+
+def test_log_momentum_unscheduled_no_momentum_optimizer_warns(tmp_path):
+    """Test that an unscheduled optimizer without momentum still triggers a warning alongside a scheduled one."""
+
+    class MixedScheduledModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+
+        def training_step(self, batch, batch_idx):
+            opt1, opt2 = self.optimizers()
+            for opt in (opt1, opt2):
+                loss = self.loss(self.step(batch))
+                opt.zero_grad()
+                self.manual_backward(loss)
+                opt.step()
+
+        def configure_optimizers(self):
+            opt_adam = optim.Adam(self.parameters(), lr=1e-2, betas=(0.9, 0.999))
+            opt_asgd = optim.ASGD(self.parameters(), lr=1e-2)
+            sched_adam = optim.lr_scheduler.StepLR(opt_adam, step_size=1)
+            return [opt_adam, opt_asgd], [sched_adam]
+
+    lr_monitor = LearningRateMonitor(log_momentum=True)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=1,
+        limit_val_batches=0,
+        limit_train_batches=2,
+        log_every_n_steps=1,
+        callbacks=[lr_monitor],
+        logger=CSVLogger(tmp_path),
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    with pytest.warns(RuntimeWarning, match="optimizers do not have momentum."):
+        trainer.fit(MixedScheduledModel())
+
+    assert lr_monitor.last_momentum_values == {
+        "lr-Adam-momentum": 0.9,
+        "lr-ASGD-momentum": 0,
+    }
 
 
 @pytest.mark.parametrize("logging_interval", ["step", "epoch"])
