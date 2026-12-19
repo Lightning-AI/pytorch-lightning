@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
-- `FSDPStrategy` now loads local full checkpoints with `torch.load(..., mmap=True)` instead of a custom lazy loader, so `weights_only` and `TORCH_FORCE_WEIGHTS_ONLY_LOAD` are honored ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
+-
 
 ### Removed
 
@@ -26,7 +26,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `FSDPStrategy.load_checkpoint` ignoring `weights_only=True` for local full checkpoints, and `FSDPStrategy` and `ModelParallelStrategy` ignoring `weights_only` when loading a checkpoint directly into a module ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
+- Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, or loading into a module with `FSDPStrategy` and `ModelParallelStrategy` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
 - Fixed `_atomic_save` staging local checkpoints through `$TMPDIR`, which caused "no space left on device" on SLURM/HPC setups with a small `/tmp` ([#21744](https://github.com/Lightning-AI/pytorch-lightning/pull/21744))
 

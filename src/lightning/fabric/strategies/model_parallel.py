@@ -288,10 +288,6 @@ class ModelParallelStrategy(ParallelStrategy):
             ``strict=False`` applies to module and metadata state loading. Loading sharded optimizer state
             remains strict and requires the model parameters to match the checkpoint.
 
-            ``weights_only`` does not cover the ``.metadata`` file of a sharded checkpoint, which
-            ``torch.distributed.checkpoint`` reads with ``pickle`` (`pytorch/pytorch#189308
-            <https://github.com/pytorch/pytorch/issues/189308>`_). Only load sharded checkpoints from trusted sources.
-
         """
         if not state:
             raise ValueError(

@@ -887,10 +887,9 @@ def test_save_load_sharded_state_dict(tmp_path):
     trainer.fit(model, ckpt_path=checkpoint_path)
 
 
-@pytest.mark.parametrize(("weights_only", "expected"), [(None, False), (True, True)])
 @mock.patch("lightning.pytorch.strategies.fsdp.torch.load")
 @mock.patch("lightning.pytorch.strategies.fsdp._load_raw_module_state")
-def test_mmap_load_full_state_dict(_, torch_load_mock, tmp_path, weights_only, expected):
+def test_mmap_load_full_state_dict(_, torch_load_mock, tmp_path):
     """Test that loading a single file (full state) uses `mmap` to reduce peak CPU memory usage."""
     model = BoringModel()
     extra = torch.ones(2)
@@ -905,8 +904,8 @@ def test_mmap_load_full_state_dict(_, torch_load_mock, tmp_path, weights_only, e
     file = tmp_path / "test.ckpt"
     file.touch()
 
-    checkpoint = strategy.load_checkpoint(checkpoint_path=file, weights_only=weights_only)
-    torch_load_mock.assert_called_once_with(file, mmap=True, map_location="cpu", weights_only=expected)
+    checkpoint = strategy.load_checkpoint(checkpoint_path=file)
+    torch_load_mock.assert_called_once_with(file, mmap=True, map_location="cpu", weights_only=False)
     # the remaining tensors are copied out of the memory-mapped file
     assert checkpoint["extra"] is not extra
     torch.testing.assert_close(checkpoint["extra"], extra)

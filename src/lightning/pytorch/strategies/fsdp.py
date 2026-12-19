@@ -14,6 +14,7 @@
 import logging
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from datetime import timedelta
 from typing import (
     TYPE_CHECKING,
@@ -604,10 +605,6 @@ class FSDPStrategy(ParallelStrategy):
             ``LightningModule.strict_loading=False`` applies to module state loading. Loading sharded optimizer
             state remains strict and requires the model parameters to match the checkpoint.
 
-            ``weights_only`` does not cover the ``.metadata`` file of a sharded checkpoint, which
-            ``torch.distributed.checkpoint`` reads with ``pickle`` (`pytorch/pytorch#189308
-            <https://github.com/pytorch/pytorch/issues/189308>`_). Only load sharded checkpoints from trusted sources.
-
         """
         # broadcast the path from rank 0 to ensure all the states are loaded from a common path
         path = _resolve_path(self.broadcast(checkpoint_path))
@@ -671,7 +668,7 @@ class FSDPStrategy(ParallelStrategy):
 
             if is_local:
                 # Copy the remaining tensors out of the memory-mapped file so the returned state doesn't keep it open
-                checkpoint = apply_to_collection(checkpoint, Tensor, torch.clone)
+                checkpoint = apply_to_collection(checkpoint, Tensor, deepcopy)
 
             from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
             from torch.distributed.fsdp import OptimStateKeyType

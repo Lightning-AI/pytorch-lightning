@@ -701,7 +701,7 @@ def test_load_full_checkpoint_local_weights_only_loads_tensors(tmp_path, monkeyp
 
     model = nn.Linear(2, 2)
     path = tmp_path / "full.ckpt"
-    torch.save({"model": model.state_dict(), "step": 3, "scale": torch.ones(2)}, path)
+    torch.save({"model": model.state_dict(), "step": 3, "scale": nn.Parameter(torch.ones(2))}, path)
 
     mapped = {}
     torch_load = torch.load
@@ -717,6 +717,7 @@ def test_load_full_checkpoint_local_weights_only_loads_tensors(tmp_path, monkeyp
     torch.testing.assert_close(remainder["scale"], torch.ones(2))
     # the returned tensors are copies, so they don't keep the memory-mapped file open
     assert remainder["scale"] is not mapped["scale"]
+    assert isinstance(remainder["scale"], nn.Parameter)
     torch.testing.assert_close(loaded, model.state_dict())
 
 

@@ -14,6 +14,7 @@
 import warnings
 from collections.abc import Generator
 from contextlib import AbstractContextManager, ExitStack, nullcontext
+from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
 from typing import (
@@ -541,10 +542,6 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
             ``strict=False`` applies to module and metadata state loading. Loading sharded optimizer state
             remains strict and requires the model parameters to match the checkpoint.
 
-            ``weights_only`` does not cover the ``.metadata`` file of a sharded checkpoint, which
-            ``torch.distributed.checkpoint`` reads with ``pickle`` (`pytorch/pytorch#189308
-            <https://github.com/pytorch/pytorch/issues/189308>`_). Only load sharded checkpoints from trusted sources.
-
         """
         if not state:
             raise ValueError(
@@ -650,7 +647,7 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
 
             if is_local:
                 # Copy the remaining tensors out of the memory-mapped file so the returned state doesn't keep it open
-                checkpoint = apply_to_collection(checkpoint, Tensor, torch.clone)
+                checkpoint = apply_to_collection(checkpoint, Tensor, deepcopy)
 
             # Load optimizer states
             for optim_key, optim in optimizers.items():
