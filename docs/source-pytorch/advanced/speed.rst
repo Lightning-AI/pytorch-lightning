@@ -121,29 +121,21 @@ It makes sense to lower the precision only in applications where the loss of pre
 TPU Training
 ============
 
-You can set the ``devices`` trainer argument to 1, [7] (specific core) or eight cores.
+Each TorchTPU worker process binds logical device ``"tpu:0"``, so pass ``devices=1``, ``devices=8``, or
+``devices="auto"`` to configure single-device or multi-device TPU execution. To isolate a specific physical TPU
+chip, set ``TPU_VISIBLE_DEVICES`` before starting Python and pass ``devices=1``.
 
 .. code-block:: python
 
-    # train on 1 TPU core
+    # train on 1 TPU device
     trainer = Trainer(accelerator="tpu", devices=1)
 
-    # train on 7th TPU core
-    trainer = Trainer(accelerator="tpu", devices=[7])
-
-    # train on 8 TPU cores
+    # train on 8 TPU devices
     trainer = Trainer(accelerator="tpu", devices=8)
 
-To train on more than eight cores (a POD),
-submit this script using the xla_dist script.
-
-Example::
-
-    python -m torch_xla.distributed.xla_dist
-    --tpu=$TPU_POD_NAME
-    --conda-env=torch-xla-nightly
-    --env=XLA_USE_BF16=1
-    --python your_trainer_file.py
+For multi-node TPU training via TorchTPU, export the slice-builder and topology variables with
+``eval $(python3 -m torch.tpu.distributed | sed 's/^/export /')`` before invoking ``torchrun``, and use
+:class:`~lightning.pytorch.strategies.DDPStrategy` with ``num_nodes``.
 
 
 Read more in our :ref:`training-speedup` and :ref:`plugins` guides.

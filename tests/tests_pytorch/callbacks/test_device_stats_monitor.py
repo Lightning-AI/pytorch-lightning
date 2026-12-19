@@ -102,24 +102,22 @@ def test_device_stats_cpu(cpu_stats_mock, tmp_path, cpu_stats):
 class AssertTpuMetricsLogger(CSVLogger):
     @rank_zero_only
     def log_metrics(self, metrics, step=None) -> None:
-        fields = ["avg. free memory (MB)", "avg. peak memory (MB)"]
-        for f in fields:
-            assert any(f in h for h in metrics)
+        assert any("cpu_vm_percent" in h for h in metrics)
+        assert any("allocated_bytes" in h or "reserved_bytes" in h for h in metrics)
 
 
-@RunIf(tpu=True)
-@pytest.mark.xfail(raises=RuntimeError, reason="`xm.get_memory_info` is not implemented with PJRT")
+@RunIf(tpu=True, psutil=True)
 @mock.patch.dict(os.environ, os.environ.copy(), clear=True)
 def test_device_stats_monitor_tpu(tmp_path):
     """Test TPU stats are logged using a logger."""
     model = BoringModel()
-    device_stats = DeviceStatsMonitor()
+    device_stats = DeviceStatsMonitor(cpu_stats=True)
     trainer = Trainer(
         default_root_dir=tmp_path,
         max_epochs=2,
         limit_train_batches=5,
         accelerator="tpu",
-        devices="auto",
+        devices=1,
         log_every_n_steps=1,
         callbacks=[device_stats],
         logger=AssertTpuMetricsLogger(tmp_path),

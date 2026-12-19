@@ -19,7 +19,7 @@ import pytest
 import torch
 
 import lightning.pytorch as pl
-from lightning.fabric.plugins import TorchCheckpointIO, XLACheckpointIO
+from lightning.fabric.plugins import TorchCheckpointIO
 from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.demos.boring_classes import BoringModel
@@ -74,7 +74,7 @@ def test_finetuning_with_ckpt_path(tmp_path):
             assert f"epoch={idx + 1}" in best_model_path
 
 
-def test_trainer_save_checkpoint_storage_options(tmp_path, xla_available):
+def test_trainer_save_checkpoint_storage_options(tmp_path):
     """This test validates that storage_options argument is properly passed to ``CheckpointIO``"""
     model = BoringModel()
     trainer = Trainer(
@@ -112,11 +112,3 @@ def test_trainer_save_checkpoint_storage_options(tmp_path, xla_available):
         " to define how you'd like to use `storage_options`.",
     ):
         torch_checkpoint_io.save_checkpoint({}, instance_path, storage_options=instance_storage_options)
-    xla_checkpoint_io = XLACheckpointIO()
-    with pytest.raises(
-        TypeError,
-        match=r"`Trainer.save_checkpoint\(..., storage_options=...\)` with `storage_options` arg"
-        f" is not supported for `{xla_checkpoint_io.__class__.__name__}`. Please implement your custom `CheckpointIO`"
-        " to define how you'd like to use `storage_options`.",
-    ):
-        xla_checkpoint_io.save_checkpoint({}, instance_path, storage_options=instance_storage_options)

@@ -12,7 +12,6 @@ from lightning.pytorch.plugins.precision import (
     MixedPrecision,
     Precision,
     TransformerEnginePrecision,
-    XLAPrecision,
 )
 
 if TYPE_CHECKING:
@@ -67,7 +66,6 @@ def _patch_classes() -> None:
         ("amp", "MixedPrecisionPlugin", MixedPrecision),
         ("precision", "PrecisionPlugin", Precision),
         ("transformer_engine", "TransformerEnginePrecisionPlugin", TransformerEnginePrecision),
-        ("xla", "XLAPrecisionPlugin", XLAPrecision),
     )
 
     for module_name, deprecated_name, new_class in classes_map:

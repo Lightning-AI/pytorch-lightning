@@ -548,20 +548,6 @@ _CUDA_FLOPS: dict[str, dict[Union[str, torch.dtype], float]] = {
     },
 }
 
-_TPU_FLOPS = {
-    # flop count for each TPU generation is the same for all precisions
-    # since bfloat16 precision is always used for performing matrix operations
-    # for more info: https://cloud.google.com/tpu/docs/bfloat16#choosing_bfloat16
-    # source: https://arxiv.org/pdf/1907.10701.pdf
-    "v2": 45e12,
-    # source: https://cloud.google.com/tpu/docs/system-architecture-tpu-vm#tpu_v3
-    "v3": 123e12,
-    # source: https://cloud.google.com/tpu/docs/system-architecture-tpu-vm#tpu_v4
-    "v4": 275e12,
-    # source: https://cloud.google.com/tpu/docs/v5e-training
-    "v5litepod": 197e12,
-}
-
 
 def get_available_flops(device: torch.device, dtype: Union[torch.dtype, str]) -> Optional[int]:
     """Returns the available theoretical FLOPs.
@@ -635,23 +621,27 @@ def get_available_flops(device: torch.device, dtype: Union[torch.dtype, str]) ->
             return None
         return int(dtype_to_flops[dtype])
 
-    if device.type == "xla":
-        from lightning.fabric.accelerators.xla import _XLA_GREATER_EQUAL_2_1
+    if device.type == "tpu":
+        from lightning.fabric.accelerators.tpu import _is_tpu_current_accelerator
 
-        if _XLA_GREATER_EQUAL_2_1:
-            from torch_xla._internal import tpu
-        else:
-            from torch_xla.experimental import tpu
-
-        tpu_env = tpu.get_tpu_env()
-        # not all TPU generations define the "TYPE" envar. example: TYPE="V4", ACCELERATOR_TYPE="v4-8"
-        device_name = tpu_env.get("TYPE") or tpu_env["ACCELERATOR_TYPE"].split("-")[0]
-        chip = device_name.lower()
-        assert isinstance(device_name, str)
-        if chip not in _TPU_FLOPS:
-            rank_zero_warn(f"FLOPs not found for TPU {device_name!r} with {dtype}")
+        if not _is_tpu_current_accelerator():
+            rank_zero_warn(f"FLOPs cannot be determined for TPU device {device} with {dtype}")
             return None
-        return int(_TPU_FLOPS[chip])
+        tpu_mod = getattr(torch, "tpu", None)
+        get_device_properties = getattr(tpu_mod, "get_device_properties", None) if tpu_mod is not None else None
+        if not callable(get_device_properties):
+            rank_zero_warn(f"FLOPs cannot be determined for TPU device {device} with {dtype}")
+            return None
+        try:
+            props = get_device_properties(device)
+        except RuntimeError:
+            rank_zero_warn(f"FLOPs cannot be determined for TPU device {device} with {dtype}")
+            return None
+        bf16_flops = getattr(props, "bf16_flops_per_device", None)
+        if bf16_flops is None:
+            rank_zero_warn(f"FLOPs not found for TPU {getattr(props, 'name', device)!r} with {dtype}")
+            return None
+        return int(bf16_flops)
 
 
 def _plugin_to_compute_dtype(plugin: "Precision") -> torch.dtype:
@@ -665,7 +655,6 @@ def _plugin_to_compute_dtype(plugin: "Precision") -> torch.dtype:
         MixedPrecision,
         Precision,
         TransformerEnginePrecision,
-        XLAPrecision,
     )
 
     if not isinstance(plugin, Precision):
@@ -676,7 +665,7 @@ def _plugin_to_compute_dtype(plugin: "Precision") -> torch.dtype:
         return plugin._desired_input_dtype
     if isinstance(plugin, DoublePrecision):
         return torch.double
-    if isinstance(plugin, (XLAPrecision, DeepSpeedPrecision)):
+    if isinstance(plugin, DeepSpeedPrecision):
         return plugin._desired_dtype
     if isinstance(plugin, TransformerEnginePrecision):
         return torch.int8
