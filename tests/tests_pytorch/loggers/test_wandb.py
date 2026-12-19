@@ -13,7 +13,9 @@
 # limitations under the License.
 import os
 import pickle
+from argparse import Namespace
 from pathlib import Path
+from types import MappingProxyType
 from typing import get_type_hints
 from unittest import mock
 
@@ -28,6 +30,7 @@ from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.loggers import TensorBoardLogger, WandbLogger
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.rank_zero import rank_zero_only
+from tests_pytorch.helpers.runif import RunIf
 
 
 def test_wandb_project_name(wandb_mock):
@@ -687,3 +690,119 @@ def test_wandb_logger_cli_integration(log_model, expected, wandb_mock, monkeypat
 
     with mock.patch("sys.argv", ["any.py", "--config", config_path, wandb_cli_arg]):
         InspectParsedCLI(BoringModel, run=False, save_config_callback=None)
+
+
+def test_wandb_logger_mapping_config_and_hyperparams(wandb_mock):
+    wandb_mock.run = None
+    config = MappingProxyType({"key1": MappingProxyType({"key2": "value"}), "items": [MappingProxyType({"a": 1})]})
+    logger = WandbLogger(config=config)
+    _ = logger.experiment
+
+    passed_config = wandb_mock.init.call_args.kwargs["config"]
+    assert type(passed_config) is dict
+    assert type(passed_config["key1"]) is dict
+    assert type(passed_config["items"][0]) is dict
+    assert passed_config == {"key1": {"key2": "value"}, "items": [{"a": 1}]}
+
+    # String config paths must be forwarded untouched to wandb.init
+    wandb_mock.run = None
+    wandb_mock.init.reset_mock()
+    logger_path = WandbLogger(config="config.yaml")
+    _ = logger_path.experiment
+    assert wandb_mock.init.call_args.kwargs["config"] == "config.yaml"
+
+    # Non-dict mappings in log_hyperparams should remain nested dicts, not stringified
+    wandb_mock.init().config.update.reset_mock()
+    hparams = MappingProxyType({"key1": MappingProxyType({"key2": "value"}), "path": Path("data")})
+    logger.log_hyperparams(hparams)
+    updated = wandb_mock.init().config.update.call_args.args[0]
+    assert type(updated) is dict
+    assert type(updated["key1"]) is dict
+    assert updated == {"key1": {"key2": "value"}, "path": "data"}
+
+    wandb_mock.init().config.update.reset_mock()
+    logger.log_hyperparams(Namespace(sub=MappingProxyType({"a": 1})))
+    wandb_mock.init().config.update.assert_called_once_with({"sub": {"a": 1}}, allow_val_change=True)
+
+
+@RunIf(omegaconf=True)
+def test_wandb_logger_omegaconf_config_and_hyperparams(wandb_mock, tmp_path):
+    from omegaconf import DictConfig, OmegaConf
+
+    cfg = OmegaConf.create({
+        "base_lr": 0.01,
+        "model": {"lr": "${base_lr}", "dims": [64, 128]},
+    })
+    expected = {"base_lr": 0.01, "model": {"lr": 0.01, "dims": [64, 128]}}
+
+    # Passing DictConfig directly to WandbLogger(config=...)
+    wandb_mock.run = None
+    logger = WandbLogger(config=cfg)
+    _ = logger.experiment
+    passed_config = wandb_mock.init.call_args.kwargs["config"]
+    assert type(passed_config) is dict
+    assert type(passed_config["model"]) is dict
+    assert type(passed_config["model"]["dims"]) is list
+    assert passed_config == expected
+
+    # Passing DictConfig nested inside a plain dict to WandbLogger(config=...)
+    wandb_mock.run = None
+    wandb_mock.init.reset_mock()
+    logger_nested = WandbLogger(config={"nested": cfg})
+    _ = logger_nested.experiment
+    passed_nested = wandb_mock.init.call_args.kwargs["config"]
+    assert type(passed_nested["nested"]) is dict
+    assert type(passed_nested["nested"]["model"]) is dict
+    assert passed_nested == {"nested": expected}
+
+    # Passing DictConfig directly to log_hyperparams
+    wandb_mock.init().config.update.reset_mock()
+    logger.log_hyperparams(cfg)
+    updated = wandb_mock.init().config.update.call_args.args[0]
+    assert type(updated) is dict
+    assert type(updated["model"]) is dict
+    assert type(updated["model"]["dims"]) is list
+    assert updated == expected
+
+    # Unresolved interpolations and missing values should not crash log_hyperparams
+    wandb_mock.init().config.update.reset_mock()
+    unresolved = OmegaConf.create({"a": 1, "missing": "???", "bad": "${missing_key}"})
+    logger.log_hyperparams(unresolved)
+    wandb_mock.init().config.update.assert_called_once_with(
+        {"a": 1, "missing": "???", "bad": "${missing_key}"}, allow_val_change=True
+    )
+
+    # Empty / null / missing root DictConfig should not be forwarded as a file path string
+    for empty_cfg in (DictConfig(None), DictConfig("???")):
+        wandb_mock.run = None
+        wandb_mock.init.reset_mock()
+        logger_empty = WandbLogger(config=empty_cfg)
+        _ = logger_empty.experiment
+        assert wandb_mock.init.call_args.kwargs["config"] is None
+
+    wandb_mock.init().config.update.reset_mock()
+    logger.log_hyperparams(DictConfig("???"))
+    wandb_mock.init().config.update.assert_called_once_with({}, allow_val_change=True)
+
+    # Integration with Trainer and save_hyperparameters(cfg)
+    class HparamsModel(BoringModel):
+        def __init__(self, hparams):
+            super().__init__()
+            self.save_hyperparameters(hparams)
+
+    wandb_mock.run = None
+    wandb_mock.init.reset_mock()
+    wandb_mock.init().config.update.reset_mock()
+    trainer_logger = WandbLogger(save_dir=tmp_path)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_steps=1,
+        limit_train_batches=0,
+        limit_val_batches=0,
+        logger=trainer_logger,
+    )
+    trainer.fit(HparamsModel(cfg))
+    logged = wandb_mock.init().config.update.call_args.args[0]
+    assert type(logged["model"]) is dict
+    assert type(logged["model"]["dims"]) is list
+    assert logged == expected

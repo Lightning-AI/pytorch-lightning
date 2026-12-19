@@ -14,6 +14,7 @@
 
 import inspect
 import json
+import sys
 from argparse import Namespace
 from collections.abc import Mapping, MutableMapping
 from dataclasses import asdict, is_dataclass
@@ -147,9 +148,61 @@ def _sanitize_params(params: dict[str, Any]) -> dict[str, Any]:
     return params
 
 
-def _convert_json_serializable(params: dict[str, Any]) -> dict[str, Any]:
+def _convert_containers(
+    value: Any, *, stringify_non_serializable: bool = False, _seen: Optional[set[int]] = None
+) -> Any:
+    """Recursively convert mappings and OmegaConf containers into plain Python dicts and lists."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+
+    if not isinstance(value, (dict, list)) and sys.modules.get("omegaconf") is not None:
+        from omegaconf import DictConfig, ListConfig, OmegaConf
+        from omegaconf.errors import OmegaConfBaseException
+
+        if isinstance(value, (DictConfig, ListConfig)):
+            try:
+                value = OmegaConf.to_container(value, resolve=True)
+            except OmegaConfBaseException:
+                value = OmegaConf.to_container(value, resolve=False)
+            if value is None or isinstance(value, (bool, int, float, str)):
+                return value
+
+    if isinstance(value, (Mapping, list)):
+        obj_id = id(value)
+        seen = set() if _seen is None else _seen
+        if obj_id in seen:
+            return str(value) if stringify_non_serializable else value
+        seen.add(obj_id)
+        try:
+            if isinstance(value, Mapping):
+                return {
+                    (
+                        str(k)
+                        if stringify_non_serializable and k is not None and not isinstance(k, (bool, int, float, str))
+                        else k
+                    ): _convert_containers(v, stringify_non_serializable=stringify_non_serializable, _seen=seen)
+                    for k, v in value.items()
+                }
+            return [
+                _convert_containers(v, stringify_non_serializable=stringify_non_serializable, _seen=seen) for v in value
+            ]
+        finally:
+            seen.remove(obj_id)
+
+    if type(value) is tuple:
+        return tuple(
+            _convert_containers(v, stringify_non_serializable=stringify_non_serializable, _seen=_seen) for v in value
+        )
+
+    if stringify_non_serializable and not _is_json_serializable(value):
+        return str(value)
+    return value
+
+
+def _convert_json_serializable(params: Mapping[str, Any]) -> dict[str, Any]:
     """Convert non-serializable objects in params to string."""
-    return {k: str(v) if not _is_json_serializable(v) else v for k, v in params.items()}
+    converted = _convert_containers(params, stringify_non_serializable=True)
+    return converted if isinstance(converted, dict) else {}
 
 
 def _is_json_serializable(value: Any) -> bool:
