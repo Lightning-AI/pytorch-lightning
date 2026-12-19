@@ -967,7 +967,9 @@ class ModelCheckpoint(Checkpoint):
             rank_zero_info(f"Epoch {epoch:d}, global step {step:d}: {self.monitor!r} was not in top {self.save_top_k}")
 
     def _save_none_monitor_checkpoint(self, trainer: "pl.Trainer", monitor_candidates: dict[str, Tensor]) -> None:
-        filepath = self._get_metric_interpolated_filepath_name(monitor_candidates, trainer, self.best_model_path)
+        # the previous checkpoint is only deleted when `save_top_k == 1`, so only then is it safe to reuse its name
+        del_filepath = self.best_model_path if self.save_top_k == 1 else None
+        filepath = self._get_metric_interpolated_filepath_name(monitor_candidates, trainer, del_filepath)
         # set the best model path before saving because it will be part of the state.
         previous, self.best_model_path = self.best_model_path, filepath
         self._save_checkpoint(trainer, filepath)
