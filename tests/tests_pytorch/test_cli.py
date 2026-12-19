@@ -382,13 +382,23 @@ def test_lightning_cli_logger_save_config(cleandir):
     assert hparam_data["config"].string_value == config
 
 
-@pytest.mark.parametrize("save_to_log_dir", [True, False])
-def test_lightning_cli_mlflow_config_artifact(tmp_path, monkeypatch, save_to_log_dir):
+@pytest.mark.parametrize(("use_sqlite", "save_to_log_dir"), [(False, True), (False, False), (True, True)])
+def test_lightning_cli_mlflow_config_artifact(tmp_path, monkeypatch, use_sqlite, save_to_log_dir):
     mlflow = pytest.importorskip("mlflow")
     monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
     monkeypatch.setattr(mlflow, "set_tracking_uri", mock.Mock())
     monkeypatch.setattr("sys.argv", ["any.py"])
     from mlflow.utils.file_utils import local_file_uri_to_path
+
+    logger_kwargs = {"save_dir": str(tmp_path)}
+    if use_sqlite:
+        logger_kwargs.update(
+            tracking_uri=f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}",
+            artifact_location=(tmp_path / "artifacts").as_uri(),
+        )
+    save_config_kwargs = {"config_filename": "training.yaml"}
+    if not save_to_log_dir:
+        save_config_kwargs["save_to_log_dir"] = False
 
     cli = LightningCLI(
         BoringModel,
@@ -398,10 +408,10 @@ def test_lightning_cli_mlflow_config_artifact(tmp_path, monkeypatch, save_to_log
             "max_steps": 1,
             "limit_val_batches": 0,
             "enable_checkpointing": False,
-            "logger": lazy_instance(MLFlowLogger, save_dir=str(tmp_path)),
+            "logger": lazy_instance(MLFlowLogger, **logger_kwargs),
         },
         save_config_callback=MLFlowSaveConfigCallback,
-        save_config_kwargs={"config_filename": "training.yaml", "save_to_log_dir": save_to_log_dir},
+        save_config_kwargs=save_config_kwargs,
     )
 
     logger = cli.trainer.logger
@@ -415,8 +425,8 @@ def test_lightning_cli_mlflow_config_artifact(tmp_path, monkeypatch, save_to_log
     assert config["trainer"]["max_steps"] == 1
 
     local_path = tmp_path / "training.yaml"
-    assert local_path.is_file() == save_to_log_dir
-    if save_to_log_dir:
+    assert local_path.is_file() == (save_to_log_dir and not use_sqlite)
+    if local_path.is_file():
         assert local_path.read_text() == uploaded_config
 
 

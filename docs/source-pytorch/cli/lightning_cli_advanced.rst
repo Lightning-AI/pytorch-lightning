@@ -102,8 +102,9 @@ in the MLflow run's artifacts:
 
     cli = LightningCLI(MyModel, save_config_callback=MLFlowSaveConfigCallback)
 
-The callback also saves the config in the standard log directory by default. To keep only the MLflow copy, pass
-``save_config_kwargs={"save_to_log_dir": False}``.
+The callback also saves the config in the standard log directory when one is available. If the trainer has no log
+directory, for example with an MLflow tracking server, the callback saves only the artifact. To disable the log-directory
+copy explicitly, pass ``save_config_kwargs={"save_to_log_dir": False}``.
 
 
 ----

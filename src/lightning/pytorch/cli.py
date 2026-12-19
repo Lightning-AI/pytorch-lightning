@@ -279,9 +279,8 @@ class SaveConfigCallback(Callback):
         if self.already_saved:
             return
 
-        if self.save_to_log_dir:
-            log_dir = trainer.log_dir  # this broadcasts the directory
-            assert log_dir is not None
+        log_dir = self._get_config_log_dir(trainer) if self.save_to_log_dir else None
+        if log_dir is not None:
             config_path = os.path.join(log_dir, self.config_filename)
             fs = get_filesystem(log_dir)
 
@@ -318,6 +317,11 @@ class SaveConfigCallback(Callback):
         # broadcast so that all ranks are in sync on future calls to .setup()
         self.already_saved = trainer.strategy.broadcast(self.already_saved)
 
+    def _get_config_log_dir(self, trainer: Trainer) -> Optional[str]:
+        log_dir = trainer.log_dir  # this broadcasts the directory
+        assert log_dir is not None
+        return log_dir
+
     def save_config(self, trainer: Trainer, pl_module: LightningModule, stage: str) -> None:
         """Implement to save the config in some other place additional to the standard log_dir.
 
@@ -340,9 +344,16 @@ class MLFlowSaveConfigCallback(SaveConfigCallback):
     """Save the LightningCLI config as an artifact in each configured MLflow run.
 
     Pass this class to ``LightningCLI(save_config_callback=...)`` to enable artifact logging. The standard log-dir
-    copy can be disabled with ``save_config_kwargs={"save_to_log_dir": False}``.
+    copy is saved when a log directory is available and can be disabled with
+    ``save_config_kwargs={"save_to_log_dir": False}``.
 
     """
+
+    @override
+    def _get_config_log_dir(self, trainer: Trainer) -> Optional[str]:
+        if any(isinstance(logger, MLFlowLogger) for logger in trainer.loggers):
+            return trainer.log_dir
+        return super()._get_config_log_dir(trainer)
 
     @override
     def save_config(self, trainer: Trainer, pl_module: LightningModule, stage: str) -> None:
