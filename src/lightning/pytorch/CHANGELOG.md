@@ -42,7 +42,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed `FSDPStrategy` ignoring `weights_only=True` when loading a local full checkpoint ([#TBD](https://github.com/Lightning-AI/pytorch-lightning/pull/TBD))
 
-- Fixed `Trainer` not passing `weights_only` to strategies that restore the checkpoint after setup, such as `FSDPStrategy`, `DeepSpeedStrategy` and `ModelParallelStrategy` ([#TBD](https://github.com/Lightning-AI/pytorch-lightning/pull/TBD))
+- Fixed `Trainer` not passing `weights_only` to strategies that restore the checkpoint after setup: `FSDPStrategy`, `ModelParallelStrategy`, and `DeepSpeedStrategy` with `load_full_weights=True` ([#TBD](https://github.com/Lightning-AI/pytorch-lightning/pull/TBD))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 

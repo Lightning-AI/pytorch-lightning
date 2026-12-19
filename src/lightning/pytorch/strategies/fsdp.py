@@ -25,6 +25,7 @@ from typing import (
 )
 
 import torch
+from lightning_utilities.core.apply_func import apply_to_collection
 from lightning_utilities.core.rank_zero import rank_zero_only as utils_rank_zero_only
 from torch import Tensor
 from torch.nn import Module
@@ -655,7 +656,8 @@ class FSDPStrategy(ParallelStrategy):
 
         if _is_full_checkpoint(path):
             weights_only = False if weights_only is None else weights_only
-            if _is_local_file_protocol(str(path)):
+            is_local = _is_local_file_protocol(str(path))
+            if is_local:
                 # Use `mmap` to avoid storing a copy of the full checkpoint per rank
                 checkpoint = torch.load(path, mmap=True, map_location="cpu", weights_only=weights_only)
             else:
@@ -666,6 +668,10 @@ class FSDPStrategy(ParallelStrategy):
                 world_size=self.world_size,
                 strict=self.lightning_module.strict_loading,
             )
+
+            if is_local:
+                # Copy the remaining tensors out of the memory-mapped file so the returned state doesn't keep it open
+                checkpoint = apply_to_collection(checkpoint, Tensor, torch.clone)
 
             from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
             from torch.distributed.fsdp import OptimStateKeyType

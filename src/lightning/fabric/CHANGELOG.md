@@ -20,8 +20,6 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - `FSDPStrategy` now loads local full checkpoints with `torch.load(..., mmap=True)` instead of a custom lazy loader, so `weights_only` and `TORCH_FORCE_WEIGHTS_ONLY_LOAD` are honored ([#TBD](https://github.com/Lightning-AI/pytorch-lightning/pull/TBD))
 
--
-
 ### Removed
 
 - Removed dead code paths for PyTorch below 2.6 ([#21870](https://github.com/Lightning-AI/pytorch-lightning/pull/21870))

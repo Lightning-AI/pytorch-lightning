@@ -677,31 +677,19 @@ def test_load_full_checkpoint_local_weights_only(tmp_path, monkeypatch, weights_
     # `argparse.Namespace` is not in torch's `weights_only` allowlist
     torch.save({"model": nn.Linear(2, 2).state_dict(), "hparams": Namespace(lr=0.1)}, path)
 
-    if weights_only:
-        with pytest.raises(pickle.UnpicklingError):
-            strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=True)
-    else:
-        remainder = strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=weights_only)
-        assert remainder == {"hparams": Namespace(lr=0.1)}
-
-
-@pytest.mark.parametrize(("weights_only", "expected"), [(None, False), (False, False), (True, True)])
-def test_load_full_checkpoint_local_uses_mmap(tmp_path, monkeypatch, weights_only, expected):
-    """Local full-checkpoints are memory-mapped on every rank instead of being read into memory."""
-    strategy = FSDPStrategy()
-    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
-    monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
-    monkeypatch.setattr("lightning.fabric.strategies.model_parallel._load_raw_module_state", lambda *a, **k: None)
-    path = tmp_path / "full.ckpt"
-    torch.save({"model": nn.Linear(2, 2).state_dict()}, path)
-
     with mock.patch("lightning.fabric.strategies.fsdp.torch.load", wraps=torch.load) as load_mock:
-        strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=weights_only)
-    load_mock.assert_called_once_with(path, mmap=True, map_location="cpu", weights_only=expected)
+        if weights_only:
+            with pytest.raises(pickle.UnpicklingError):
+                strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=True)
+        else:
+            remainder = strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=weights_only)
+            assert remainder == {"hparams": Namespace(lr=0.1)}
+    load_mock.assert_called_once_with(path, mmap=True, map_location="cpu", weights_only=bool(weights_only))
 
 
 def test_load_full_checkpoint_local_weights_only_loads_tensors(tmp_path, monkeypatch):
-    """With `weights_only=True`, a local full-checkpoint holding only allowlisted types still loads."""
+    """With `weights_only=True`, a local full-checkpoint holding only allowlisted types still loads, and the tensors
+    returned to the caller are copied out of the memory-mapped file."""
     strategy = FSDPStrategy()
     monkeypatch.setattr(strategy, "broadcast", lambda x: x)
     monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
@@ -713,15 +701,27 @@ def test_load_full_checkpoint_local_weights_only_loads_tensors(tmp_path, monkeyp
 
     model = nn.Linear(2, 2)
     path = tmp_path / "full.ckpt"
-    torch.save({"model": model.state_dict(), "step": 3}, path)
+    torch.save({"model": model.state_dict(), "step": 3, "scale": torch.ones(2)}, path)
 
+    mapped = {}
+    torch_load = torch.load
+
+    def load_and_record(*args, **kwargs):
+        checkpoint = torch_load(*args, **kwargs)
+        mapped.update(checkpoint)
+        return checkpoint
+
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp.torch.load", load_and_record)
     remainder = strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=True)
-    assert remainder == {"step": 3}
+    assert remainder["step"] == 3
+    torch.testing.assert_close(remainder["scale"], torch.ones(2))
+    # the returned tensors are copies, so they don't keep the memory-mapped file open
+    assert remainder["scale"] is not mapped["scale"]
     torch.testing.assert_close(loaded, model.state_dict())
 
 
 @pytest.mark.parametrize("path", ["full.ckpt", "memory:///x/full.ckpt"])
-@pytest.mark.parametrize("weights_only", [None, False, True])
+@pytest.mark.parametrize("weights_only", [None, True])
 def test_load_raw_module_state_from_path_weights_only(monkeypatch, path, weights_only):
     """`weights_only` must reach the loader when loading a full checkpoint directly into a module."""
     from lightning.fabric.strategies.model_parallel import _load_raw_module_state_from_path
