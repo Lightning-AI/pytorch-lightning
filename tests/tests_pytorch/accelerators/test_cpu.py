@@ -40,7 +40,7 @@ def test_get_device_stats(tmp_path):
 @pytest.mark.parametrize("restore_after_pre_setup", [True, False])
 def test_restore_checkpoint_after_pre_setup(tmp_path, restore_after_pre_setup):
     """Test to ensure that if restore_checkpoint_after_setup is True, then we only load the state after pre- dispatch
-    is called."""
+    is called, and that `weights_only` reaches the strategy on both paths."""
 
     class TestPlugin(SingleDeviceStrategy):
         setup_called = False
@@ -55,6 +55,7 @@ def test_restore_checkpoint_after_pre_setup(tmp_path, restore_after_pre_setup):
 
         def load_checkpoint(self, checkpoint_path: Union[str, Path], weights_only: bool) -> dict[str, Any]:
             assert self.setup_called == restore_after_pre_setup
+            assert weights_only is True
             return super().load_checkpoint(checkpoint_path, weights_only)
 
     model = BoringModel()
@@ -73,7 +74,7 @@ def test_restore_checkpoint_after_pre_setup(tmp_path, restore_after_pre_setup):
     assert plugin.restore_checkpoint_after_setup == restore_after_pre_setup
 
     trainer = Trainer(default_root_dir=tmp_path, strategy=plugin, fast_dev_run=True)
-    trainer.fit(model, ckpt_path=checkpoint_path)
+    trainer.fit(model, ckpt_path=checkpoint_path, weights_only=True)
     for func in (trainer.test, trainer.validate, trainer.predict):
         plugin.setup_called = False
-        func(model, ckpt_path=checkpoint_path)
+        func(model, ckpt_path=checkpoint_path, weights_only=True)

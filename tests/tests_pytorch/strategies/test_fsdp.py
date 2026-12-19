@@ -1,4 +1,6 @@
 import os
+import pickle
+from argparse import Namespace
 from contextlib import nullcontext
 from copy import deepcopy
 from datetime import timedelta
@@ -886,13 +888,12 @@ def test_save_load_sharded_state_dict(tmp_path):
 
 
 @mock.patch("lightning.pytorch.strategies.fsdp.torch.load")
-@mock.patch("lightning.pytorch.strategies.fsdp._lazy_load")
 @mock.patch("lightning.pytorch.strategies.fsdp._load_raw_module_state")
-def test_lazy_load_full_state_dict(_, lazy_load_mock, torch_load_mock, tmp_path):
-    """Test that loading a single file (full state) is lazy to reduce peak CPU memory usage."""
+def test_mmap_load_full_state_dict(_, torch_load_mock, tmp_path):
+    """Test that loading a single file (full state) uses `mmap` to reduce peak CPU memory usage."""
     model = BoringModel()
-    checkpoint = {"state_dict": model.state_dict()}
-    lazy_load_mock.return_value = checkpoint
+    extra = torch.ones(2)
+    torch_load_mock.return_value = {"state_dict": model.state_dict(), "extra": extra}
 
     strategy = FSDPStrategy()
     trainer = Trainer()
@@ -903,8 +904,11 @@ def test_lazy_load_full_state_dict(_, lazy_load_mock, torch_load_mock, tmp_path)
     file = tmp_path / "test.ckpt"
     file.touch()
 
-    strategy.load_checkpoint(checkpoint_path=file)
-    lazy_load_mock.assert_called_once()
+    checkpoint = strategy.load_checkpoint(checkpoint_path=file)
+    torch_load_mock.assert_called_once_with(file, mmap=True, map_location="cpu", weights_only=False)
+    # the remaining tensors are copied out of the memory-mapped file
+    assert checkpoint["extra"] is not extra
+    torch.testing.assert_close(checkpoint["extra"], extra)
 
 
 @mock.patch("lightning.pytorch.strategies.fsdp._load_raw_module_state")
@@ -931,7 +935,7 @@ def test_load_full_checkpoint_remote_honors_explicit_weights_only(load_mock, __,
 @mock.patch("lightning.pytorch.strategies.fsdp._load")
 def test_load_full_checkpoint_remote_allows_non_tensor_objects(load_mock, __, ___):
     """Regression: remote full-checkpoints default to `weights_only=False` so non-tensor metadata (which
-    `torch.load` rejects by default since torch 2.6) loads just like the local `_lazy_load` path."""
+    `torch.load` rejects by default since torch 2.6) loads just like the local path."""
     model = BoringModel()
     load_mock.return_value = {"state_dict": model.state_dict()}
 
@@ -943,6 +947,30 @@ def test_load_full_checkpoint_remote_allows_non_tensor_objects(load_mock, __, __
 
     strategy.load_checkpoint(checkpoint_path="memory:///x/full.ckpt")
     assert load_mock.call_args.kwargs["weights_only"] is False
+
+
+@pytest.mark.parametrize("weights_only", [None, False, True])
+@mock.patch("lightning.pytorch.strategies.fsdp._load_raw_module_state")
+def test_load_full_checkpoint_local_weights_only(_, tmp_path, weights_only):
+    """An explicit `weights_only=True` must be honored for local full-checkpoints too, while the default still loads
+    non-tensor metadata."""
+    model = BoringModel()
+    path = tmp_path / "full.ckpt"
+    # `argparse.Namespace` is not in torch's `weights_only` allowlist
+    torch.save({"state_dict": model.state_dict(), "hparams": Namespace(lr=0.1)}, path)
+
+    strategy = FSDPStrategy()
+    trainer = Trainer()
+    model.trainer = trainer
+    strategy._lightning_module = model
+    strategy.model = model
+
+    if weights_only:
+        with pytest.raises(pickle.UnpicklingError):
+            strategy.load_checkpoint(checkpoint_path=path, weights_only=True)
+    else:
+        checkpoint = strategy.load_checkpoint(checkpoint_path=path, weights_only=weights_only)
+        assert checkpoint["hparams"] == Namespace(lr=0.1)
 
 
 @mock.patch("lightning.pytorch.strategies.fsdp._distributed_checkpoint_load")
