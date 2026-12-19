@@ -91,7 +91,7 @@ save the config in a logger. An example of this is:
     hang waiting for a broadcast. If you need to make collective calls, implement the ``setup`` method instead.
 
 Log the config as an MLflow artifact
-===================================
+====================================
 
 When the trainer uses an :class:`~lightning.pytorch.loggers.MLFlowLogger`, opt in to storing the full CLI configuration
 in the MLflow run's artifacts:
