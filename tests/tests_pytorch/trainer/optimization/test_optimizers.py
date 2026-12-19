@@ -165,6 +165,43 @@ def test_reducelronplateau_scheduling(tmp_path):
     )
 
 
+@pytest.mark.parametrize(("monitor", "expected_steps"), [("val/loss", 2), ("train/loss", 4)])
+def test_reducelronplateau_with_check_val_every_n_epoch(tmp_path, monitor, expected_steps):
+    """Test that ``ReduceLROnPlateau`` is only stepped in epochs that produced a new value of the monitored metric when
+    validation does not run every epoch."""
+
+    class TestModel(BoringModel):
+        def training_step(self, batch, batch_idx):
+            loss = super().training_step(batch, batch_idx)["loss"]
+            self.log("train/loss", loss)
+            return loss
+
+        def validation_step(self, batch, batch_idx):
+            self.log("val/loss", super().validation_step(batch, batch_idx)["x"])
+
+        def configure_optimizers(self):
+            optimizer = optim.Adam(self.parameters())
+            scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer)
+            return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "monitor": monitor}}
+
+    model = TestModel()
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=4,
+        limit_train_batches=2,
+        limit_val_batches=2,
+        check_val_every_n_epoch=2,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    with mock.patch.object(optim.lr_scheduler.ReduceLROnPlateau, "step") as step_mock:
+        # must not raise because `val/loss` is missing in the epochs without validation
+        trainer.fit(model)
+    assert step_mock.call_count == expected_steps
+
+
 def test_optimizer_return_options(tmp_path):
     trainer = Trainer(default_root_dir=tmp_path)
     model = BoringModel()
