@@ -224,6 +224,30 @@ def test_lightning_cli_args_cluster_environments(cleandir):
     assert cli.trainer.ran_asserts
 
 
+@pytest.mark.parametrize(
+    ("yaml_value", "expected"),
+    [(r"'\.l2\.l$'", r"\.l2\.l$"), ("[0.l2, 1.l2]", {"0.l2", "1.l2"})],
+    ids=["regex", "literal-prefixes"],
+)
+def test_lightning_cli_bitsandbytes_ignore_modules(tmp_path, yaml_value, expected):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "trainer:\n"
+        "  plugins:\n"
+        "    - class_path: lightning.pytorch.plugins.precision.bitsandbytes.BitsandbytesPrecision\n"
+        "      init_args:\n"
+        "        mode: nf4\n"
+        f"        ignore_modules: {yaml_value}\n",
+        encoding="utf-8",
+    )
+    parser = LightningArgumentParser()
+    parser.add_lightning_class_args(Trainer, "trainer")
+
+    config = parser.parse_path(str(config_path))
+
+    assert config.trainer.plugins[0].init_args.ignore_modules == expected
+
+
 class DataDirDataModule(BoringDataModule):
     def __init__(self, data_dir):
         super().__init__()
