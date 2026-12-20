@@ -180,3 +180,8 @@ def test_validate_user_settings():
     ):
         env = SLURMEnvironment()
         env.validate_settings(num_devices=4, num_nodes=1)  # no error
+
+
+@pytest.mark.parametrize(("nodes", "expected"), [("a[1],b[2-3]", "a1"), ("n-[01]-[1-4]", "n-01-1")])
+def test_root_node_with_single_value_bracket_first(nodes, expected):
+    assert SLURMEnvironment.resolve_root_node_address(nodes) == expected
