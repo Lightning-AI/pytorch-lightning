@@ -98,6 +98,21 @@ def test_run_env_vars_devices_cuda(_, devices, monkeypatch, fake_script):
     assert os.environ["LT_DEVICES"] == devices
 
 
+@pytest.mark.parametrize("accelerator", ["cuda", "gpu"])
+@mock.patch.dict(os.environ, os.environ.copy(), clear=True)
+@mock.patch("lightning.fabric.accelerators.cuda.num_cuda_devices", return_value=2)
+def test_run_devices_auto_gpu(_, accelerator, monkeypatch, fake_script):
+    """Test that `--devices=auto` is supported for all GPU accelerator choices, not just `--accelerator=cuda`."""
+    torchrun_mock = Mock()
+    monkeypatch.setitem(sys.modules, "torch.distributed.run", torchrun_mock)
+    with pytest.raises(SystemExit) as e:
+        _run.main([fake_script, "--accelerator", accelerator, "--devices", "auto"])
+    assert e.value.code == 0
+    assert os.environ["LT_ACCELERATOR"] == accelerator
+    assert os.environ["LT_DEVICES"] == "auto"
+    assert torchrun_mock.main.call_args.args[0][0] == "--nproc_per_node=1"
+
+
 @RunIf(mps=True)
 @pytest.mark.parametrize("accelerator", ["mps", "gpu", "auto"])
 @mock.patch.dict(os.environ, os.environ.copy(), clear=True)
