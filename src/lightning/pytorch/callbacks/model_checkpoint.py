@@ -532,7 +532,8 @@ class ModelCheckpoint(Checkpoint):
         if not self._should_save_on_exception(trainer):
             return
         monitor_candidates = self._monitor_candidates(trainer)
-        filepath = self.format_checkpoint_name(metrics=monitor_candidates)
+        # don't overwrite an existing checkpoint, e.g. a top-k one, that resolves to the same filename
+        filepath = self._get_metric_interpolated_filepath_name(monitor_candidates, trainer)
         self._save_checkpoint(trainer, filepath)
         self._save_last_checkpoint(trainer, monitor_candidates)
         rank_zero_info(
