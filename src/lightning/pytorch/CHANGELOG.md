@@ -28,6 +28,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- `LightningCLI` now instantiates the optimizer and LR scheduler given via `--optimizer` / `--lr_scheduler` when the `Trainer` configures the optimizers instead of when the CLI is created: invalid arguments are reported at that point, and each call to `configure_optimizers` returns new instances ([#19111](https://github.com/Lightning-AI/pytorch-lightning/pull/19111))
+
 - Changed the `dirpath` argument of `lightning.pytorch.profilers` profilers to accept `str | os.PathLike[str]` instead of `str | pathlib.Path` ([#21871](https://github.com/Lightning-AI/pytorch-lightning/pull/21871))
 
 - `LearningRateMonitor` no longer raises an error when the `Trainer` has no logger; values are still tracked and added to `trainer.callback_metrics` ([#22083](https://github.com/Lightning-AI/pytorch-lightning/pull/22083))
@@ -37,6 +39,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - Removed dead code paths for PyTorch below 2.6 ([#21870](https://github.com/Lightning-AI/pytorch-lightning/pull/21870))
 
 ### Fixed
+
+- Fixed `LightningCLI` optimizers and LR schedulers missing the parameters created in `LightningModule.configure_model` ([#19111](https://github.com/Lightning-AI/pytorch-lightning/pull/19111))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 

@@ -807,6 +807,26 @@ def test_lightning_cli_optimizer(run):
         assert len(cli.trainer.lr_scheduler_configs) == 0
 
 
+def test_lightning_cli_optimizer_with_configure_model():
+    """Test that the optimizer added by the CLI gets the parameters that are created in ``configure_model``."""
+
+    class LazyModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.layer = None
+
+        def configure_model(self):
+            if self.layer is None:
+                self.layer = torch.nn.Linear(32, 2)
+
+    with mock.patch("sys.argv", ["any.py", "fit", "--optimizer=Adam", "--trainer.fast_dev_run=1"]):
+        cli = LightningCLI(LazyModel)
+
+    optimizer = cli.trainer.optimizers[0]
+    assert isinstance(optimizer, torch.optim.Adam)
+    assert len(optimizer.param_groups[0]["params"]) == 2
+
+
 def test_lightning_cli_optimizer_and_lr_scheduler():
     class MyLightningCLI(LightningCLI):
         def add_arguments_to_parser(self, parser):

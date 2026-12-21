@@ -760,9 +760,14 @@ class LightningCLI:
                 f"`{self.__class__.__name__}.configure_optimizers`."
             )
 
-        optimizer = instantiate_class(self.model.parameters(), optimizer_init)
-        lr_scheduler = instantiate_class(optimizer, lr_scheduler_init) if lr_scheduler_init else None
-        fn = partial(self.configure_optimizers, optimizer=optimizer, lr_scheduler=lr_scheduler)
+        # the optimizer is instantiated when the trainer asks for it, and not here, so that parameters created in
+        # `LightningModule.configure_model` are included
+        fn = partial(
+            _instantiate_and_configure_optimizers,
+            configure_optimizers=self.configure_optimizers,
+            optimizer_init=optimizer_init,
+            lr_scheduler_init=lr_scheduler_init,
+        )
         update_wrapper(fn, self.configure_optimizers)  # necessary for `is_overridden`
         # override the existing method
         self.model.configure_optimizers = MethodType(fn, self.model)
@@ -829,6 +834,17 @@ def _add_class_path_generator(class_type: type) -> Callable[[Namespace], dict[st
         return _global_add_class_path(class_type, init_args)
 
     return add_class_path
+
+
+def _instantiate_and_configure_optimizers(
+    lightning_module: LightningModule,
+    configure_optimizers: Callable,
+    optimizer_init: dict[str, Any],
+    lr_scheduler_init: Optional[dict[str, Any]],
+) -> Any:
+    optimizer = instantiate_class(lightning_module.parameters(), optimizer_init)
+    lr_scheduler = instantiate_class(optimizer, lr_scheduler_init) if lr_scheduler_init else None
+    return configure_optimizers(lightning_module, optimizer=optimizer, lr_scheduler=lr_scheduler)
 
 
 def instantiate_class(args: Union[Any, tuple[Any, ...]], init: dict[str, Any]) -> Any:
