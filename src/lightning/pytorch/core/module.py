@@ -1291,6 +1291,12 @@ class LightningModule(
             )
 
         gradient_clip_algorithm = GradClipAlgorithmType(gradient_clip_algorithm)
+        if isinstance(optimizer, LightningOptimizer):
+            # in manual optimization, the user passes the optimizer returned by `self.optimizers()`
+            optimizer = optimizer.optimizer
+        if not self.automatic_optimization:
+            # here the user clips before `optimizer.step()`, where the gradients are still scaled
+            self.trainer.precision_plugin.unscale_gradients(optimizer)
         self.trainer.precision_plugin.clip_gradients(optimizer, gradient_clip_val, gradient_clip_algorithm)
 
     def configure_gradient_clipping(
