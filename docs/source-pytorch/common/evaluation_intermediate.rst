@@ -53,6 +53,12 @@ To run the test set after training completes, use this method.
     # (4) test with an explicit model (will use this model and not load a checkpoint)
     trainer.test(model)
 
+.. note::
+
+    ``ckpt_path="best"`` relies on the best checkpoint that the ``ModelCheckpoint`` callback tracked during
+    ``trainer.fit()`` in the same script run. A ``Trainer`` that did not fit does not know which of the checkpoints on
+    disk is the best one, so pass the path explicitly in that case, as in (3).
+
 .. warning::
 
     It is recommended to test with ``Trainer(devices=1)`` since distributed strategies such as DDP

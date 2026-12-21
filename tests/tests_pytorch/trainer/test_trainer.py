@@ -750,6 +750,13 @@ def test_checkpoint_find_last(tmp_path):
     assert trainer.ckpt_path == str(tmp_path / "checkpoints" / "last.ckpt")
 
 
+def test_checkpoint_path_best_without_fit(tmp_path):
+    """Test that ``ckpt_path="best"`` on a trainer that did not fit explains why no best model is known."""
+    trainer = Trainer(default_root_dir=tmp_path, callbacks=[ModelCheckpoint(monitor="foo", save_top_k=1)])
+    with pytest.raises(ValueError, match=r"has no best model path.*`.fit\(\)` did not run in the current session"):
+        trainer.test(BoringModel(), ckpt_path="best")
+
+
 @pytest.mark.parametrize("ckpt_path", [None, "best", "specific"])
 @pytest.mark.parametrize("save_top_k", [-1, 0, 1, 2])
 @pytest.mark.parametrize("fn", ["validate", "test", "predict"])
