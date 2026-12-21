@@ -241,6 +241,16 @@ class _ResultMetric(Metric):
             value = cast(Metric, value)
             self.value = value
             self._forward_cache = value._forward_cache
+            if self.meta.on_step and self._forward_cache is None:
+                outcome = "Only the epoch-level value" if self.meta.on_epoch else "Nothing"
+                warning_cache.warn(
+                    f"You called `self.log({self.meta.name!r}, ..., on_step=True)` with a `torchmetrics.Metric` in"
+                    f" your `{self.meta.fx}`, but the metric has no value for the current step. {outcome} will be"
+                    " logged. Step values are only available if the metric is called (`metric(preds, target)`);"
+                    " `metric.update(preds, target)` does not compute them. Call the metric, or log it with"
+                    " `on_step=False, on_epoch=True`.",
+                    category=PossibleUserWarning,
+                )
 
     @override
     def compute(self) -> Tensor:
