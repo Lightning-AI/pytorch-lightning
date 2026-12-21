@@ -62,7 +62,7 @@ Conda users
 
 Or read the :doc:`advanced install guide <fundamentals/installation>`.
 
-You can find the list of supported PyTorch versions in our :ref:`compatibility matrix <versioning:Compatibility matrix>`.
+You can find the list of supported PyTorch versions in our `compatibility matrix <https://lightning.ai/docs/pytorch/stable/versioning.html#compatibility-matrix>`_.
 
 .. raw:: html
 
