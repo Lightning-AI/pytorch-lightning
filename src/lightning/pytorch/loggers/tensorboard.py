@@ -24,6 +24,7 @@ from torch import Tensor
 from typing_extensions import override
 
 import lightning.pytorch as pl
+from lightning.fabric.loggers.logger import _expand_path
 from lightning.fabric.loggers.tensorboard import _TENSORBOARD_AVAILABLE
 from lightning.fabric.loggers.tensorboard import TensorBoardLogger as FabricTensorBoardLogger
 from lightning.fabric.utilities.cloud_io import _is_dir
@@ -135,9 +136,7 @@ class TensorBoardLogger(Logger, FabricTensorBoardLogger):
         log_dir = os.path.join(self.root_dir, version)
         if isinstance(self.sub_dir, str):
             log_dir = os.path.join(log_dir, self.sub_dir)
-        log_dir = os.path.expandvars(log_dir)
-        log_dir = os.path.expanduser(log_dir)
-        return log_dir
+        return _expand_path(log_dir)
 
     @property
     @override
@@ -241,7 +240,7 @@ class TensorBoardLogger(Logger, FabricTensorBoardLogger):
 
     @override
     def _get_next_version(self) -> int:
-        root_dir = self.root_dir
+        root_dir = _expand_path(self.root_dir)
 
         try:
             listdir_info = self._fs.listdir(root_dir)

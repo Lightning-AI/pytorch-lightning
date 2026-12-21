@@ -13,6 +13,7 @@
 # limitations under the License.
 """Abstract base class used to build new loggers."""
 
+import os
 from abc import ABC, abstractmethod
 from argparse import Namespace
 from functools import wraps
@@ -97,6 +98,11 @@ class Logger(ABC):
 
         """
         self.save()
+
+
+def _expand_path(path: str) -> str:
+    """Expands environment variables and ``~`` in a path."""
+    return os.path.expanduser(os.path.expandvars(path))
 
 
 def rank_zero_experiment(fn: Callable) -> Callable:

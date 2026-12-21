@@ -21,7 +21,7 @@ from typing import Any, Optional, Union
 from torch import Tensor
 from typing_extensions import override
 
-from lightning.fabric.loggers.logger import Logger, rank_zero_experiment
+from lightning.fabric.loggers.logger import Logger, _expand_path, rank_zero_experiment
 from lightning.fabric.utilities.cloud_io import _is_dir, get_filesystem
 from lightning.fabric.utilities.logger import _add_prefix
 from lightning.fabric.utilities.rank_zero import rank_zero_only, rank_zero_warn
@@ -45,6 +45,9 @@ class CSVLogger(Logger):
             overwritten.
         prefix: A string to put at the beginning of metric keys.
         flush_logs_every_n_steps: How often to flush logs to disk (defaults to every 100 steps).
+        sub_dir: Sub-directory to group CSV logs. If a ``sub_dir`` argument is passed
+            then logs are saved in ``/root_dir/name/version/sub_dir/``. Defaults to ``None`` in which case
+            logs are saved in ``/root_dir/name/version/``.
 
     Example::
 
@@ -65,6 +68,7 @@ class CSVLogger(Logger):
         version: Optional[Union[int, str]] = None,
         prefix: str = "",
         flush_logs_every_n_steps: int = 100,
+        sub_dir: Optional[_PATH] = None,
     ):
         super().__init__()
         root_dir = os.fspath(root_dir)
@@ -75,6 +79,7 @@ class CSVLogger(Logger):
         self._fs = get_filesystem(root_dir)
         self._experiment: Optional[_ExperimentWriter] = None
         self._flush_logs_every_n_steps = flush_logs_every_n_steps
+        self._sub_dir = None if sub_dir is None else os.fspath(sub_dir)
 
     @property
     @override
@@ -117,7 +122,20 @@ class CSVLogger(Logger):
         """
         # create a pseudo standard path
         version = self.version if isinstance(self.version, str) else f"version_{self.version}"
-        return os.path.join(self._root_dir, self.name, version)
+        log_dir = os.path.join(self.root_dir, self.name, version)
+        if isinstance(self.sub_dir, str):
+            log_dir = os.path.join(log_dir, self.sub_dir)
+        return _expand_path(log_dir)
+
+    @property
+    def sub_dir(self) -> Optional[str]:
+        """Gets the sub directory where the CSV experiments are saved.
+
+        Returns:
+            The local path to the sub directory where the CSV experiments are saved.
+
+        """
+        return self._sub_dir
 
     @property
     @rank_zero_experiment
@@ -132,7 +150,7 @@ class CSVLogger(Logger):
         if self._experiment is not None:
             return self._experiment
 
-        os.makedirs(self._root_dir, exist_ok=True)
+        os.makedirs(_expand_path(self._root_dir), exist_ok=True)
         self._experiment = _ExperimentWriter(log_dir=self.log_dir)
         return self._experiment
 
@@ -169,7 +187,7 @@ class CSVLogger(Logger):
         self.save()
 
     def _get_next_version(self) -> int:
-        versions_root = os.path.join(self._root_dir, self.name)
+        versions_root = _expand_path(os.path.join(self._root_dir, self.name))
 
         if not _is_dir(self._fs, versions_root, strict=True):
             return 0

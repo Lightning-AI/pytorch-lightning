@@ -22,7 +22,7 @@ from torch import Tensor
 from torch.nn import Module
 from typing_extensions import override
 
-from lightning.fabric.loggers.logger import Logger, rank_zero_experiment
+from lightning.fabric.loggers.logger import Logger, _expand_path, rank_zero_experiment
 from lightning.fabric.utilities.cloud_io import _is_dir, get_filesystem
 from lightning.fabric.utilities.imports import _NUMPY_AVAILABLE
 from lightning.fabric.utilities.logger import _add_prefix, _convert_params, _flatten_dict
@@ -160,9 +160,7 @@ class TensorBoardLogger(Logger):
         log_dir = os.path.join(self.root_dir, self.name, version)
         if isinstance(self.sub_dir, str):
             log_dir = os.path.join(log_dir, self.sub_dir)
-        log_dir = os.path.expandvars(log_dir)
-        log_dir = os.path.expanduser(log_dir)
-        return log_dir
+        return _expand_path(log_dir)
 
     @property
     def sub_dir(self) -> Optional[str]:
@@ -189,7 +187,7 @@ class TensorBoardLogger(Logger):
 
         assert rank_zero_only.rank == 0, "tried to init log dirs in non global_rank=0"
         if self.root_dir:
-            self._fs.makedirs(self.root_dir, exist_ok=True)
+            self._fs.makedirs(_expand_path(self.root_dir), exist_ok=True)
 
         if _TENSORBOARD_AVAILABLE:
             from torch.utils.tensorboard import SummaryWriter
@@ -315,7 +313,7 @@ class TensorBoardLogger(Logger):
             self.experiment.close()
 
     def _get_next_version(self) -> int:
-        save_dir = os.path.join(self.root_dir, self.name)
+        save_dir = _expand_path(os.path.join(self.root_dir, self.name))
 
         try:
             listdir_info = self._fs.listdir(save_dir)
