@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
--
+- `SLURMEnvironment` now ignores the `bash` and `interactive` job names inside an `srun` step that runs more than one task without `--pty`, so `srun -n2 --job-name=interactive python ...` no longer opts out of SLURM detection ([#21712](https://github.com/Lightning-AI/pytorch-lightning/pull/21712))
 
 ### Removed
 

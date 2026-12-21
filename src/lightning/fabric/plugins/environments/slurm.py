@@ -108,6 +108,9 @@ class SLURMEnvironment(ClusterEnvironment):
         name=interactive). This will then avoid the detection of ``SLURMEnvironment`` and another environment can be
         detected automatically.
 
+        Inside an ``srun`` step that runs more than one task without ``--pty``, such as ``srun -n2 python train.py`` in
+        an interactive ``salloc`` allocation, the job name is ignored and ``SLURMEnvironment`` is detected.
+
         """
         SLURMEnvironment._validate_srun_used()
         return _is_srun_used()
