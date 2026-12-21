@@ -27,6 +27,7 @@ import cloudpickle
 import pytest
 import torch
 import torch.nn as nn
+from lightning_utilities.test.warning import no_warning_call
 from torch.multiprocessing import ProcessRaisedException
 from torch.nn.parallel.distributed import DistributedDataParallel
 from torch.optim import SGD
@@ -53,9 +54,10 @@ from lightning.pytorch.loggers import TensorBoardLogger
 from lightning.pytorch.overrides.distributed import UnrepeatedDistributedSampler, _IndexBatchSamplerWrapper
 from lightning.pytorch.strategies import DDPStrategy, SingleDeviceStrategy
 from lightning.pytorch.strategies.launchers import _MultiProcessingLauncher, _SubprocessScriptLauncher
-from lightning.pytorch.trainer.states import RunningStage, TrainerFn
+from lightning.pytorch.trainer.states import RunningStage, TrainerFn, TrainerStatus
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.imports import _OMEGACONF_AVAILABLE, _TORCH_GREATER_EQUAL_2_8
+from lightning.pytorch.utilities.warnings import PossibleUserWarning
 from tests_pytorch.conftest import mock_cuda_count, mock_mps_count
 from tests_pytorch.helpers.datamodules import ClassifDataModule
 from tests_pytorch.helpers.runif import RunIf
@@ -2158,3 +2160,21 @@ def test_trainer_integration_suggestions(tmp_path, caplog, suggest_integrations)
     has_suggestion = any("litmodels" in m or "litlogger" in m for m in messages)
 
     assert has_suggestion == suggest_integrations
+
+
+@pytest.mark.parametrize("same_trainer", [True, False])
+def test_trainer_warns_about_nested_call(tmp_path, same_trainer):
+    """Test that an entry point warns when the trainer, or the trainer the module is attached to, is still running."""
+    kwargs = {"default_root_dir": tmp_path, "limit_predict_batches": 1, "logger": False, "enable_progress_bar": False}
+    model = BoringModel()
+    running_trainer = Trainer(**kwargs)
+    trainer = running_trainer if same_trainer else Trainer(**kwargs)
+
+    with no_warning_call(PossibleUserWarning, match="from within a running"):
+        running_trainer.predict(model)
+
+    # pretend that we are in a hook of `running_trainer.fit(model)`
+    running_trainer.state.fn = TrainerFn.FITTING
+    running_trainer.state.status = TrainerStatus.RUNNING
+    with pytest.warns(PossibleUserWarning, match="`Trainer.predict` was called from within a running `Trainer.fit`"):
+        trainer.predict(model)
