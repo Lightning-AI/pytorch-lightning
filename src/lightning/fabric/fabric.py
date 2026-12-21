@@ -49,7 +49,7 @@ from lightning.fabric.strategies import (
     XLAStrategy,
 )
 from lightning.fabric.strategies.launchers import _MultiProcessingLauncher, _XLALauncher
-from lightning.fabric.strategies.strategy import TBroadcast, _Sharded
+from lightning.fabric.strategies.strategy import TBroadcast, _contains_stateful, _Sharded
 from lightning.fabric.utilities import move_data_to_device
 from lightning.fabric.utilities.apply_func import convert_tensors_to_scalars, convert_to_tensors
 from lightning.fabric.utilities.data import (
@@ -81,6 +81,34 @@ if TYPE_CHECKING:
 
 def _do_nothing(*_: Any) -> None:
     pass
+
+
+def _recursively_update_state(old_state: dict[str, Any], new_unwrapped_state: dict[str, Any], nested: bool = False) -> None:
+    """Copies the loaded values back into the state that the user passed in.
+
+    Wrapped objects are kept. In a nested dictionary, this only applies if the strategy restored the object in-place.
+
+    """
+    for k, new in new_unwrapped_state.items():
+        if k not in old_state:
+            old_state[k] = new
+            continue
+        old = old_state[k]
+        if isinstance(_unwrap_compiled(old)[0], (_FabricModule, _FabricOptimizer, _FabricDataLoader)) and (
+            not nested or _unwrap_objects(old) is new
+        ):
+            continue
+        if (
+            isinstance(old, dict)
+            and isinstance(new, dict)
+            and _contains_stateful(_unwrap_objects(old))
+            and _contains_stateful(new)
+        ):
+            for stale in old.keys() - new.keys():
+                del old[stale]
+            _recursively_update_state(old, new, nested=True)
+        else:
+            old_state[k] = new
 
 
 class Fabric:
@@ -930,11 +958,7 @@ class Fabric:
         if state is not None:
             # We need to unwrap objects (see above) but this creates a new dictionary. In-place updates
             # (for user metadata) wouldn't show up in the original dict, so we need to copy the data back.
-            for k in list(unwrapped_state.keys()):
-                obj, _ = _unwrap_compiled(state[k])
-                if isinstance(obj, (_FabricModule, _FabricOptimizer, _FabricDataLoader)):
-                    continue
-                state[k] = unwrapped_state[k]
+            _recursively_update_state(state, unwrapped_state)
         return remainder
 
     def load_raw(
