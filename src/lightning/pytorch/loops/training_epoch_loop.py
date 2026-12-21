@@ -476,6 +476,11 @@ class _TrainingEpochLoop(loops._Loop):
         if not trainer.lr_scheduler_configs or not trainer.lightning_module.automatic_optimization:
             return
 
+        if interval == "step" and not update_plateau_schedulers and trainer.precision_plugin.optimizer_step_was_skipped:
+            # The gradient scaler skipped `optimizer.step()` for this batch (non-finite gradients). Stepping the
+            # schedulers anyway would put them ahead of the optimizer.
+            return
+
         for config in trainer.lr_scheduler_configs:
             if update_plateau_schedulers ^ config.reduce_on_plateau:
                 continue

@@ -682,3 +682,33 @@ def test_invalid_lr_scheduler_with_custom_step_method(override):
     else:
         with pytest.raises(MisconfigurationException, match="CustomScheduler` doesn't follow"):
             _init_optimizers_and_lr_schedulers(model)
+
+
+def test_lr_scheduler_not_stepped_when_optimizer_step_was_skipped(tmp_path):
+    """Test that a step-interval scheduler is not stepped for a batch in which the gradient scaler skipped the
+    optimizer step."""
+
+    class TestModel(BoringModel):
+        def configure_optimizers(self):
+            optimizer = optim.SGD(self.parameters(), lr=0.1)
+            scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=1)
+            return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "interval": "step"}}
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=1,
+        limit_train_batches=4,
+        limit_val_batches=0,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    skipped = mock.PropertyMock(side_effect=[True, True, False, False])
+    with (
+        mock.patch.object(type(trainer.precision_plugin), "optimizer_step_was_skipped", skipped),
+        mock.patch.object(optim.lr_scheduler.StepLR, "step") as step_mock,
+    ):
+        trainer.fit(TestModel())
+    # one call comes from the scheduler's own `__init__`
+    assert step_mock.call_count == 1 + 2
