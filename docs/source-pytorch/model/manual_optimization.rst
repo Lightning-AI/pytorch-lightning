@@ -204,6 +204,21 @@ Here is an example training a simple GAN with multiple optimizers using manual o
             d_opt = torch.optim.Adam(self.D.parameters(), lr=1e-5)
             return g_opt, d_opt
 
+With several optimizers, ``trainer.global_step`` increases with every ``optimizer.step()`` call of any of them. In the
+example above it increases by two per batch, which affects everything that reads it, such as ``min_steps``,
+``max_steps`` and ``ModelCheckpoint(every_n_train_steps=...)``. To count one step per batch, exclude an optimizer by
+returning dictionaries with ``"increments_global_step": False``:
+
+.. code-block:: python
+
+    def configure_optimizers(self):
+        g_opt = torch.optim.Adam(self.G.parameters(), lr=1e-5)
+        d_opt = torch.optim.Adam(self.D.parameters(), lr=1e-5)
+        return (
+            {"optimizer": g_opt},
+            {"optimizer": d_opt, "increments_global_step": False},
+        )
+
 Learning Rate Scheduling
 ========================
 

@@ -86,6 +86,8 @@ class _ManualOptimization(_Loop):
         # since manual optimization does not track lr scheduler or optimizer frequencies, we use a simpler progress than
         # `_OptimizationProgress`
         self.optim_step_progress = _Progress.from_defaults(_ReadyCompletedTracker)
+        # indices of the optimizers configured with `"increments_global_step": False`
+        self._optimizers_excluded_from_global_step: set[int] = set()
 
         self._output: _OUTPUTS_TYPE = {}
 
@@ -101,9 +103,13 @@ class _ManualOptimization(_Loop):
 
     def on_run_start(self) -> None:
         # inject logic around the optimizer step
-        for lightning_optimizer in self.trainer.strategy._lightning_optimizers:
-            lightning_optimizer._on_before_step = self._on_before_step
-            lightning_optimizer._on_after_step = self._on_after_step
+        for idx, lightning_optimizer in enumerate(self.trainer.strategy._lightning_optimizers):
+            if idx in self._optimizers_excluded_from_global_step:
+                lightning_optimizer._on_before_step = self._on_before_step_no_increment
+                lightning_optimizer._on_after_step = self._on_after_step_no_increment
+            else:
+                lightning_optimizer._on_before_step = self._on_before_step
+                lightning_optimizer._on_after_step = self._on_after_step
 
     def advance(self, kwargs: OrderedDict) -> None:
         """Performs the training step for manual optimization.
@@ -138,3 +144,9 @@ class _ManualOptimization(_Loop):
     def _on_after_step(self) -> None:
         self.trainer.profiler.stop("optimizer_step")
         self.optim_step_progress.increment_completed()
+
+    def _on_before_step_no_increment(self) -> None:
+        self.trainer.profiler.start("optimizer_step")
+
+    def _on_after_step_no_increment(self) -> None:
+        self.trainer.profiler.stop("optimizer_step")

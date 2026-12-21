@@ -106,12 +106,14 @@ class LRSchedulerConfigType(TypedDict, total=False):
 
 class OptimizerConfig(TypedDict):
     optimizer: Optimizer
+    increments_global_step: NotRequired[bool]
 
 
 class OptimizerLRSchedulerConfig(TypedDict):
     optimizer: Optimizer
     lr_scheduler: Union[LRSchedulerTypeUnion, LRSchedulerConfigType]
     monitor: NotRequired[str]
+    increments_global_step: NotRequired[bool]
 
 
 OptimizerLRScheduler = Optional[

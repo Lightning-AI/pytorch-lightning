@@ -1002,7 +1002,9 @@ class LightningModule(
             - **Two lists** - The first list has multiple optimizers, and the second has multiple LR schedulers
               (or multiple ``lr_scheduler_config``).
             - **Dictionary**, with an ``"optimizer"`` key, and (optionally) a ``"lr_scheduler"``
-              key whose value is a single LR scheduler or ``lr_scheduler_config``.
+              key whose value is a single LR scheduler or ``lr_scheduler_config``. In manual optimization, a
+              list or tuple of such dictionaries can set ``"increments_global_step": False`` on an optimizer to
+              exclude its steps from ``trainer.global_step``.
             - **None** - Fit will run without any optimizer.
 
         The ``lr_scheduler_config`` is a dictionary which contains the scheduler and its associated configuration.
