@@ -359,6 +359,14 @@ class _CheckpointConnector:
                 self.trainer.predict_loop.load_state_dict(state_dict["predict_loop"])
 
         if self.trainer.state.fn != TrainerFn.FITTING:
+            # Restore current_epoch and global_step from checkpoint metadata
+            # so validation, testing, and prediction logs reflect the checkpoint epoch
+            if "epoch" in self._loaded_checkpoint:
+                self.trainer.fit_loop.epoch_progress.current.completed = self._loaded_checkpoint["epoch"]
+            if "global_step" in self._loaded_checkpoint:
+                self.trainer.fit_loop.epoch_loop.automatic_optimization.optim_progress.optimizer_steps = (
+                    self._loaded_checkpoint["global_step"]
+                )
             return
 
         # crash if max_epochs is lower then the current epoch from the checkpoint
