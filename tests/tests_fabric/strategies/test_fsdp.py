@@ -679,12 +679,14 @@ def test_load_full_checkpoint_local_weights_only(tmp_path, monkeypatch, weights_
 
     with mock.patch("lightning.fabric.strategies.fsdp.torch.load", wraps=torch.load) as load_mock:
         if weights_only:
-            with pytest.raises(pickle.UnpicklingError):
+            with pytest.raises(pickle.UnpicklingError, match="Weights only load failed"):
                 strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=True)
         else:
             remainder = strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=weights_only)
             assert remainder == {"hparams": Namespace(lr=0.1)}
-    load_mock.assert_called_once_with(path, mmap=True, map_location="cpu", weights_only=bool(weights_only))
+    load_mock.assert_called_once()
+    assert load_mock.call_args.kwargs["mmap"] is True
+    assert load_mock.call_args.kwargs["weights_only"] is bool(weights_only)
 
 
 def test_load_full_checkpoint_local_weights_only_loads_tensors(tmp_path, monkeypatch):

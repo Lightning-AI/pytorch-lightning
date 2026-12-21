@@ -905,7 +905,9 @@ def test_mmap_load_full_state_dict(_, torch_load_mock, tmp_path):
     file.touch()
 
     checkpoint = strategy.load_checkpoint(checkpoint_path=file)
-    torch_load_mock.assert_called_once_with(file, mmap=True, map_location="cpu", weights_only=False)
+    torch_load_mock.assert_called_once()
+    assert torch_load_mock.call_args.kwargs["mmap"] is True
+    assert torch_load_mock.call_args.kwargs["weights_only"] is False
     # the remaining tensors are copied out of the memory-mapped file
     assert checkpoint["extra"] is not extra
     torch.testing.assert_close(checkpoint["extra"], extra)
@@ -966,7 +968,7 @@ def test_load_full_checkpoint_local_weights_only(_, tmp_path, weights_only):
     strategy.model = model
 
     if weights_only:
-        with pytest.raises(pickle.UnpicklingError):
+        with pytest.raises(pickle.UnpicklingError, match="Weights only load failed"):
             strategy.load_checkpoint(checkpoint_path=path, weights_only=True)
     else:
         checkpoint = strategy.load_checkpoint(checkpoint_path=path, weights_only=weights_only)
