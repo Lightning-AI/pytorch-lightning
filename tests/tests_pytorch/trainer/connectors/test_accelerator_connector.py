@@ -374,6 +374,17 @@ def test_strategy_choice_gpu_str(strategy, strategy_class, cuda_count_2, mps_cou
     assert isinstance(trainer.strategy, strategy_class)
 
 
+@pytest.mark.parametrize(
+    ("accelerator", "devices", "expected_device"),
+    [("cpu", 1, "cpu"), ("auto", 1, "cuda:0"), ("gpu", [1], "cuda:1")],
+)
+def test_strategy_choice_single_device_str(accelerator, devices, expected_device, cuda_count_2, mps_count_0):
+    """Test that ``strategy="single_device"`` runs on the device that was selected through the accelerator."""
+    trainer = Trainer(strategy="single_device", accelerator=accelerator, devices=devices)
+    assert type(trainer.strategy) is SingleDeviceStrategy
+    assert trainer.strategy.root_device == torch.device(expected_device)
+
+
 def test_strategy_choice_gpu_instance(cuda_count_2, mps_count_0):
     trainer = Trainer(strategy=DDPStrategy(), accelerator="gpu", devices=2)
     assert isinstance(trainer.strategy, DDPStrategy)

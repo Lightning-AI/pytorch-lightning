@@ -409,23 +409,29 @@ class _AcceleratorConnector:
         if self._num_nodes_flag > 1:
             return "ddp"
         if len(self._parallel_devices) <= 1:
-            if isinstance(self._accelerator_flag, (CUDAAccelerator, MPSAccelerator)) or (
-                isinstance(self._accelerator_flag, str) and self._accelerator_flag in ("cuda", "gpu", "mps")
-            ):
-                device = _determine_root_gpu_device(self._parallel_devices)
-            else:
-                device = "cpu"
-            # TODO: lazy initialized device, then here could be self._strategy_flag = "single_device"
-            return SingleDeviceStrategy(device=device)  # type: ignore
+            return self._single_device_strategy()
         if len(self._parallel_devices) > 1 and _IS_INTERACTIVE:
             return "ddp_fork"
         return "ddp"
+
+    def _single_device_strategy(self) -> SingleDeviceStrategy:
+        if isinstance(self._accelerator_flag, (CUDAAccelerator, MPSAccelerator)) or (
+            isinstance(self._accelerator_flag, str) and self._accelerator_flag in ("cuda", "gpu", "mps")
+        ):
+            device = _determine_root_gpu_device(self._parallel_devices)
+        else:
+            device = "cpu"
+        # TODO: lazy initialized device, then here could be self._strategy_flag = "single_device"
+        return SingleDeviceStrategy(device=device)  # type: ignore
 
     def _check_strategy_and_fallback(self) -> None:
         """Checks edge cases when the strategy selection was a string input, and we need to fall back to a different
         choice depending on other parameters or the environment."""
         # current fallback and check logic only apply to user pass in str config and object config
         # TODO this logic should apply to both str and object config
+        if self._strategy_flag == SingleDeviceStrategy.strategy_name:
+            # the registry would instantiate it with the default `device="cpu"`, ignoring the selected accelerator
+            self._strategy_flag = self._single_device_strategy()
         strategy_flag = "" if isinstance(self._strategy_flag, Strategy) else self._strategy_flag
 
         if (
