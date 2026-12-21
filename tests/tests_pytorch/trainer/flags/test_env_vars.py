@@ -55,3 +55,31 @@ def test_passing_env_variables_devices(cuda_count_2, mps_count_0):
     assert trainer.num_devices == 2
     trainer = Trainer(accelerator="gpu", devices=1)
     assert trainer.num_devices == 1
+
+
+class CustomInitTrainer(Trainer):
+    def __init__(self, my_option: int = 1, **kwargs):
+        self.my_option = my_option
+        super().__init__(**kwargs)
+
+
+@mock.patch.dict(
+    os.environ,
+    {
+        "PL_CUSTOMINITTRAINER_MAX_STEPS": "7",
+        "PL_CUSTOMINITTRAINER_LOGGER": "False",
+        # not an argument of `Trainer.__init__`, must not be forwarded to it
+        "PL_CUSTOMINITTRAINER_MY_OPTION": "3",
+    },
+)
+def test_passing_env_variables_trainer_subclass_with_custom_init():
+    """Test that env defaults are read for the arguments of `Trainer.__init__` when a subclass defines its own
+    `__init__` with a different signature."""
+    trainer = CustomInitTrainer()
+    assert trainer.my_option == 1
+    assert trainer.max_steps == 7
+    assert trainer.logger is None
+
+    trainer = CustomInitTrainer(my_option=2, max_steps=42)
+    assert trainer.my_option == 2
+    assert trainer.max_steps == 42
