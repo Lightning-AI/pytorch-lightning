@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import gc
-import logging
 import math
 import os
 import pickle
@@ -583,8 +582,12 @@ def test_trainer_min_steps_and_epochs(tmp_path):
     assert trainer.global_step >= math.floor(num_train_samples * 1.5), "Model did not train for at least min_steps"
 
 
-def test_trainer_min_steps_and_min_epochs_not_reached(tmp_path, caplog):
-    """Test that min_epochs/min_steps in Trainer are enforced even if EarlyStopping is triggered."""
+def test_trainer_min_steps_and_min_epochs_not_reached(tmp_path):
+    """Test that min_epochs in Trainer is enforced even if the EarlyStopping criteria are met earlier.
+
+    EarlyStopping defers its decision instead of requesting a stop that the Trainer would ignore.
+
+    """
 
     class TestModel(BoringModel):
         training_step_invoked = 0
@@ -594,10 +597,7 @@ def test_trainer_min_steps_and_min_epochs_not_reached(tmp_path, caplog):
             output["loss"] = output["loss"] * 0.0  # force minimal loss to trigger early stopping
             self.log("loss", output["loss"])
             self.training_step_invoked += 1
-            if self.current_epoch < 2:
-                assert not self.trainer.should_stop
-            else:
-                assert self.trainer.should_stop
+            assert not self.trainer.should_stop
             return output
 
     model = TestModel()
@@ -611,12 +611,9 @@ def test_trainer_min_steps_and_min_epochs_not_reached(tmp_path, caplog):
         limit_train_batches=2,
         callbacks=[early_stop],
     )
-    with caplog.at_level(logging.INFO, logger="lightning.pytorch.trainer.trainer"):
-        trainer.fit(model)
+    trainer.fit(model)
 
-    message = f"min_epochs={min_epochs}` or `min_steps=None` has not been met. Training will continue"
-    num_messages = sum(1 for record in caplog.records if message in record.message)
-    assert num_messages == 1
+    assert trainer.should_stop
     assert model.training_step_invoked == min_epochs * 2
 
 
