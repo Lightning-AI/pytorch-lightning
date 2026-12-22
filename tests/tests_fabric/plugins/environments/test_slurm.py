@@ -146,10 +146,16 @@ def test_detect():
     ):
         assert not SLURMEnvironment.detect()
 
-    # Even with multiple tasks, a PTY shell step (`srun --pty`) remains interactive.
+    # Even with multiple tasks, a script started from a PTY shell step (`srun --pty`) remains interactive.
     with mock.patch.dict(
         os.environ,
-        {"SLURM_NTASKS": "2", "SLURM_JOB_NAME": "bash", "SLURM_STEP_ID": "0", "SLURM_PTY_PORT": "12345"},
+        {
+            "SLURM_NTASKS": "2",
+            "SLURM_JOB_NAME": "bash",
+            "SLURM_STEP_ID": "0",
+            "SLURM_PTY_PORT": "12345",
+            "SLURM_TASK_PID": str(os.getppid()),
+        },
         clear=True,
     ):
         assert not SLURMEnvironment.detect()
@@ -186,7 +192,15 @@ def test_srun_available_and_not_used(monkeypatch):
 
 @RunIf(skip_windows=True)
 @pytest.mark.skipif(shutil.which("srun") is not None, reason="must run on a machine where srun is not available")
-def test_no_srun_warning_inside_salloc_with_srun(monkeypatch):
+@pytest.mark.parametrize(
+    "shell_env",
+    [
+        pytest.param({}, id="salloc-shell"),
+        # a nested `srun` inherits `SLURM_PTY_PORT` from an outer `srun --pty` shell
+        pytest.param({"SLURM_PTY_PORT": "12345"}, id="srun-pty-shell"),
+    ],
+)
+def test_no_srun_warning_inside_salloc_with_srun(monkeypatch, shell_env):
     """No `srun` warning when running ``srun python ...`` inside an interactive ``salloc`` allocation.
 
     Inside an interactive allocation (``SLURM_JOB_NAME`` is ``bash`` or ``interactive``), a nested ``srun`` still
@@ -205,6 +219,8 @@ def test_no_srun_warning_inside_salloc_with_srun(monkeypatch):
                 "SLURM_NTASKS_PER_NODE": "1",
                 "SLURM_JOB_NAME": "interactive",
                 "SLURM_STEP_ID": "0",
+                "SLURM_TASK_PID": str(os.getpid()),
+                **shell_env,
             },
             clear=True,
         ),

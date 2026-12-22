@@ -236,9 +236,11 @@ def _is_slurm_interactive_mode() -> bool:
         return False
     # Running a multi-task `srun python ...` inside an interactive `salloc` allocation inherits
     # `SLURM_JOB_NAME` (`bash` or `interactive`) from the allocation, while `srun` sets
-    # `SLURM_STEP_ID` without `SLURM_PTY_PORT`. Keep interactive mode active for `srun --pty`
-    # shells (which set `SLURM_PTY_PORT`) and single-task `--job-name=interactive` opt-outs.
-    if "SLURM_STEP_ID" in os.environ and "SLURM_PTY_PORT" not in os.environ:
+    # `SLURM_STEP_ID`. Keep interactive mode active for scripts started from an `srun --pty` shell
+    # (which sets `SLURM_PTY_PORT`) and single-task `--job-name=interactive` opt-outs. Tasks of a
+    # nested `srun` inherit `SLURM_PTY_PORT` from that shell, but their `SLURM_TASK_PID` is their own PID.
+    in_pty_shell = "SLURM_PTY_PORT" in os.environ and os.environ.get("SLURM_TASK_PID") != str(os.getpid())
+    if "SLURM_STEP_ID" in os.environ and not in_pty_shell:
         try:
             if int(os.environ.get("SLURM_NTASKS", "0")) > 1:
                 return False
