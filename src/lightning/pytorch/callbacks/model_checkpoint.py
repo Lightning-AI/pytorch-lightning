@@ -632,19 +632,23 @@ class ModelCheckpoint(Checkpoint):
                 logger.after_save_checkpoint(proxy(self))
 
     def _is_link_to_own_checkpoint(self, trainer: "pl.Trainer", linkpath: str) -> bool:
-        """Checks if ``linkpath`` is a ``save_last="link"`` link to one of the checkpoints of this callback.
+        """Checks if ``linkpath`` was left there by ``save_last="link"`` of this callback, so that it can be replaced.
 
         A checkpoint is saved before ``last`` is linked to it, so after resuming from it, the path of that link can be
-        unknown.
+        unknown. It is either a link to one of the checkpoints of this callback or, if links are not permitted (e.g.
+        Windows without the privilege), the copy that training resumed from.
 
         """
         if self.save_last != "link":
             return False
         is_own = False
-        if trainer.is_global_zero and os.path.islink(linkpath):
-            target = os.path.realpath(linkpath)
-            own_paths = [*self.best_k_models, self.best_model_path]
-            is_own = any(os.path.realpath(path) == target for path in own_paths if path)
+        if trainer.is_global_zero:
+            own_paths = [path for path in [*self.best_k_models, self.best_model_path] if path]
+            if os.path.islink(linkpath):
+                target = os.path.realpath(linkpath)
+                is_own = any(os.path.realpath(path) == target for path in own_paths)
+            elif own_paths and trainer.ckpt_path and os.path.isfile(linkpath):
+                is_own = os.path.realpath(trainer.ckpt_path) == os.path.realpath(linkpath)
         return trainer.strategy.broadcast(is_own)
 
     @staticmethod
