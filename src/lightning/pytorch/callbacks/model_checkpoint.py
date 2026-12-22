@@ -631,6 +631,22 @@ class ModelCheckpoint(Checkpoint):
             for logger in trainer.loggers:
                 logger.after_save_checkpoint(proxy(self))
 
+    def _is_link_to_own_checkpoint(self, trainer: "pl.Trainer", linkpath: str) -> bool:
+        """Checks if ``linkpath`` is a ``save_last="link"`` link to one of the checkpoints of this callback.
+
+        A checkpoint is saved before ``last`` is linked to it, so after resuming from it, the path of that link can be
+        unknown.
+
+        """
+        if self.save_last != "link":
+            return False
+        is_own = False
+        if trainer.is_global_zero and os.path.islink(linkpath):
+            target = os.path.realpath(linkpath)
+            own_paths = [*self.best_k_models, self.best_model_path]
+            is_own = any(os.path.realpath(path) == target for path in own_paths if path)
+        return trainer.strategy.broadcast(is_own)
+
     @staticmethod
     def _link_checkpoint(trainer: "pl.Trainer", filepath: str, linkpath: str) -> None:
         if trainer.is_global_zero and os.path.abspath(filepath) != os.path.abspath(linkpath):
@@ -942,7 +958,11 @@ class ModelCheckpoint(Checkpoint):
 
         if self._enable_version_counter:
             version_cnt = self.STARTING_VERSION
-            while self.file_exists(filepath, trainer) and filepath != self.last_model_path:
+            while (
+                self.file_exists(filepath, trainer)
+                and filepath != self.last_model_path
+                and not self._is_link_to_own_checkpoint(trainer, filepath)
+            ):
                 filepath = self.format_checkpoint_name(monitor_candidates, self.CHECKPOINT_NAME_LAST, ver=version_cnt)
                 version_cnt += 1
 
