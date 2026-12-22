@@ -49,6 +49,7 @@ class _CheckpointConnector:
         self._ckpt_path: Optional[_PATH] = None
         # flag to know if the user is changing the checkpoint path statefully. See `trainer.ckpt_path.setter`
         self._user_managed: bool = False
+        self._last_checkpoint_requested = False
         self._loaded_checkpoint: dict[str, Any] = {}
 
     @property
@@ -89,6 +90,7 @@ class _CheckpointConnector:
         self, state_fn: TrainerFn, ckpt_path: Optional[_PATH], model_provided: bool, model_connected: bool
     ) -> Optional[_PATH]:
         """Called by the ``Trainer`` to select the checkpoint path source."""
+        self._last_checkpoint_requested = ckpt_path == "last"
         if self._user_managed:
             if ckpt_path:
                 rank_zero_warn(
