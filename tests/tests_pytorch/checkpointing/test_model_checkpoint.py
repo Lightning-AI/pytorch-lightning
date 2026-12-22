@@ -2353,3 +2353,42 @@ def test_save_last_link_after_resume_when_top_k_does_not_improve(tmp_path, last_
 
     assert os.path.exists(checkpoint.last_model_path)
     assert torch.load(checkpoint.last_model_path, weights_only=False)["global_step"] == trainer.global_step == 10
+
+
+@pytest.mark.parametrize(
+    ("scores", "expected_step"),
+    [
+        # the metric never improves after resuming: `last` gets written at the end of training
+        ([0.9, 0.2, 0.1, 0.05, 0.01], 10),
+        # the metric improves after resuming: `last` links to the new best checkpoint
+        ([0.5, 0.2, 0.9, 0.1, 0.05], 6),
+    ],
+)
+def test_save_last_link_after_resume_reuses_link_to_first_checkpoint(tmp_path, scores, expected_step):
+    """Regression for #19845: the first checkpoint is saved before `last` is linked to it, so it does not store the
+    link's path. Resuming from it must still replace the link instead of leaving it behind and adding a `last-v1`."""
+
+    class Model(BoringModel):
+        def on_validation_epoch_end(self):
+            self.log("score", scores[self.current_epoch])
+
+    def fit(max_epochs, ckpt_path=None):
+        checkpoint = ModelCheckpoint(dirpath=tmp_path, monitor="score", mode="max", save_top_k=1, save_last="link")
+        trainer = Trainer(
+            max_epochs=max_epochs,
+            callbacks=[checkpoint],
+            logger=False,
+            limit_train_batches=2,
+            limit_val_batches=1,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+        trainer.fit(Model(), ckpt_path=ckpt_path)
+        return checkpoint
+
+    fit(max_epochs=2)
+    checkpoint = fit(max_epochs=len(scores), ckpt_path="last")
+
+    assert checkpoint.last_model_path == str(tmp_path / "last.ckpt")
+    assert not list(tmp_path.glob("last-v*"))
+    assert torch.load(tmp_path / "last.ckpt", weights_only=False)["global_step"] == expected_step
