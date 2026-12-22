@@ -158,6 +158,14 @@ class FSDPPrecision(Precision):
             return super().optimizer_step(optimizer, model=model, closure=closure, **kwargs)
         closure_result = closure()
 
+        # If backward was skipped in automatic optimization (return None), stepping is not needed. With gradient
+        # accumulation, `closure_result` only reflects the last batch of the window, so check for gradients too.
+        skip_step = (
+            closure_result is None
+            and model.automatic_optimization
+            and all(p.grad is None for group in optimizer.param_groups for p in group["params"])
+        )
+
         if not _optimizer_handles_unscaling(optimizer):
             # Unscaling needs to be performed here in case we are going to apply gradient clipping.
             # Optimizers that perform unscaling in their `.step()` method are not supported (e.g., fused Adam).
@@ -165,9 +173,8 @@ class FSDPPrecision(Precision):
             self.scaler.unscale_(optimizer)  # type: ignore[arg-type]
 
         self._after_closure(model, optimizer)
-        skipped_backward = closure_result is None
         # in manual optimization, the closure does not return a value
-        if not model.automatic_optimization or not skipped_backward:
+        if not skip_step:
             # note: the scaler will skip the `optimizer.step` if nonfinite gradients are found
             return self._scaler_step(self.scaler, optimizer, **kwargs)
         self._optimizer_step_was_skipped = model.automatic_optimization

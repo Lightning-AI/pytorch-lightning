@@ -98,8 +98,13 @@ class MixedPrecision(Precision):
             raise MisconfigurationException("AMP and the LBFGS optimizer are not compatible.")
         closure_result = closure()
 
-        # If backward was skipped in automatic optimization (return None), unscaling is not needed
-        skip_unscaling = closure_result is None and model.automatic_optimization
+        # If backward was skipped in automatic optimization (return None), unscaling is not needed. With gradient
+        # accumulation, `closure_result` only reflects the last batch of the window, so check for gradients too.
+        skip_unscaling = (
+            closure_result is None
+            and model.automatic_optimization
+            and all(p.grad is None for group in optimizer.param_groups for p in group["params"])
+        )
 
         if not _optimizer_handles_unscaling(optimizer) and not skip_unscaling:
             # Unscaling needs to be performed here in case we are going to apply gradient clipping.
