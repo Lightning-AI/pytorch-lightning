@@ -177,6 +177,20 @@ def test_fsdp_precision_optimizer_step_with_scaler(next_scale, skipped):
     assert precision.optimizer_step_was_skipped is skipped
 
 
+@pytest.mark.parametrize(("grad", "stepped"), [(None, False), (torch.ones(1), True)])
+def test_fsdp_precision_optimizer_step_when_closure_returns_none(grad, stepped):
+    """Test that accumulated gradients are stepped even if the last batch of the window returned None."""
+    precision = FSDPPrecision(precision="16-mixed")
+    precision.scaler = Mock()
+    precision.scaler.get_scale.return_value = 8.0
+    model = Mock(trainer=Mock(callbacks=[], profiler=MagicMock()), automatic_optimization=True)
+    optimizer = Mock(param_groups=[{"params": [Mock(grad=grad)]}])
+    closure = Mock(return_value=None)
+
+    precision.optimizer_step(optimizer, model, closure)
+    assert precision.scaler.step.call_count == int(stepped)
+
+
 def test_fsdp_precision_optimizer_step_without_scaler():
     precision = FSDPPrecision(precision="bf16-mixed")
     assert precision.scaler is None

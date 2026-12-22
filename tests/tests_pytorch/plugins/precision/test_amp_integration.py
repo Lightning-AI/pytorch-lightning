@@ -13,10 +13,11 @@
 # limitations under the License.
 from unittest.mock import Mock
 
+import pytest
 import torch
 
 from lightning.fabric import seed_everything
-from lightning.pytorch import Trainer
+from lightning.pytorch import LightningModule, Trainer
 from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.plugins.precision import MixedPrecision
 from tests_pytorch.helpers.runif import RunIf
@@ -85,3 +86,45 @@ def test_skip_training_step_with_grad_scaler():
     assert trainer.precision_plugin.scaler.unscale_.call_count == 3
     assert trainer.precision_plugin.scaler.step.call_count == 3
     assert trainer.precision_plugin.scaler.update.call_count == 3
+
+
+@pytest.mark.parametrize(
+    ("skipped_batches", "expected_weight", "expected_optimizer_steps"),
+    [
+        pytest.param({0}, -1.5, 2, id="first-batch-of-window"),
+        pytest.param({1}, -1.5, 2, id="last-batch-of-window"),
+        pytest.param({0, 1}, -1.0, 1, id="whole-window"),
+    ],
+)
+def test_skip_training_step_with_grad_scaler_and_accumulation(
+    skipped_batches, expected_weight, expected_optimizer_steps
+):
+    """Test that returning None only drops the skipped batch, not the gradients accumulated by the other batches."""
+
+    class TestModel(LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.zeros(1))
+
+        def training_step(self, batch, batch_idx):
+            if batch_idx in skipped_batches:
+                return None
+            return self.weight.sum()
+
+        def configure_optimizers(self):
+            return torch.optim.SGD(self.parameters(), lr=1.0)
+
+    scaler = Mock(wraps=torch.amp.GradScaler("cpu"))
+    trainer = Trainer(
+        accelerator="cpu",
+        devices=1,
+        plugins=MixedPrecision(precision="16-mixed", device="cpu", scaler=scaler),
+        barebones=True,
+        max_epochs=1,
+        accumulate_grad_batches=2,
+    )
+    model = TestModel()
+    trainer.fit(model, torch.utils.data.DataLoader(torch.ones(4, 1)))
+
+    assert model.weight.item() == expected_weight
+    assert scaler.step.call_count == expected_optimizer_steps
