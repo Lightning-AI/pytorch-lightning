@@ -2364,9 +2364,15 @@ def test_save_last_link_after_resume_when_top_k_does_not_improve(tmp_path, last_
         ([0.5, 0.2, 0.9, 0.1, 0.05], 6),
     ],
 )
-def test_save_last_link_after_resume_reuses_link_to_first_checkpoint(tmp_path, scores, expected_step):
+@pytest.mark.parametrize("symlinks_allowed", [True, False])
+def test_save_last_link_after_resume_reuses_link_to_first_checkpoint(
+    tmp_path, monkeypatch, symlinks_allowed, scores, expected_step
+):
     """Regression for #19845: the first checkpoint is saved before `last` is linked to it, so it does not store the
     link's path. Resuming from it must still replace the link instead of leaving it behind and adding a `last-v1`."""
+    if not symlinks_allowed:
+        # like Windows without the permission to create symlinks: `last` is a copy instead
+        monkeypatch.setattr(os, "symlink", mock.Mock(side_effect=OSError))
 
     class Model(BoringModel):
         def on_validation_epoch_end(self):
