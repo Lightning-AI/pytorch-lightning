@@ -33,6 +33,8 @@ def test_automatic_versioning(tmp_path):
     (tmp_path / "exp" / "version_0").mkdir(parents=True)
     (tmp_path / "exp" / "version_1").mkdir()
     (tmp_path / "exp" / "version_nonumber").mkdir()
+    (tmp_path / "exp" / "version_9_backup").mkdir()
+    (tmp_path / "exp" / "version_²").mkdir()
     (tmp_path / "exp" / "other").mkdir()
 
     logger = CSVLogger(save_dir=tmp_path, name="exp")

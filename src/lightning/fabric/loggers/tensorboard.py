@@ -327,8 +327,8 @@ class TensorBoardLogger(Logger):
             d = listing["name"]
             bn = os.path.basename(d)
             if _is_dir(self._fs, d) and bn.startswith("version_"):
-                dir_ver = bn.split("_")[1].replace("/", "")
-                if dir_ver.isdigit():
+                dir_ver = bn.removeprefix("version_")
+                if dir_ver.isdecimal():
                     existing_versions.append(int(dir_ver))
         if len(existing_versions) == 0:
             return 0
