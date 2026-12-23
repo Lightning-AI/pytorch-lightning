@@ -646,13 +646,32 @@ class WandbLogger(Logger):
     @override
     @rank_zero_only
     def finalize(self, status: str) -> None:
-        if status != "success":
-            # Currently, checkpoints only get logged on success
+        if self._experiment is None:
+            # When using multiprocessing, finalize() should be a no-op on the main process, as no experiment has been
+            # initialized there. It also avoids creating a run just to finish it.
             return
-        # log checkpoints as artifacts
-        if self._experiment is not None:
+        if status == "success":
+            # log checkpoints as artifacts. Currently, checkpoints only get logged on success
             for checkpoint_callback in self._checkpoint_callbacks.values():
                 self._scan_and_log_checkpoints(checkpoint_callback)
+        # Ensure that all artifacts get uploaded before the trainer run returns. ``wandb`` uploads logs and
+        # artifacts asynchronously in a background process, so without this barrier ``Trainer.fit()`` (or
+        # ``test()``/``validate()``) can return while large artifacts are still being synced to the server.
+        experiment = self._experiment
+        # Remember the run id so that logging again after finalize (e.g. ``trainer.test()`` after
+        # ``trainer.fit()``) resumes the same run instead of creating a new one.
+        run_id = getattr(experiment, "id", None)
+        if run_id is not None:
+            self._wandb_init["id"] = run_id
+            self._id = run_id
+        try:
+            finish = getattr(experiment, "finish", None)
+            if finish is not None:
+                finish()
+        finally:
+            self._experiment = None
+            # Do not re-attach to the finished run on next use
+            self._attach_id = None
 
     def _scan_and_log_checkpoints(self, checkpoint_callback: ModelCheckpoint) -> None:
         import wandb

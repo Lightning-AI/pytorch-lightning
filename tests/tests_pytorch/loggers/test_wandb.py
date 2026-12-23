@@ -127,6 +127,28 @@ def test_wandb_logger_init(wandb_mock):
     assert logger.version == wandb_mock.init().id
 
 
+@pytest.mark.parametrize("status", ["success", "failed", "finished"])
+def test_wandb_logger_finalize_finishes_run(wandb_mock, status):
+    """finalize() must finish the run so artifacts are uploaded before the trainer returns."""
+    wandb_mock.run = None
+    logger = WandbLogger()
+    experiment = logger.experiment
+    experiment.finish.reset_mock()
+
+    logger.finalize(status)
+
+    experiment.finish.assert_called_once_with()
+    # the experiment is reset so the next use re-initializes, resuming the same run id
+    assert logger._experiment is None
+    assert logger._wandb_init["id"] == "run_id"
+
+    # finalize without an initialized experiment is a no-op and does not create a run
+    init_call_count = wandb_mock.init.call_count
+    logger.finalize(status)
+    experiment.finish.assert_called_once_with()
+    assert wandb_mock.init.call_count == init_call_count
+
+
 def test_wandb_logger_sync_tensorboard(wandb_mock):
     logger = WandbLogger(sync_tensorboard=True)
     wandb_mock.run = None
