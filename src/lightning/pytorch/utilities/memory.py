@@ -72,10 +72,12 @@ def is_cudnn_snafu(exception: BaseException) -> bool:
 
 # based on https://github.com/BlackHC/toma/blob/master/toma/cpu_memory.py
 def is_out_of_cpu_memory(exception: BaseException) -> bool:
+    # the wording of the PyTorch CPU allocator depends on the platform, e.g. Windows says "not enough memory"
+    messages = ("DefaultCPUAllocator: can't allocate memory", "DefaultCPUAllocator: not enough memory")
     return (
         isinstance(exception, RuntimeError)
         and len(exception.args) == 1
-        and "DefaultCPUAllocator: can't allocate memory" in exception.args[0]
+        and any(message in exception.args[0] for message in messages)
     )
 
 
