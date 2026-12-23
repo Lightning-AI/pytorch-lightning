@@ -388,6 +388,31 @@ def test_misconfiguration_error_with_sharded_model(tmp_path, strategy: str):
         trainer.fit(model)
 
 
+@pytest.mark.parametrize(("max_epochs", "max_steps", "batchnorm"), [(1, -1, False), (1, -1, True), (-1, 1, False)])
+def test_swa_training_ends_before_start(tmp_path, max_epochs, max_steps, batchnorm):
+    model = SwaTestModel(batchnorm=batchnorm)
+    nn.init.zeros_(model.layer[-1].weight)
+    nn.init.zeros_(model.layer[-1].bias)
+    swa = StochasticWeightAveraging(swa_lrs=0.1, swa_epoch_start=2)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        max_epochs=max_epochs,
+        max_steps=max_steps,
+        limit_train_batches=1,
+        limit_val_batches=0,
+        callbacks=swa,
+        logger=False,
+        enable_checkpointing=False,
+    )
+    trainer.fit(model)
+
+    assert trainer.current_epoch == 1
+    assert swa.n_averaged is None
+    # One SGD step on the zero predictions moves both biases toward the target of 1.
+    torch.testing.assert_close(model.layer[-1].bias, torch.full((2,), 0.1))
+
+
 def test_swa_with_infinite_epochs_and_batchnorm(tmp_path):
     """Test that SWA works correctly with max_epochs=-1 (infinite training) and BatchNorm."""
     model = SwaTestModel(batchnorm=True)
