@@ -13,9 +13,11 @@
 # limitations under the License.
 from argparse import Namespace
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 from lightning.fabric.utilities.logger import (
@@ -101,7 +103,7 @@ def test_flatten_dict():
 def test_sanitize_callable_params():
     """Callback functions are not serializable.
 
-    Therefore, we get them a chance to return something and if the returned type is not accepted, return None.
+    Therefore, we get them a chance to return something and if the returned type is not accepted, return their name.
 
     """
 
@@ -137,6 +139,19 @@ def test_sanitize_callable_params():
     assert params["wrapper_something_wo_name"] == "<lambda>"
     assert params["class_no_args"] == "ClassNoArgs"
     assert params["class_with_call"] == "ClassWithCall"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        torch.nn.ReLU(),
+        partial(torch.optim.Adam, lr=1e-3),
+        partial(torch.nn.ReLU, inplace=True),
+    ],
+)
+def test_sanitize_callable_params_without_name(value):
+    """Callables without ``__name__`` are converted with ``str`` when calling them gives no loggable value."""
+    assert _sanitize_callable_params({"param": value}) == {"param": str(value)}
 
 
 def test_sanitize_params():
