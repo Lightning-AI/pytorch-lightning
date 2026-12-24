@@ -356,6 +356,15 @@ def test_join_path_collapses_slash_only_segments():
     )
 
 
+def test_join_path_keeps_absolute_inner_path():
+    # the leading slash of an absolute path after `://` must be kept, also in chained URLs
+    assert _join_path("memory:///r/logs", "version_0") == "memory:///r/logs/version_0"
+    assert _join_path("simplecache::file:///tmp/logs", "model") == "simplecache::file:///tmp/logs/model"
+    assert _join_path("simplecache::s3://bucket/logs", "model") == "simplecache::s3://bucket/logs/model"
+    # chained URLs without `://` must keep their base
+    assert _join_path("simplecache::/tmp/logs", "model") == "simplecache::/tmp/logs/model"
+
+
 def test_is_checkpoint_dir_local(tmp_path):
     d = tmp_path / "adir"
     d.mkdir()
