@@ -149,6 +149,64 @@ def test_wandb_logger_finalize_finishes_run(wandb_mock, status):
     assert wandb_mock.init.call_count == init_call_count
 
 
+def test_wandb_logger_finalize_does_not_finish_external_run(wandb_mock):
+    """finalize() must not finish a run the logger did not create itself."""
+    # run passed in explicitly, e.g. created by a sweep agent
+    wandb_mock.run = None
+    run = wandb_mock.init()
+    run.finish.reset_mock()
+    logger = WandbLogger(experiment=run)
+    logger.finalize("success")
+    run.finish.assert_not_called()
+    # the reference is kept so later stages keep logging to the same run
+    assert logger._experiment is run
+    assert logger._wandb_init["id"] is None
+
+    # already active wandb.run reused by the logger
+    wandb_mock.run = run
+    logger = WandbLogger()
+    with pytest.warns(UserWarning, match="There is a wandb run already in progress"):
+        assert logger.experiment is run
+    logger.finalize("success")
+    run.finish.assert_not_called()
+    assert logger._experiment is run
+
+    # run attached to in a spawned worker; the main process that created it owns it, even though the
+    # ownership flag is copied over with the pickled state
+    wandb_mock.run = None
+    wandb_mock._attach = mock.Mock(return_value=run)
+    logger = WandbLogger()
+    logger._attach_id = "attach_id"
+    logger._owns_experiment = True
+    assert logger.experiment is run
+    wandb_mock._attach.assert_called_once_with("attach_id")
+    logger.finalize("success")
+    run.finish.assert_not_called()
+    assert logger._experiment is run
+    assert logger._attach_id == "attach_id"
+
+
+def test_wandb_logger_finalize_resume_never(wandb_mock):
+    """Saving the run id in finalize() must not leave ``resume="never"`` for the next ``wandb.init``."""
+    wandb_mock.run = None
+    logger = WandbLogger(resume="never")
+    experiment = logger.experiment
+    experiment.finish.reset_mock()
+
+    logger.finalize("success")
+
+    experiment.finish.assert_called_once_with()
+    assert logger._wandb_init["id"] == "run_id"
+    assert logger._wandb_init["resume"] == "allow"
+
+    # logging again resumes the same run instead of raising a UsageError
+    wandb_mock.init.reset_mock()
+    _ = logger.experiment
+    _, init_kwargs = wandb_mock.init.call_args
+    assert init_kwargs["id"] == "run_id"
+    assert init_kwargs["resume"] == "allow"
+
+
 def test_wandb_logger_sync_tensorboard(wandb_mock):
     logger = WandbLogger(sync_tensorboard=True)
     wandb_mock.run = None
