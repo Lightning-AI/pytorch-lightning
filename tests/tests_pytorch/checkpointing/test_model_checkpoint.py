@@ -1963,6 +1963,52 @@ def test_train_epoch_end_ckpt_with_no_validation():
     assert not trainer.checkpoint_callback._should_save_on_train_epoch_end(trainer)
 
 
+@RunIf(skip_windows=True)
+def test_resume_preserves_checkpoint_accessed_through_symlinked_directory(tmp_path):
+    """Keep the resumed checkpoint when ``ckpt_path`` reaches it through a symlinked directory.
+
+    ``ModelCheckpoint`` stores ``dirpath`` with ``realpath``, but resume protection compared paths with
+    ``Path.absolute()``. Those differ when the resume path traverses a symlink, so top-k cleanup deleted the file
+    training had just restored.
+
+    """
+    real_dir = tmp_path / "checkpoints"
+    real_dir.mkdir()
+    link_dir = tmp_path / "checkpoints_link"
+    link_dir.symlink_to(real_dir, target_is_directory=True)
+
+    class DecreasingValLossModel(BoringModel):
+        def validation_step(self, batch, batch_idx):
+            # Later epochs improve so the resumed run replaces the previous best checkpoint.
+            self.log("val_loss", torch.tensor(1.0 / (self.trainer.current_epoch + 1)))
+            return super().validation_step(batch, batch_idx)
+
+    trainer_kwargs = {
+        "default_root_dir": tmp_path,
+        "limit_train_batches": 2,
+        "limit_val_batches": 1,
+        "num_sanity_val_steps": 0,
+        "enable_progress_bar": False,
+        "enable_model_summary": False,
+        "logger": False,
+        "accelerator": "cpu",
+    }
+    callback = ModelCheckpoint(dirpath=real_dir, monitor="val_loss", mode="min", save_top_k=1)
+    Trainer(max_epochs=2, callbacks=callback, **trainer_kwargs).fit(DecreasingValLossModel())
+    resume_name = Path(callback.best_model_path).name
+    resume_via_link = link_dir / resume_name
+    assert resume_via_link.is_file()
+
+    callback = ModelCheckpoint(dirpath=real_dir, monitor="val_loss", mode="min", save_top_k=1)
+    Trainer(max_epochs=4, callbacks=callback, **trainer_kwargs).fit(
+        DecreasingValLossModel(), ckpt_path=str(resume_via_link)
+    )
+
+    assert (real_dir / resume_name).is_file(), "the checkpoint training resumed from must not be deleted"
+    assert callback.best_model_path
+    assert Path(callback.best_model_path).name != resume_name
+
+
 @pytest.mark.parametrize("same_resume_folder", [True, False])
 def test_resume_and_old_checkpoint_files_remain(same_resume_folder, tmp_path):
     """Test that checkpoints saved in the resume-folder won't be deleted under the save-top-k mechanism."""
