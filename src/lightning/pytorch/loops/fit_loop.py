@@ -424,6 +424,8 @@ class _FitLoop(_Loop):
             self.epoch_progress.increment_processed()
             self.epoch_progress.increment_completed()
             self.reset_restart_stage()
+            # Discard the saved dataloader state from the completed epoch so the next epoch starts fresh.
+            self._combined_loader_states_to_load = []
         elif (
             self.epoch_loop.restarted_on_train_batch_end
             and self.epoch_loop.batch_progress.is_last_batch
@@ -431,6 +433,7 @@ class _FitLoop(_Loop):
             and not self.epoch_loop.val_loop.batch_progress.is_last_batch
         ):
             self.epoch_progress.increment_completed()
+            self._combined_loader_states_to_load = []
 
     def on_run_start(self) -> None:
         """Calls the ``on_train_start`` hook."""
