@@ -580,7 +580,7 @@ impact to subsequent runs. These are the changes enabled:
 - Sets ``Trainer(max_steps=...)`` to 1 or the number passed.
 - Sets ``Trainer(num_sanity_val_steps=0)``.
 - Sets ``Trainer(val_check_interval=1.0)``.
-- Sets ``Trainer(check_every_n_epoch=1)``.
+- Sets ``Trainer(check_val_every_n_epoch=1)``.
 - Disables all loggers.
 - Disables passing logged metrics to loggers.
 - The :class:`~lightning.pytorch.callbacks.model_checkpoint.ModelCheckpoint` callbacks will not trigger.
