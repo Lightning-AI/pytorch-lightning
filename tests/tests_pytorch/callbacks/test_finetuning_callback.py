@@ -557,3 +557,58 @@ def test_finetuning_ddp_rewraps_model(tmp_path, unfreeze, automatic_optimization
         enable_model_summary=False,
     )
     trainer.fit(DDPBackboneBoringModel(automatic_optimization))
+
+
+def test_finetuning_freezes_layers_created_in_configure_model(tmp_path):
+    """Layers created in `configure_model` do not exist yet in `setup`, and must be frozen before the optimizer is
+    created."""
+
+    class FreezeCallback(BaseFinetuning):
+        def __init__(self, name):
+            super().__init__()
+            self.name = name
+
+        @property
+        def state_key(self):
+            return self._generate_state_key(name=self.name)
+
+        def freeze_before_training(self, pl_module):
+            self.freeze(getattr(pl_module, self.name))
+
+        def finetune_function(self, pl_module, epoch, optimizer):
+            pass
+
+    class TestModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.layer = None
+            self.configure_model_calls = 0
+
+        def configure_model(self):
+            self.configure_model_calls += 1
+            self.backbone = nn.Linear(32, 32)
+            self.neck = nn.Linear(32, 32)
+            self.layer = nn.Linear(32, 2)
+
+        def forward(self, x):
+            return self.layer(self.neck(self.backbone(x)))
+
+        def configure_optimizers(self):
+            self.trainable_at_optimizer_creation = [n for n, p in self.named_parameters() if p.requires_grad]
+            return torch.optim.SGD(filter(lambda p: p.requires_grad, self.parameters()), lr=0.1)
+
+    model = TestModel()
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        # two callbacks, to cover that they can both defer their freezing on the same module
+        callbacks=[FreezeCallback("backbone"), FreezeCallback("neck")],
+        fast_dev_run=True,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model)
+
+    assert model.trainable_at_optimizer_creation == ["layer.weight", "layer.bias"]
+    assert model.configure_model_calls == 1
+    # the module is left with its own `configure_model`
+    assert "configure_model" not in vars(model)
