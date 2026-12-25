@@ -14,6 +14,7 @@
 import errno
 import io
 import os
+import stat
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -34,6 +35,7 @@ from lightning.fabric.utilities.cloud_io import (
     _resolve_path,
     get_filesystem,
 )
+from tests_fabric.helpers.runif import RunIf
 
 
 def test_get_filesystem_custom_filesystem():
@@ -171,8 +173,7 @@ def test_atomic_save_local_stages_next_to_destination(tmp_path, monkeypatch):
 
     Setups with a small $TMPDIR (SLURM, HPC clusters) hit "no space left on device" when a
     large checkpoint is staged there. Stage next to the destination instead. Detected by
-    instrumenting ``tempfile.mkstemp`` — the staging directory is observable mid-write, not
-    after, because a successful transaction cleans the staging file up on commit. Paths are
+    instrumenting ``os.replace``, which receives the staging file when the save commits. Paths are
     resolved before comparison so this doesn't false-fail on macOS where /tmp is a symlink to
     /private/tmp.
 
@@ -185,22 +186,36 @@ def test_atomic_save_local_stages_next_to_destination(tmp_path, monkeypatch):
     monkeypatch.setenv("TMPDIR", str(sentinel_tmpdir))
     monkeypatch.setattr(tempfile, "tempdir", str(sentinel_tmpdir))
 
-    real_mkstemp = tempfile.mkstemp
+    real_replace = os.replace
     staged_parents = []
 
-    def traced_mkstemp(*args, **kwargs):
-        fd, name = real_mkstemp(*args, **kwargs)
-        staged_parents.append(Path(name).resolve().parent)
-        return fd, name
+    def traced_replace(src, dst):
+        staged_parents.append(Path(src).resolve().parent)
+        real_replace(src, dst)
 
-    monkeypatch.setattr(tempfile, "mkstemp", traced_mkstemp)
+    monkeypatch.setattr(os, "replace", traced_replace)
 
     filepath = dest_dir / "checkpoint.ckpt"
     _atomic_save({"key": torch.tensor([1, 2, 3])}, filepath)
 
     assert filepath.exists()
-    assert sentinel_tmpdir not in staged_parents, f"mkstemp staged through $TMPDIR: {staged_parents}"
-    assert dest_dir in staged_parents, f"mkstemp did not stage in destination dir: {staged_parents}"
+    assert sentinel_tmpdir not in staged_parents, f"staged through $TMPDIR: {staged_parents}"
+    assert dest_dir in staged_parents, f"did not stage in destination dir: {staged_parents}"
+
+
+@RunIf(skip_windows=True)
+@pytest.mark.parametrize("umask", [0o022, 0o027])
+def test_atomic_save_local_respects_umask(tmp_path, umask):
+    """Regression for #20243: a checkpoint gets the permissions of a regular new file, not owner-only ones."""
+    filepath = tmp_path / "checkpoint.ckpt"
+
+    previous_umask = os.umask(umask)
+    try:
+        _atomic_save({"key": torch.tensor([1, 2, 3])}, filepath)
+    finally:
+        os.umask(previous_umask)
+
+    assert stat.S_IMODE(filepath.stat().st_mode) == 0o666 & ~umask
 
 
 def test_atomic_save_local_cleans_up_staging_on_failure(tmp_path):
