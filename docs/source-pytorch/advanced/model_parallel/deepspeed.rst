@@ -331,7 +331,21 @@ They are then re-computed for the backwards pass as needed.
 
 Activation checkpointing is very useful when you have intermediate layers that produce large activations.
 
-This saves memory when training larger models, however requires using a checkpoint function to run modules as shown below.
+For a pretrained GPT-2 model from Hugging Face Transformers, enable checkpointing when you create the model
+in your ``LightningModule``. GPT-2 checkpoints each transformer block during training, even if you haven't added
+any layers. Disable the key-value cache used for generation:
+
+.. code-block:: python
+
+    from transformers import AutoModelForCausalLM
+
+    model = AutoModelForCausalLM.from_pretrained("openai-community/gpt2", use_cache=False)
+    model.activation_checkpointing_enable()
+
+If your version of Transformers lacks this method, use ``model.gradient_checkpointing_enable()``.
+Transformers uses PyTorch's checkpointing. To use DeepSpeed features such as activation partitioning,
+call `deepspeed.checkpointing.checkpoint <https://github.com/deepspeedai/DeepSpeed/blob/v0.20.3/deepspeed/runtime/activation_checkpointing/checkpointing.py#L1047>`__
+on individual blocks you control, as shown below.
 
 .. warning::
 
