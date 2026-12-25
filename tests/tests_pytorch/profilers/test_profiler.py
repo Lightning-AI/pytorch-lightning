@@ -109,6 +109,13 @@ def test_simple_profiler_value_errors(simple_profiler):
     simple_profiler.stop(action)
 
 
+@pytest.mark.parametrize("extended", [True, False])
+def test_simple_profiler_summary_without_actions(extended):
+    """Test that the summary of a profiler which has not recorded anything does not raise."""
+    profiler = SimpleProfiler(extended=extended)
+    assert "Profiler Report" in profiler.summary()
+
+
 def test_simple_profiler_deepcopy(tmp_path):
     simple_profiler = SimpleProfiler(dirpath=tmp_path, filename="test")
     simple_profiler.describe()
