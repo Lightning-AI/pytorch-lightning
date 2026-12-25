@@ -17,15 +17,23 @@ import inspect
 import os
 from argparse import Namespace
 from ast import literal_eval
+from collections.abc import Iterable
 from contextlib import suppress
 from functools import wraps
-from typing import Any, Callable, TypeVar, cast
+from typing import Any, Callable, Optional, TypeVar, cast
 
 _T = TypeVar("_T", bound=Callable[..., Any])
 
 
-def _parse_env_variables(cls: type, template: str = "PL_%(cls_name)s_%(cls_argument)s") -> Namespace:
+def _parse_env_variables(
+    cls: type, template: str = "PL_%(cls_name)s_%(cls_argument)s", arg_names: Optional[Iterable[str]] = None
+) -> Namespace:
     """Parse environment arguments if they are defined.
+
+    Args:
+        cls: The class whose (upper-cased) name is used in the environment variable names.
+        template: The template for the environment variable names.
+        arg_names: The argument names to look up. Defaults to the parameters of ``cls``'s signature.
 
     Examples:
 
@@ -41,7 +49,9 @@ def _parse_env_variables(cls: type, template: str = "PL_%(cls_name)s_%(cls_argum
 
     """
     env_args = {}
-    for arg_name in inspect.signature(cls).parameters:
+    if arg_names is None:
+        arg_names = inspect.signature(cls).parameters
+    for arg_name in arg_names:
         env = template % {"cls_name": cls.__name__.upper(), "cls_argument": arg_name.upper()}
         val = os.environ.get(env)
         if not (val is None or val == ""):
@@ -54,15 +64,17 @@ def _parse_env_variables(cls: type, template: str = "PL_%(cls_name)s_%(cls_argum
 
 
 def _defaults_from_env_vars(fn: _T) -> _T:
+    # use the arguments of the decorated function, not the ones of `self.__class__`: a subclass can define an
+    # `__init__` with a different signature that calls the decorated function through `super().__init__()`
+    fn_params = list(inspect.signature(fn).parameters.values())[1:]  # skip `self`
+    fn_arg_names = [p.name for p in fn_params if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+
     @wraps(fn)
     def insert_env_defaults(self: Any, *args: Any, **kwargs: Any) -> Any:
         cls = self.__class__  # get the class
         if args:  # in case any args passed move them to kwargs
-            # parse the argument names
-            cls_arg_names = inspect.signature(cls).parameters
-            # convert args to kwargs
-            kwargs.update(dict(zip(cls_arg_names, args)))
-        env_variables = vars(_parse_env_variables(cls))
+            kwargs.update(dict(zip(fn_arg_names, args)))
+        env_variables = vars(_parse_env_variables(cls, arg_names=fn_arg_names))
         # update the kwargs by env variables
         kwargs = dict(list(env_variables.items()) + list(kwargs.items()))
 
