@@ -1,4 +1,6 @@
 import os
+import pickle
+from argparse import Namespace
 from contextlib import nullcontext
 from copy import deepcopy
 from datetime import timedelta
@@ -16,7 +18,7 @@ from torch.distributed.fsdp.fully_sharded_data_parallel import CPUOffload, Fully
 from torch.distributed.fsdp.wrap import ModuleWrapPolicy, always_wrap_policy, size_based_auto_wrap_policy, wrap
 from torchmetrics import Accuracy
 
-from lightning.fabric.plugins.environments import LightningEnvironment
+from lightning.fabric.plugins.environments import LightningEnvironment, TorchElasticEnvironment
 from lightning.fabric.strategies.fsdp import _is_sharded_checkpoint
 from lightning.fabric.utilities.load import _load_distributed_checkpoint
 from lightning.pytorch import Trainer
@@ -886,13 +888,12 @@ def test_save_load_sharded_state_dict(tmp_path):
 
 
 @mock.patch("lightning.pytorch.strategies.fsdp.torch.load")
-@mock.patch("lightning.pytorch.strategies.fsdp._lazy_load")
 @mock.patch("lightning.pytorch.strategies.fsdp._load_raw_module_state")
-def test_lazy_load_full_state_dict(_, lazy_load_mock, torch_load_mock, tmp_path):
-    """Test that loading a single file (full state) is lazy to reduce peak CPU memory usage."""
+def test_mmap_load_full_state_dict(_, torch_load_mock, tmp_path):
+    """Test that loading a single file (full state) uses `mmap` to reduce peak CPU memory usage."""
     model = BoringModel()
-    checkpoint = {"state_dict": model.state_dict()}
-    lazy_load_mock.return_value = checkpoint
+    extra = torch.ones(2)
+    torch_load_mock.return_value = {"state_dict": model.state_dict(), "extra": extra}
 
     strategy = FSDPStrategy()
     trainer = Trainer()
@@ -903,8 +904,13 @@ def test_lazy_load_full_state_dict(_, lazy_load_mock, torch_load_mock, tmp_path)
     file = tmp_path / "test.ckpt"
     file.touch()
 
-    strategy.load_checkpoint(checkpoint_path=file)
-    lazy_load_mock.assert_called_once()
+    checkpoint = strategy.load_checkpoint(checkpoint_path=file)
+    torch_load_mock.assert_called_once()
+    assert torch_load_mock.call_args.kwargs["mmap"] is True
+    assert torch_load_mock.call_args.kwargs["weights_only"] is False
+    # the remaining tensors are copied out of the memory-mapped file
+    assert checkpoint["extra"] is not extra
+    torch.testing.assert_close(checkpoint["extra"], extra)
 
 
 @mock.patch("lightning.pytorch.strategies.fsdp._load_raw_module_state")
@@ -931,7 +937,7 @@ def test_load_full_checkpoint_remote_honors_explicit_weights_only(load_mock, __,
 @mock.patch("lightning.pytorch.strategies.fsdp._load")
 def test_load_full_checkpoint_remote_allows_non_tensor_objects(load_mock, __, ___):
     """Regression: remote full-checkpoints default to `weights_only=False` so non-tensor metadata (which
-    `torch.load` rejects by default since torch 2.6) loads just like the local `_lazy_load` path."""
+    `torch.load` rejects by default since torch 2.6) loads just like the local path."""
     model = BoringModel()
     load_mock.return_value = {"state_dict": model.state_dict()}
 
@@ -943,6 +949,30 @@ def test_load_full_checkpoint_remote_allows_non_tensor_objects(load_mock, __, __
 
     strategy.load_checkpoint(checkpoint_path="memory:///x/full.ckpt")
     assert load_mock.call_args.kwargs["weights_only"] is False
+
+
+@pytest.mark.parametrize("weights_only", [None, False, True])
+@mock.patch("lightning.pytorch.strategies.fsdp._load_raw_module_state")
+def test_load_full_checkpoint_local_weights_only(_, tmp_path, weights_only):
+    """An explicit `weights_only=True` must be honored for local full-checkpoints too, while the default still loads
+    non-tensor metadata."""
+    model = BoringModel()
+    path = tmp_path / "full.ckpt"
+    # `argparse.Namespace` is not in torch's `weights_only` allowlist
+    torch.save({"state_dict": model.state_dict(), "hparams": Namespace(lr=0.1)}, path)
+
+    strategy = FSDPStrategy()
+    trainer = Trainer()
+    model.trainer = trainer
+    strategy._lightning_module = model
+    strategy.model = model
+
+    if weights_only:
+        with pytest.raises(pickle.UnpicklingError, match="Weights only load failed"):
+            strategy.load_checkpoint(checkpoint_path=path, weights_only=True)
+    else:
+        checkpoint = strategy.load_checkpoint(checkpoint_path=path, weights_only=weights_only)
+        assert checkpoint["hparams"] == Namespace(lr=0.1)
 
 
 @mock.patch("lightning.pytorch.strategies.fsdp._distributed_checkpoint_load")
@@ -964,9 +994,12 @@ def test_load_sharded_checkpoint_metadata_weights_only(load_mock, _is_sharded_mo
 
     strategy.load_checkpoint(checkpoint_path="memory:///x/sharded")
     assert load_mock.call_args.kwargs["weights_only"] is False
+    assert _dist_load_mock.call_args.kwargs["strict"] is True
 
+    model.strict_loading = False
     strategy.load_checkpoint(checkpoint_path="memory:///x/sharded", weights_only=True)
     assert load_mock.call_args.kwargs["weights_only"] is True
+    assert _dist_load_mock.call_args.kwargs["strict"] is False
 
 
 @RunIf(min_cuda_gpus=2, skip_windows=True, standalone=True)
@@ -1097,3 +1130,21 @@ def test_pl_save_checkpoint_does_not_corrupt_remote_path(monkeypatch):
     checkpoint = {"state_dict": {"w": torch.zeros(2)}, "optimizer_states": []}
     strategy.save_checkpoint(checkpoint, "gs://bucket/run/ckpt")
     assert captured["path"] == "gs://bucket/run/ckpt"
+
+
+def test_fsdp_distributed_sampler_kwargs_uses_world_size(monkeypatch):
+    """``num_replicas`` is the actual world size, not ``num_nodes * num_processes`` (#19898)."""
+    # e.g. torchrun over two nodes holding 2 and 1 devices: `num_nodes * num_processes` would report 4 here,
+    # while the true world size is 3.
+    monkeypatch.setenv("WORLD_SIZE", "3")
+    monkeypatch.setenv("RANK", "0")
+    monkeypatch.setenv("LOCAL_RANK", "0")
+    monkeypatch.setenv("MASTER_ADDR", "127.0.0.1")
+    monkeypatch.setenv("MASTER_PORT", "12345")
+    strategy = FSDPStrategy(
+        parallel_devices=[torch.device("cpu")] * 2,
+        cluster_environment=TorchElasticEnvironment(),
+    )
+    strategy.num_nodes = 2
+
+    assert strategy.distributed_sampler_kwargs == {"num_replicas": 3, "rank": 0}

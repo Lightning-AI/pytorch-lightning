@@ -122,10 +122,10 @@ jobs:
 
             Please, act swiftly to land this PR as it is effectively blocking lightning release to be finished...
           assignees: |
-            justusschock
+            justusperillieux
             borda
           reviewers: |
-            justusschock
+            justusperillieux
             ethanwharris
             borda
 
@@ -133,6 +133,7 @@ jobs:
     runs-on: ubuntu-22.04
     needs: [build-packages]
     if: startsWith(github.event.ref, 'refs/tags') || github.event_name == 'release'
+    environment: release
     permissions:
       id-token: write
     strategy:
@@ -153,7 +154,7 @@ jobs:
           python -c "print('pkg=' + '${{ matrix.name }}'.lower())" >> $GITHUB_OUTPUT
 
       - name: Publish distribution 📦 to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages_dir: dist/${{ steps.folder.outputs.pkg }}
           verbose: true
