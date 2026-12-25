@@ -23,7 +23,8 @@ Additionally, you can pass your custom registered training strategies to the ``s
 
 .. code-block:: python
 
-    from lightning.pytorch.strategies import DDPStrategy, StrategyRegistry, CheckpointIO
+    from lightning.pytorch.plugins.io import CheckpointIO
+    from lightning.pytorch.strategies import DDPStrategy, StrategyRegistry
 
 
     class CustomCheckpointIO(CheckpointIO):
