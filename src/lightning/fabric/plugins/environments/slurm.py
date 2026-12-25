@@ -108,6 +108,9 @@ class SLURMEnvironment(ClusterEnvironment):
         name=interactive). This will then avoid the detection of ``SLURMEnvironment`` and another environment can be
         detected automatically.
 
+        Inside an ``srun`` step that runs more than one task without ``--pty``, such as ``srun -n2 python train.py`` in
+        an interactive ``salloc`` allocation, the job name is ignored and ``SLURMEnvironment`` is detected.
+
         """
         SLURMEnvironment._validate_srun_used()
         return _is_srun_used()
@@ -229,4 +232,18 @@ def _is_srun_used() -> bool:
 
 
 def _is_slurm_interactive_mode() -> bool:
-    return SLURMEnvironment.job_name() in ("bash", "interactive")
+    if SLURMEnvironment.job_name() not in ("bash", "interactive"):
+        return False
+    # Running a multi-task `srun python ...` inside an interactive `salloc` allocation inherits
+    # `SLURM_JOB_NAME` (`bash` or `interactive`) from the allocation, while `srun` sets
+    # `SLURM_STEP_ID`. Keep interactive mode active for scripts started from an `srun --pty` shell
+    # (which sets `SLURM_PTY_PORT`) and single-task `--job-name=interactive` opt-outs. Tasks of a
+    # nested `srun` inherit `SLURM_PTY_PORT` from that shell, but their `SLURM_TASK_PID` is their own PID.
+    in_pty_shell = "SLURM_PTY_PORT" in os.environ and os.environ.get("SLURM_TASK_PID") != str(os.getpid())
+    if "SLURM_STEP_ID" in os.environ and not in_pty_shell:
+        try:
+            if int(os.environ.get("SLURM_NTASKS", "0")) > 1:
+                return False
+        except ValueError:
+            pass
+    return True

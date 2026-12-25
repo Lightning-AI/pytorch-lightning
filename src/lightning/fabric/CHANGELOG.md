@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
--
+- `SLURMEnvironment` now ignores the `bash` and `interactive` job names inside an `srun` step that runs more than one task without `--pty`, so `srun -n2 --job-name=interactive python ...` no longer opts out of SLURM detection ([#21712](https://github.com/Lightning-AI/pytorch-lightning/pull/21712))
 
 ### Removed
 
@@ -49,6 +49,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - Fixed `FSDPPrecision` rejecting a user-provided gradient scaler with `16-mixed` precision, and dropping it instead of keeping it ([#21831](https://github.com/Lightning-AI/pytorch-lightning/pull/21831))
 
 - Fixed DeepSpeed checkpoint path validation rejecting remote filesystem URIs (S3, GCS, HDFS) ([#21636](https://github.com/Lightning-AI/pytorch-lightning/pull/21636))
+
+- Fixed `SLURMEnvironment` raising a spurious "srun is available but not used" warning when running `srun python ...` inside an interactive `salloc` allocation ([#20776](https://github.com/Lightning-AI/pytorch-lightning/issues/20776))
 
 - Fixed `FSDPStrategy` raising `RuntimeError` under PyTorch 2.5+ when `root_device` is CPU, by passing an explicit `torch.device("cpu")` instead of `device_id=None` (relevant only when the GPU-accelerator guard is bypassed) ([#21774](https://github.com/Lightning-AI/pytorch-lightning/pull/21774))
 
