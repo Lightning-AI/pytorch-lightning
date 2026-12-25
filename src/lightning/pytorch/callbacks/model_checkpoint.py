@@ -631,6 +631,26 @@ class ModelCheckpoint(Checkpoint):
             for logger in trainer.loggers:
                 logger.after_save_checkpoint(proxy(self))
 
+    def _is_link_to_own_checkpoint(self, trainer: "pl.Trainer", linkpath: str) -> bool:
+        """Checks if ``linkpath`` was left there by ``save_last="link"`` of this callback, so that it can be replaced.
+
+        A checkpoint is saved before ``last`` is linked to it, so after resuming from it, the path of that link can be
+        unknown. It is either a link to one of the checkpoints of this callback or, if links are not permitted (e.g.
+        Windows without the privilege), the copy that training resumed from.
+
+        """
+        if self.save_last != "link":
+            return False
+        is_own = False
+        if trainer.is_global_zero:
+            own_paths = [path for path in [*self.best_k_models, self.best_model_path] if path]
+            if os.path.islink(linkpath):
+                target = os.path.realpath(linkpath)
+                is_own = any(os.path.realpath(path) == target for path in own_paths)
+            elif own_paths and trainer.ckpt_path and os.path.isfile(linkpath):
+                is_own = os.path.realpath(trainer.ckpt_path) == os.path.realpath(linkpath)
+        return trainer.strategy.broadcast(is_own)
+
     @staticmethod
     def _link_checkpoint(trainer: "pl.Trainer", filepath: str, linkpath: str) -> None:
         if trainer.is_global_zero and os.path.abspath(filepath) != os.path.abspath(linkpath):
@@ -942,7 +962,11 @@ class ModelCheckpoint(Checkpoint):
 
         if self._enable_version_counter:
             version_cnt = self.STARTING_VERSION
-            while self.file_exists(filepath, trainer) and filepath != self.last_model_path:
+            while (
+                self.file_exists(filepath, trainer)
+                and filepath != self.last_model_path
+                and not self._is_link_to_own_checkpoint(trainer, filepath)
+            ):
                 filepath = self.format_checkpoint_name(monitor_candidates, self.CHECKPOINT_NAME_LAST, ver=version_cnt)
                 version_cnt += 1
 
