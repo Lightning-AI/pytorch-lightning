@@ -54,10 +54,6 @@ def test_available_strategies_in_registry():
         "ddp_spawn",
         "ddp_fork",
         "ddp_notebook",
-        "single_tpu",  # legacy
-        "single_xla",
-        "xla",
-        "xla_fsdp",
         "dp",
         "fsdp",
         "fsdp_cpu_offload",

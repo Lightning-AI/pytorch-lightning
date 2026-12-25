@@ -102,13 +102,3 @@ def test_precision_plugin_renamed_imports():
     assert issubclass(TEPlugin0, TransformerEnginePrecision)
     assert issubclass(TEPlugin1, TransformerEnginePrecision)
     assert issubclass(TEPlugin2, TransformerEnginePrecision)
-
-    # xla
-    from lightning.pytorch.plugins import XLAPrecisionPlugin as XLAPlugin2
-    from lightning.pytorch.plugins.precision import XLAPrecisionPlugin as XLAPlugin1
-    from lightning.pytorch.plugins.precision.xla import XLAPrecision
-    from lightning.pytorch.plugins.precision.xla import XLAPrecisionPlugin as XLAPlugin0
-
-    assert issubclass(XLAPlugin0, XLAPrecision)
-    assert issubclass(XLAPlugin1, XLAPrecision)
-    assert issubclass(XLAPlugin2, XLAPrecision)

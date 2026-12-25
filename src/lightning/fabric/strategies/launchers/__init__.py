@@ -13,10 +13,8 @@
 # limitations under the License.
 from lightning.fabric.strategies.launchers.multiprocessing import _MultiProcessingLauncher
 from lightning.fabric.strategies.launchers.subprocess_script import _SubprocessScriptLauncher
-from lightning.fabric.strategies.launchers.xla import _XLALauncher
 
 __all__ = [
     "_MultiProcessingLauncher",
     "_SubprocessScriptLauncher",
-    "_XLALauncher",
 ]

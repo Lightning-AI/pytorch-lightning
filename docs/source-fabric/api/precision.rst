@@ -19,7 +19,6 @@ Precision
     DoublePrecision
     MixedPrecision
     HalfPrecision
-    XLAPrecision
     FSDPPrecision
     DeepSpeedPrecision
     TransformerEnginePrecision

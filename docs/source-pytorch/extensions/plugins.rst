@@ -58,7 +58,6 @@ The full list of built-in precision plugins is listed below.
     FSDPPrecision
     MixedPrecision
     Precision
-    XLAPrecision
     TransformerEnginePrecision
     BitsandbytesPrecision
 
@@ -87,7 +86,6 @@ Below is a list of built-in plugins for checkpointing.
     AsyncCheckpointIO
     CheckpointIO
     TorchCheckpointIO
-    XLACheckpointIO
 
 Learn more about custom checkpointing with Lightning :ref:`here <checkpointing_expert>`.
 
@@ -114,4 +112,3 @@ You can define the interface of your own cluster environment based on the requir
     LSFEnvironment
     SLURMEnvironment
     TorchElasticEnvironment
-    XLAEnvironment
