@@ -175,6 +175,32 @@ def test_loops_restore(tmp_path):
                 trainer_loop2.load_state_dict.assert_not_called()
 
 
+def test_last_checkpoint_from_rank_zero(tmp_path):
+    # Nonzero ranks may not have the logger name and version used to locate last.ckpt.
+    trainer = Trainer(default_root_dir=tmp_path, max_steps=1, logger=False)
+    trainer.fit(BoringModel())
+    path = str(tmp_path / "checkpoints" / "last.ckpt")
+    trainer.save_checkpoint(path)
+
+    trainer = Trainer(default_root_dir=tmp_path, max_steps=2, logger=False)
+    strategy = trainer.strategy
+    setup = Mock(wraps=strategy.setup_environment)
+
+    def broadcast(value, src=0):
+        if value is None:
+            setup.assert_called_once()
+            return path
+        return value
+
+    with (
+        mock.patch.object(strategy, "setup_environment", setup),
+        mock.patch.object(strategy, "broadcast", side_effect=broadcast),
+        mock.patch.object(ModelCheckpoint, "_find_last_checkpoints", return_value=set()),
+    ):
+        trainer.fit(BoringModel(), ckpt_path="last")
+    assert trainer.ckpt_path == path
+
+
 def test_stateful_trainer_ckpt_path_support(tmp_path):
     """Tests support for the pattern used by NeMo's experiment manager."""
     model = BoringModel()

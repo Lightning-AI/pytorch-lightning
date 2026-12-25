@@ -1042,6 +1042,10 @@ class Trainer:
         # ----------------------------
         log.debug(f"{self.__class__.__name__}: setting up strategy environment")
         self.strategy.setup_environment()
+        # Logger metadata used to locate "last" can be available only on rank zero.
+        # The process group is initialized here, after checkpoint selection.
+        if self._checkpoint_connector._last_checkpoint_requested:
+            ckpt_path = self.strategy.broadcast(ckpt_path)
         self.__setup_profiler()
 
         log.debug(f"{self.__class__.__name__}: preparing data")
