@@ -47,6 +47,8 @@ def _convert_params(params: Optional[Union[dict[str, Any], Namespace]]) -> dict[
 def _sanitize_callable_params(params: dict[str, Any]) -> dict[str, Any]:
     """Sanitize callable params dict, e.g. ``{'a': <function_**** at 0x****>} -> {'a': 'function_****'}``.
 
+    Callables without a name are converted with ``str``.
+
     Args:
         params: Dictionary containing the hyperparameters
 
@@ -68,7 +70,7 @@ def _sanitize_callable_params(params: dict[str, Any]) -> dict[str, Any]:
                 return _val
             # todo: specify the possible exception
             except Exception:
-                return getattr(val, "__name__", None)
+                return getattr(val, "__name__", None) or str(val)
         return val
 
     return {key: _sanitize_callable(val) for key, val in params.items()}
