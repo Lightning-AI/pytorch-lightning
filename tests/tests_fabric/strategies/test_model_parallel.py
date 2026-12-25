@@ -437,6 +437,27 @@ def test_model_parallel_load_checkpoint_loads_non_tensor_metadata(monkeypatch, t
     assert state["user_meta"].value == 42
 
 
+@RunIf(min_torch="2.4")
+def test_model_parallel_load_checkpoint_stateful_objects(monkeypatch, tmp_path):
+    """Test that loading a sharded checkpoint restores stateful objects through `load_state_dict`."""
+    from lightning.fabric.strategies import model_parallel as mp
+
+    monkeypatch.setattr(mp, "_has_dtensor_modules", lambda m: isinstance(m, nn.Module))
+    monkeypatch.setattr(mp, "_distributed_checkpoint_load", lambda state, path, strict=True: None)
+    monkeypatch.setattr("torch.distributed.checkpoint.state_dict.get_model_state_dict", nn.Module.state_dict)
+
+    scheduler = torch.optim.lr_scheduler.StepLR(Adam(nn.Linear(2, 2).parameters()), step_size=1)
+    torch.save({"scheduler": {**scheduler.state_dict(), "last_epoch": 5}, "steps": 5}, tmp_path / "meta.pt")
+
+    state = {"model": nn.Linear(2, 2), "scheduler": scheduler, "steps": 0}
+    remainder = mp._load_checkpoint(path=tmp_path, state=state)
+
+    assert state["scheduler"] is scheduler
+    assert scheduler.last_epoch == 5
+    assert state["steps"] == 5
+    assert not remainder
+
+
 @pytest.mark.parametrize("weights_only", [None, True])
 def test_load_checkpoint_module_state_forwards_weights_only(monkeypatch, weights_only):
     """Loading directly into a module must forward `weights_only` to the loader."""
