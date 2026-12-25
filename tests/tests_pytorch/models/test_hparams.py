@@ -30,7 +30,7 @@ from lightning_utilities.test.warning import no_warning_call
 from torch.utils.data import DataLoader
 
 from lightning.fabric.utilities.imports import _TORCH_GREATER_EQUAL_2_6
-from lightning.pytorch import LightningModule, Trainer
+from lightning.pytorch import LightningModule, Trainer, __version__
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.core.datamodule import LightningDataModule
 from lightning.pytorch.core.mixins import HyperparametersMixin
@@ -659,6 +659,20 @@ def test_save_hparams_to_yaml(tmp_path):
     if _OMEGACONF_AVAILABLE:
         save_hparams_to_yaml(path_yaml, OmegaConf.create(hparams))
         _compare_params(load_hparams_from_yaml(path_yaml), hparams)
+
+
+@pytest.mark.parametrize("use_omegaconf", [True, False])
+@pytest.mark.parametrize("content", ["", "# no hyperparameters\n"])
+def test_load_hparams_from_empty_yaml(tmp_path, content, use_omegaconf):
+    """Test that a yaml file without any content gives no hyperparameters instead of `None`."""
+    path_yaml = tmp_path / "hparams.yaml"
+    path_yaml.write_text(content)
+    assert load_hparams_from_yaml(path_yaml, use_omegaconf=use_omegaconf) == {}
+
+    path_ckpt = tmp_path / "model.ckpt"
+    torch.save({"state_dict": BoringModel().state_dict(), "pytorch-lightning_version": __version__}, path_ckpt)
+    model = BoringModel.load_from_checkpoint(path_ckpt, hparams_file=path_yaml)
+    assert isinstance(model, BoringModel)
 
 
 def test_save_hparams_to_yaml_warning(tmp_path):
