@@ -456,3 +456,17 @@ def test_model_parallel_load_checkpoint_stateful_objects(monkeypatch, tmp_path):
     assert scheduler.last_epoch == 5
     assert state["steps"] == 5
     assert not remainder
+
+
+@pytest.mark.parametrize("weights_only", [None, True])
+def test_load_checkpoint_module_state_forwards_weights_only(monkeypatch, weights_only):
+    """Loading directly into a module must forward `weights_only` to the loader."""
+    strategy = ModelParallelStrategy(parallelize_fn=(lambda m, _: m))
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    captured = {}
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel._load_raw_module_state_from_path",
+        lambda path, **kwargs: captured.update(kwargs),
+    )
+    strategy.load_checkpoint("full.ckpt", state=nn.Linear(2, 2), weights_only=weights_only)
+    assert captured["weights_only"] is weights_only

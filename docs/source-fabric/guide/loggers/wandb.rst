@@ -105,7 +105,7 @@ For a description of all features, check out the official Weights and Biases doc
 .. displayitem::
     :header: Lightning WandbLogger Example
     :description: Official example of how to use the WandbLogger with Lightning
-    :button_link: wandb.me/lightning
+    :button_link: https://wandb.me/lightning
     :col_css: col-md-4
     :height: 150
 
