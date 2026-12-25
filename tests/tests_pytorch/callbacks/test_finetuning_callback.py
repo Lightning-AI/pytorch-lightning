@@ -239,6 +239,27 @@ class OnEpochLayerFinetuning(BaseFinetuning):
         self.unfreeze_and_add_param_group(pl_module.layer[epoch + 1], optimizer)
 
 
+def test_unfreeze_and_add_param_group_with_shared_parameters():
+    """Regression for #16465: a parameter shared between modules must be added to the optimizer only once."""
+
+    class TiedModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = nn.Embedding(5, 3)
+            self.head = nn.Linear(3, 5, bias=False)
+            self.head.weight = self.embedding.weight
+
+    model = TiedModel()
+    optimizer = SGD(nn.Linear(2, 2).parameters(), lr=1.0)
+    BaseFinetuning.freeze(model)
+
+    BaseFinetuning.unfreeze_and_add_param_group(model, optimizer)
+
+    assert len(optimizer.param_groups[1]["params"]) == 1
+    assert optimizer.param_groups[1]["params"][0] is model.embedding.weight
+    assert len(list(BaseFinetuning.filter_params([model.embedding, model.head]))) == 1
+
+
 def test_base_finetuning_internal_optimizer_metadata(tmp_path):
     """Test the param_groups updates are properly saved within the internal state of the BaseFinetuning Callbacks."""
 

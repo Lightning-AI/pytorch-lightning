@@ -164,6 +164,8 @@ class BaseFinetuning(Callback):
     ) -> Generator:
         """Yields parameters whose `requires_grad` state matches the given `requires_grad` value.
 
+        A parameter shared between several modules is yielded only once.
+
         Args:
             modules: A given module or an iterable of modules
             train_bn: If False, BatchNorm parameters are always excluded, regardless of `requires_grad`.
@@ -173,12 +175,15 @@ class BaseFinetuning(Callback):
 
         """
         modules = BaseFinetuning.flatten_modules(modules)
+        # modules can share parameters (e.g. tied weights), and an optimizer must not receive one twice
+        seen = set()
         for mod in modules:
             if isinstance(mod, _BatchNorm) and not train_bn:
                 continue
             # recursion could yield duplicate parameters for parent modules w/ parameters so disabling it
             for param in mod.parameters(recurse=False):
-                if param.requires_grad == requires_grad:
+                if param.requires_grad == requires_grad and param not in seen:
+                    seen.add(param)
                     yield param
 
     @staticmethod
