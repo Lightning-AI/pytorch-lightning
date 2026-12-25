@@ -274,3 +274,130 @@ def test_load_from_checkpoint_allows_imported_subclass_class_path(tmp_path, monk
     model = pl.LightningModule.load_from_checkpoint(ckpt_path, strict=False)
     assert isinstance(model, BoringModel)
     instantiator.assert_called_once()
+
+
+@pytest.fixture
+def rng_checkpoint(tmp_path):
+    path = tmp_path / "model.ckpt"
+    state = BoringModel().state_dict()
+    torch.save({"state_dict": state, "pytorch-lightning_version": pl.__version__}, path)
+    return path, state
+
+
+@pytest.mark.parametrize(("kwargs", "preserved"), [({}, False), ({"preserve_rng_state": True}, True)])
+def test_load_from_checkpoint_rng_state(rng_checkpoint, kwargs, preserved):
+    path, state = rng_checkpoint
+    before = torch.get_rng_state()
+    model = BoringModel.load_from_checkpoint(path, **kwargs)
+    assert torch.equal(before, torch.get_rng_state()) == preserved
+    assert torch.equal(model.layer.weight, state["layer.weight"])
+    assert torch.equal(model.layer.bias, state["layer.bias"])
+
+
+def test_load_from_checkpoint_rng_partial(tmp_path):
+    path = tmp_path / "model.ckpt"
+    weight = BoringModel().state_dict()["layer.weight"]
+    torch.save({"state_dict": {"layer.weight": weight}, "pytorch-lightning_version": pl.__version__}, path)
+
+    before = torch.get_rng_state()
+    with pytest.warns(UserWarning, match="layer.bias"):
+        model = BoringModel.load_from_checkpoint(path, strict=False, preserve_rng_state=True)
+    assert torch.equal(before, torch.get_rng_state())
+    assert torch.equal(model.layer.weight, weight)
+    # The missing bias keeps its initial value from the same RNG state.
+    assert torch.equal(model.layer.bias, BoringModel().layer.bias)
+
+
+def test_load_from_checkpoint_rng_configure_model_and_hook(rng_checkpoint):
+    class DeferredModel(pl.LightningModule):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.sample = torch.rand(1)
+
+        def configure_model(self):
+            self.deferred_sample = torch.rand(1)
+            self.layer = torch.nn.Linear(32, 2)
+
+        def on_load_checkpoint(self, checkpoint):
+            assert "preserve_rng_state" not in checkpoint["hyper_parameters"]
+            self.hook_sample = torch.rand(1)
+
+    path, state = rng_checkpoint
+    generator = torch.Generator().set_state(torch.get_rng_state())
+    expected = torch.rand(1, generator=generator)
+    model = DeferredModel.load_from_checkpoint(path, preserve_rng_state=True)
+    assert torch.equal(model.sample, expected)
+    assert torch.equal(model.hook_sample, expected)
+    assert torch.equal(torch.get_rng_state(), generator.get_state())
+    assert torch.equal(model.deferred_sample, torch.rand(1, generator=generator))
+    assert torch.equal(model.layer.weight, state["layer.weight"])
+
+
+@pytest.mark.parametrize("fail_in_init", [True, False])
+def test_load_from_checkpoint_rng_exception(rng_checkpoint, fail_in_init):
+    class FailingModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            if fail_in_init:
+                raise RuntimeError("initialization failed")
+
+        def configure_model(self):
+            torch.rand(1)
+            raise RuntimeError("initialization failed")
+
+    path, _ = rng_checkpoint
+    before = torch.get_rng_state()
+    with pytest.raises(RuntimeError, match="initialization failed"):
+        FailingModel.load_from_checkpoint(path, preserve_rng_state=True)
+    assert torch.equal(before, torch.get_rng_state())
+
+
+def test_load_from_checkpoint_rng_saved_hyperparameter(tmp_path):
+    class Model(BoringModel):
+        def __init__(self, preserve_rng_state):
+            super().__init__()
+            self.value = preserve_rng_state
+
+    path = tmp_path / "model.ckpt"
+    checkpoint = {
+        "state_dict": BoringModel().state_dict(),
+        "hyper_parameters": {"preserve_rng_state": False},
+        "pytorch-lightning_version": pl.__version__,
+    }
+    torch.save(checkpoint, path)
+    before = torch.get_rng_state()
+    model = Model.load_from_checkpoint(path, preserve_rng_state=True)
+    assert model.value is False
+    assert torch.equal(before, torch.get_rng_state())
+
+
+@pytest.mark.parametrize("initialized", [False, True])
+def test_load_from_checkpoint_rng_cuda(rng_checkpoint, monkeypatch, initialized):
+    path, _ = rng_checkpoint
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: initialized)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    get_cuda_rng = Mock(return_value=[])
+    set_cuda_rng = Mock()
+    monkeypatch.setattr(torch.cuda, "get_rng_state_all", get_cuda_rng)
+    monkeypatch.setattr(torch.cuda, "set_rng_state_all", set_cuda_rng)
+    BoringModel.load_from_checkpoint(path, preserve_rng_state=True)
+    assert get_cuda_rng.call_count == set_cuda_rng.call_count == int(initialized)
+
+
+def test_load_from_checkpoint_rng_datamodule(tmp_path):
+    class DataModule(pl.LightningDataModule):
+        def __init__(self, preserve_rng_state):
+            super().__init__()
+            self.value = preserve_rng_state
+            self.sample = torch.rand(1)
+
+    path = tmp_path / "data.ckpt"
+    checkpoint = {
+        "datamodule_hyper_parameters": {"preserve_rng_state": False},
+        "pytorch-lightning_version": pl.__version__,
+    }
+    torch.save(checkpoint, path)
+    before = torch.get_rng_state()
+    data = DataModule.load_from_checkpoint(path, preserve_rng_state=True)
+    assert data.value is True
+    assert not torch.equal(before, torch.get_rng_state())
