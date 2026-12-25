@@ -16,7 +16,7 @@ import sys
 from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 from unittest.mock import ANY, Mock
 
 import pytest
@@ -1413,3 +1413,113 @@ def test_fit_loop_resume_from_last_batch_checkpoint_without_validation(tmp_path)
     assert trainer.global_step == 12
     progress = trainer.fit_loop.epoch_progress.total
     assert progress.ready == progress.started == progress.processed == progress.completed == 3
+
+
+class _EpochResettingStatefulIterable:
+    """Minimal stateful dataloader mirroring `StatefulDataLoader`: resets each epoch unless state is loaded."""
+
+    def __init__(self, num_batches: int = 4):
+        self.num_batches = num_batches
+        self.next_index = 0
+        self._restored_index: Optional[int] = None
+
+    def __len__(self) -> int:
+        return self.num_batches
+
+    def __iter__(self):
+        start = self._restored_index if self._restored_index is not None else 0
+        self._restored_index = None
+        for index in range(start, self.num_batches):
+            self.next_index = index + 1
+            yield index
+
+    def state_dict(self) -> dict[str, int]:
+        return {"next_index": self.next_index}
+
+    def load_state_dict(self, state_dict: dict[str, int]) -> None:
+        self._restored_index = state_dict["next_index"]
+
+
+@pytest.mark.parametrize(
+    ("trainer_overrides", "every_n_train_steps", "ckpt_name", "expected_after"),
+    [
+        # Step checkpoint on last batch of epoch 0 with max_epochs: must train epochs 1 and 2, not skip epoch 1
+        (
+            {"max_epochs": 3},
+            4,
+            "epoch=0-step=4.ckpt",
+            [(1, 0), (1, 1), (1, 2), (1, 3), (2, 0), (2, 1), (2, 2), (2, 3)],
+        ),
+        # Step checkpoint on last batch of epoch 0 with max_steps: current_epoch must be 1, not 2
+        (
+            {"max_steps": 10, "max_epochs": -1},
+            4,
+            "epoch=0-step=4.ckpt",
+            [(1, 0), (1, 1), (1, 2), (1, 3), (2, 0), (2, 1)],
+        ),
+        # Step checkpoint on last batch with limit_train_batches < len(loader): next epoch must restart from batch 0
+        (
+            {"max_epochs": 3, "limit_train_batches": 2},
+            2,
+            "epoch=0-step=2.ckpt",
+            [(1, 0), (1, 1), (2, 0), (2, 1)],
+        ),
+        # Control case: mid-epoch checkpoint must still restore the stateful dataloader state
+        (
+            {"max_epochs": 2},
+            2,
+            "epoch=0-step=2.ckpt",
+            [(0, 2), (0, 3), (1, 0), (1, 1), (1, 2), (1, 3)],
+        ),
+    ],
+)
+@pytest.mark.parametrize("access_estimated_stepping_batches", [False, True])
+def test_fit_loop_resume_stateful_dataloader_from_last_batch_checkpoint(
+    trainer_overrides,
+    every_n_train_steps,
+    ckpt_name,
+    expected_after,
+    access_estimated_stepping_batches,
+    tmp_path,
+):
+    """Resuming with a stateful dataloader from a last-batch step checkpoint must not restore exhausted epoch state."""
+
+    class RecordingModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.seen: list[tuple[int, int]] = []
+
+        def configure_optimizers(self):
+            if access_estimated_stepping_batches and self.trainer.max_epochs != -1:
+                _ = int(self.trainer.estimated_stepping_batches)
+            return super().configure_optimizers()
+
+        def training_step(self, batch, batch_idx):
+            self.seen.append((self.current_epoch, batch))
+            return self.layer(torch.zeros(1, 32)).sum()
+
+        def train_dataloader(self):
+            return _EpochResettingStatefulIterable(num_batches=4)
+
+    common_kwargs = {
+        "default_root_dir": tmp_path,
+        "accelerator": "cpu",
+        "devices": 1,
+        "limit_val_batches": 0,
+        "logger": False,
+        "enable_progress_bar": False,
+        "enable_model_summary": False,
+        **trainer_overrides,
+    }
+
+    ckpt_cb = ModelCheckpoint(
+        dirpath=tmp_path,
+        filename="{epoch}-{step}",
+        every_n_train_steps=every_n_train_steps,
+        save_top_k=-1,
+    )
+    Trainer(**common_kwargs, callbacks=[ckpt_cb]).fit(RecordingModel())
+
+    resumed_model = RecordingModel()
+    Trainer(**common_kwargs, enable_checkpointing=False).fit(resumed_model, ckpt_path=str(tmp_path / ckpt_name))
+    assert resumed_model.seen == expected_after
