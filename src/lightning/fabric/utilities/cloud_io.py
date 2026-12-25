@@ -247,6 +247,26 @@ def _checkpoint_join(path: Union[str, Path], name: str) -> Union[str, Path]:
     return str(path).rstrip("/") + "/" + name
 
 
+def _join_path(base: _PATH, *parts: _PATH) -> str:
+    """Join path components, keeping remote (fsspec) URLs valid on every platform.
+
+    ``os.path.join`` uses the local separator, so on Windows it builds remote URLs such as
+    ``s3://bucket/logs`` with backslashes (``s3://bucket/logs\\version_0``), which breaks them. For
+    remote paths the components are joined with ``/`` regardless of the operating system.
+
+    """
+    segments = [os.fspath(base), *(os.fspath(p) for p in parts)]
+    if _is_local_file_protocol(segments[0]):
+        return os.path.join(*segments)
+    # Keep everything up to the last `://` (e.g. `s3://` or `simplecache::file://`) and the leading
+    # slash of an absolute inner path. Chained URLs such as `simplecache::/tmp/logs` have no `://`.
+    prefix, sep, path = segments[0].rpartition("://")
+    root = "/" if path.startswith("/") else ""
+    # Strip separators from each component, then drop the empties (mirrors `os.path.join`).
+    components = (segment.strip("/") for segment in (path, *segments[1:]))
+    return prefix + sep + root + "/".join(component for component in components if component)
+
+
 def _is_checkpoint_dir(path: Union[str, Path]) -> bool:
     """Return whether ``path`` points to an existing directory, supporting fsspec paths."""
     if isinstance(path, Path):

@@ -201,3 +201,27 @@ def test_append_columns(tmp_path):
     with open(logger.experiment.metrics_file_path) as file:
         header = file.readline().strip()
         assert set(header.split(",")) == {"step", "a", "b", "c"}
+
+
+def test_log_dir_uses_forward_slashes_for_remote_paths():
+    """Remote save dirs must keep forward slashes so they stay valid URLs regardless of the OS (issue #17601)."""
+    logger = CSVLogger("memory://bucket/logs", name="my_model")
+    assert logger.log_dir == "memory://bucket/logs/my_model/version_0"
+    assert "\\" not in logger.log_dir
+
+
+def test_experiment_creates_remote_root_dir_via_filesystem(monkeypatch):
+    """Remote root dirs must be created through fsspec, not `os.makedirs` (issue #17601)."""
+    import lightning.pytorch.loggers.csv_logs as csv_logs_module
+
+    real_makedirs = os.makedirs
+
+    def _guard(path, *args, **kwargs):
+        assert "://" not in str(path), "remote URLs must not be passed to os.makedirs"
+        return real_makedirs(path, *args, **kwargs)
+
+    monkeypatch.setattr(csv_logs_module.os, "makedirs", _guard)
+
+    logger = CSVLogger("memory://pytorch-makedirs/logs", name="my_model")
+    _ = logger.experiment  # must not raise
+    assert logger._fs.isdir(logger.log_dir)
