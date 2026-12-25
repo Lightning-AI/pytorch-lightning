@@ -1051,10 +1051,13 @@ class ModelCheckpoint(Checkpoint):
         resume_path: Optional[PurePath]
         dirpath: PurePath
         if _is_local_file_protocol(previous):
-            previous_path = Path(previous).absolute()
-            resume_path = Path(trainer.ckpt_path).absolute() if trainer.ckpt_path is not None else None
+            # ``dirpath`` is stored with ``realpath``, while ``ckpt_path`` may still traverse a symlink
+            # (for example ``/var`` vs ``/private/var`` on macOS). Compare the resolved locations so
+            # the checkpoint training resumed from is not treated as a different file and deleted.
+            previous_path = Path(previous).expanduser().resolve()
+            resume_path = Path(trainer.ckpt_path).expanduser().resolve() if trainer.ckpt_path is not None else None
             assert self.dirpath is not None
-            dirpath = Path(self.dirpath).absolute()
+            dirpath = Path(self.dirpath).expanduser().resolve()
         else:
             previous_fs, previous_path_str = url_to_fs(previous)
             previous_path = PurePosixPath(previous_path_str)
