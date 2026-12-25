@@ -535,6 +535,31 @@ def test_lr_scheduler_state_updated_before_saving(tmp_path, every_n_train_steps,
     assert model.on_save_checkpoint_called
 
 
+@pytest.mark.parametrize("monitor", ["val_loss", "epoch_loss"])
+def test_plateau_scheduler_resumes_from_epoch_end(tmp_path, monitor):
+    class Model(BoringModel):
+        def validation_step(self, batch, batch_idx):
+            self.log("val_loss", 1.0)
+
+        def on_train_epoch_end(self):
+            self.log("epoch_loss", 1.0)
+
+        def configure_optimizers(self):
+            optimizer = torch.optim.SGD(self.parameters(), lr=1.0)
+            scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.5, patience=0)
+            return {"optimizer": optimizer, "lr_scheduler": scheduler, "monitor": monitor}
+
+    kwargs = {"default_root_dir": tmp_path, "logger": False, "limit_train_batches": 1, "limit_val_batches": 1}
+    trainer = Trainer(max_epochs=2, **kwargs)
+    trainer.fit(Model())
+    path = trainer.checkpoint_callback.best_model_path
+
+    resumed = Trainer(max_epochs=3, **kwargs)
+    resumed.fit(Model(), ckpt_path=path)
+    assert resumed.lr_scheduler_configs[0].scheduler.last_epoch == 3
+    assert resumed.optimizers[0].param_groups[0]["lr"] == 0.25
+
+
 @pytest.mark.parametrize("save_on_train_epoch_end", [False, True])
 def test_plateau_scheduler_lr_step_interval_updated_after_saving(tmp_path, save_on_train_epoch_end):
     batches = 4

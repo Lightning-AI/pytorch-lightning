@@ -502,14 +502,13 @@ class _FitLoop(_Loop):
         # `LightningModule.on_train_epoch_end`
         call._call_callback_hooks(trainer, "on_train_epoch_end", monitoring_callbacks=False)
         call._call_lightning_module_hook(trainer, "on_train_epoch_end")
-        call._call_callback_hooks(trainer, "on_train_epoch_end", monitoring_callbacks=True)
 
-        trainer._logger_connector.on_epoch_end()
-
+        # Step after the module logs its epoch metrics but before monitoring callbacks save the training state.
         if not self.restarting and self.epoch_loop._num_ready_batches_reached():
-            # since metric-based schedulers require access to metrics and those are not currently saved in the
-            # checkpoint, the plateau schedulers shouldn't be updated
-            self.epoch_loop.update_lr_schedulers("epoch", update_plateau_schedulers=not self.restarting)
+            self.epoch_loop.update_lr_schedulers("epoch", update_plateau_schedulers=True)
+
+        call._call_callback_hooks(trainer, "on_train_epoch_end", monitoring_callbacks=True)
+        trainer._logger_connector.on_epoch_end()
 
         # we manually decrease here because loggers expect that the same step is used when logging epoch-end metrics
         # even when the batch loop has finished
