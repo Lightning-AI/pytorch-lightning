@@ -33,6 +33,7 @@ from torch.optim.lr_scheduler import ReduceLROnPlateau, StepLR
 
 from lightning.fabric.plugins.environments import SLURMEnvironment
 from lightning.pytorch import Callback, LightningDataModule, LightningModule, Trainer, __version__, seed_everything
+from lightning.pytorch.accelerators import CPUAccelerator
 from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
 from lightning.pytorch.cli import (
     _JSONARGPARSE_SIGNATURES_AVAILABLE,
@@ -47,7 +48,7 @@ from lightning.pytorch.cli import (
 )
 from lightning.pytorch.demos.boring_classes import BoringDataModule, BoringModel
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger
-from lightning.pytorch.strategies import DDPStrategy
+from lightning.pytorch.strategies import DDPStrategy, SingleDeviceStrategy
 from lightning.pytorch.trainer.states import TrainerFn
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.imports import _TORCHVISION_AVAILABLE
@@ -1977,3 +1978,57 @@ def test_lightning_cli_callback_trainer_default(cleandir):
             run=False,
         )
     assert any(isinstance(c, ModelCheckpoint) for c in cli.trainer.callbacks)
+
+
+def test_cli_strategy_and_accelerator_class_paths(cuda_count_0, mps_count_0):
+    """Verify class paths, shorthands, and invalid names for trainer strategy and accelerator."""
+    cli = LightningCLI(
+        BoringModel,
+        BoringDataModule,
+        run=False,
+        save_config_callback=None,
+        args=["--trainer.strategy=lightning.pytorch.strategies.SingleDeviceStrategy"],
+    )
+    assert isinstance(cli.trainer.strategy, SingleDeviceStrategy)
+
+    cli = LightningCLI(
+        BoringModel,
+        BoringDataModule,
+        run=False,
+        save_config_callback=None,
+        args=["--trainer.accelerator=lightning.pytorch.accelerators.CPUAccelerator"],
+    )
+    assert isinstance(cli.trainer.accelerator, CPUAccelerator)
+
+    cli = LightningCLI(
+        BoringModel,
+        BoringDataModule,
+        run=False,
+        save_config_callback=None,
+        args=[
+            "--trainer.strategy=lightning.pytorch.strategies.SingleDeviceStrategy",
+            "--trainer.accelerator=lightning.pytorch.accelerators.CPUAccelerator",
+        ],
+    )
+    assert isinstance(cli.trainer.strategy, SingleDeviceStrategy)
+    assert isinstance(cli.trainer.accelerator, CPUAccelerator)
+
+    for args in (
+        ["--trainer.strategy=auto", "--trainer.accelerator=auto"],
+        ["--trainer.strategy=single_device", "--trainer.accelerator=cpu"],
+    ):
+        cli = LightningCLI(BoringModel, BoringDataModule, run=False, save_config_callback=None, args=args)
+        assert isinstance(cli.trainer.strategy, SingleDeviceStrategy)
+        assert isinstance(cli.trainer.accelerator, CPUAccelerator)
+
+
+@pytest.mark.parametrize(
+    ("arg", "match"),
+    [
+        ("--trainer.strategy=invalid_strategy", "You selected an invalid strategy name"),
+        ("--trainer.accelerator=invalid_accelerator", "You selected an invalid accelerator name"),
+    ],
+)
+def test_cli_strategy_and_accelerator_invalid_names(arg, match):
+    with pytest.raises(ValueError, match=match):
+        LightningCLI(BoringModel, BoringDataModule, run=False, save_config_callback=None, args=[arg])
