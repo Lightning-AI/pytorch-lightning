@@ -461,6 +461,23 @@ def test_setup_dataloaders_distributed_sampler_shuffle():
         assert [t[0].item() for t in iter(dataloader)] == [5, 2, 7, 1]
 
 
+def test_setup_dataloaders_distributed_sampler_torchdata_shuffle():
+    """Test that a torchdata ``StatefulDataLoader(shuffle=True)`` gets the same seeded ``DistributedSampler`` as a
+    PyTorch ``DataLoader(shuffle=True)``, instead of its own unseeded sampler wrapped in ``DistributedSamplerWrapper``
+    (#22367)."""
+    stateful_dataloader = pytest.importorskip("torchdata.stateful_dataloader")
+    fabric = Fabric(accelerator="cpu", strategy="ddp_spawn", devices=2)
+    # no fabric.launch(): pretend we are on rank 0 now
+    fabric._launched = True
+
+    dataset = TensorDataset(torch.arange(8))
+    seed_everything(1)
+    dataloader = fabric.setup_dataloaders(stateful_dataloader.StatefulDataLoader(dataset, shuffle=True))
+    assert isinstance(dataloader.batch_sampler.sampler, DistributedSampler)
+    # same order as `DataLoader(dataset, shuffle=True)` in `test_setup_dataloaders_distributed_sampler_shuffle`
+    assert [t[0].item() for t in iter(dataloader)] == [5, 2, 7, 1]
+
+
 @pytest.mark.parametrize("shuffle", [True, False])
 @pytest.mark.parametrize("batch_size", [1, 2, 3])
 def test_setup_dataloaders_distributed_sampler_parity(shuffle, batch_size):

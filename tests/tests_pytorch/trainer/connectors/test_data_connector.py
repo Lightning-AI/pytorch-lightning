@@ -11,12 +11,15 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import sys
+import types
 from collections.abc import Sized
 from re import escape
 from unittest import mock
 from unittest.mock import Mock
 
 import pytest
+import torch
 from lightning_utilities.test.warning import no_warning_call
 from torch import Tensor
 from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, Sampler, SequentialSampler
@@ -597,6 +600,32 @@ def test_eval_shuffle_with_distributed_sampler_replacement(shuffle):
     trainer._data_connector.attach_data(model)
     trainer.fit_loop.epoch_loop.val_loop.setup_data()
     assert trainer.val_dataloaders.sampler.shuffle == shuffle
+
+
+def test_torchdata_random_sampler_replaced_with_distributed_sampler(monkeypatch):
+    """Test that torchdata's stateful ``RandomSampler``, which is not a subclass of PyTorch's, gets replaced with a
+    seeded, shuffling ``DistributedSampler`` instead of being wrapped in ``DistributedSamplerWrapper`` (#22367)."""
+
+    class TorchdataRandomSampler(Sampler):
+        def __init__(self, data_source):
+            self.data_source = data_source
+
+        def __iter__(self):
+            return iter(torch.randperm(len(self.data_source)).tolist())
+
+        def __len__(self):
+            return len(self.data_source)
+
+    torchdata_sampler_module = types.ModuleType("torchdata.stateful_dataloader.sampler")
+    torchdata_sampler_module.RandomSampler = TorchdataRandomSampler
+    monkeypatch.setitem(sys.modules, "torchdata.stateful_dataloader.sampler", torchdata_sampler_module)
+
+    trainer = Trainer(accelerator="cpu", devices=2, strategy="ddp")
+    dataset = RandomDataset(32, 64)
+    dataloader = DataLoader(dataset, sampler=TorchdataRandomSampler(dataset))
+    result = trainer._data_connector._prepare_dataloader(dataloader, shuffle=True, mode=RunningStage.TRAINING)
+    assert type(result.sampler) is DistributedSampler
+    assert result.sampler.shuffle
 
 
 def test_error_raised_with_insufficient_float_limit_train_dataloader():

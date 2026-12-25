@@ -1,6 +1,8 @@
 import contextlib
 import os
 import random
+import sys
+import types
 from unittest import mock
 from unittest.mock import Mock
 
@@ -9,12 +11,13 @@ import pytest
 import torch
 from lightning_utilities.test.warning import no_warning_call
 from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler
+from torch.utils.data import BatchSampler, DataLoader, RandomSampler, Sampler, SequentialSampler
 
 import lightning.fabric
 from lightning.fabric.utilities.data import (
     AttributeDict,
     _get_dataloader_init_args_and_kwargs,
+    _is_random_sampler,
     _replace_dunder_methods,
     _replace_value_in_saved_args,
     _set_sampler_epoch,
@@ -718,3 +721,31 @@ def test_update_dataloader_positional_arguments():
     updated = _update_dataloader(dataloader, dataloader.sampler)
     assert isinstance(updated, DataLoader)
     assert updated.batch_size == 2
+
+
+def test_is_random_sampler(monkeypatch):
+    """Test that torchdata's stateful ``RandomSampler``, which is not a subclass of PyTorch's, counts as a random
+    sampler (#22367)."""
+    dataset = range(10)
+    assert _is_random_sampler(RandomSampler(dataset))
+    assert not _is_random_sampler(SequentialSampler(dataset))
+    assert not _is_random_sampler(None)
+
+    class TorchdataRandomSampler(Sampler):
+        def __init__(self, data_source):
+            self.data_source = data_source
+
+        def __iter__(self):
+            return iter(torch.randperm(len(self.data_source)).tolist())
+
+        def __len__(self):
+            return len(self.data_source)
+
+    # without torchdata imported, an unrelated sampler class is not mistaken for it
+    monkeypatch.delitem(sys.modules, "torchdata.stateful_dataloader.sampler", raising=False)
+    assert not _is_random_sampler(TorchdataRandomSampler(dataset))
+
+    torchdata_sampler_module = types.ModuleType("torchdata.stateful_dataloader.sampler")
+    torchdata_sampler_module.RandomSampler = TorchdataRandomSampler
+    monkeypatch.setitem(sys.modules, "torchdata.stateful_dataloader.sampler", torchdata_sampler_module)
+    assert _is_random_sampler(TorchdataRandomSampler(dataset))
