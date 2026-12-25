@@ -128,6 +128,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed the first epoch of a resumed run drawing its indices with sampler epoch 0 instead of the restored epoch when the `DataLoader` uses worker processes, by setting the sampler epoch before the training iterator is created ([#21979](https://github.com/Lightning-AI/pytorch-lightning/pull/21979))
 
+- Fixed `OnExceptionCheckpoint` overwriting a resumable checkpoint with the un-restored state (global step 0) when a restarted `fit()` failed before the checkpoint was restored, which made the next restart silently train from step 0 ([#22319](https://github.com/Lightning-AI/pytorch-lightning/issues/22319))
+
 ---
 
 ## [2.6.6] - 2026-09-10
