@@ -110,6 +110,12 @@ class _DeviceDtypeModuleMixin(Module):
         _update_properties(self, dtype=torch.half)
         return super().half()
 
+    @override
+    def bfloat16(self) -> Self:
+        """See :meth:`torch.nn.Module.bfloat16`."""
+        _update_properties(self, dtype=torch.bfloat16)
+        return super().bfloat16()
+
 
 def _update_properties(
     root: torch.nn.Module, device: Optional[torch.device] = None, dtype: Optional[Union[str, torch.dtype]] = None
