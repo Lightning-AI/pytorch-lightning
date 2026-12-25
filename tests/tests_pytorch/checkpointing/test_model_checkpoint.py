@@ -850,6 +850,44 @@ def test_model_checkpoint_on_exception_run_condition_on_train_batch_start(tmp_pa
     assert os.path.isfile(tmp_path / "already_saved.ckpt")
 
 
+def test_model_checkpoint_on_exception_does_not_overwrite_existing_checkpoint(tmp_path):
+    """Test that the checkpoint saved on exception does not overwrite an existing checkpoint with the same name."""
+
+    class TroubledModel(BoringModel):
+        def training_step(self, batch, batch_idx):
+            if batch_idx == 3:
+                raise RuntimeError("Trouble!")
+            return super().training_step(batch, batch_idx)
+
+        def validation_step(self, batch, batch_idx):
+            self.log("val_loss", 1.0)
+
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path, monitor="val_loss", filename="{epoch}-{val_loss:.2f}", save_on_exception=True
+    )
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        callbacks=[checkpoint_callback],
+        limit_train_batches=4,
+        limit_val_batches=1,
+        val_check_interval=2,
+        num_sanity_val_steps=0,
+        max_epochs=1,
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+
+    with pytest.raises(RuntimeError, match="Trouble!"):
+        trainer.fit(TroubledModel())
+
+    assert set(os.listdir(tmp_path)) == {"epoch=0-val_loss=1.00.ckpt", "epoch=0-val_loss=1.00-v1.ckpt"}
+    best_checkpoint = torch.load(checkpoint_callback.best_model_path, weights_only=False)
+    assert best_checkpoint["global_step"] == 2
+    exception_checkpoint = torch.load(tmp_path / "epoch=0-val_loss=1.00-v1.ckpt", weights_only=False)
+    assert exception_checkpoint["global_step"] == 3
+
+
 class TroubledModelInTrainingStep(BoringModel):
     def training_step(self, batch, batch_idx):
         if batch_idx == 1:
