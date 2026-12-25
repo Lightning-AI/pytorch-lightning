@@ -14,6 +14,7 @@
 import warnings
 from collections.abc import Generator
 from contextlib import AbstractContextManager, ExitStack, nullcontext
+from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
 from typing import (
@@ -26,6 +27,7 @@ from typing import (
 )
 
 import torch
+from lightning_utilities.core.apply_func import apply_to_collection
 from lightning_utilities.core.imports import RequirementCache
 from lightning_utilities.core.rank_zero import rank_zero_only as utils_rank_zero_only
 from torch import Tensor
@@ -68,7 +70,7 @@ from lightning.fabric.utilities.distributed import (
 )
 from lightning.fabric.utilities.distributed import group as _group
 from lightning.fabric.utilities.init import _has_meta_device_parameters_or_buffers
-from lightning.fabric.utilities.load import _METADATA_FILENAME, _lazy_load, _materialize_tensors, _move_state_into
+from lightning.fabric.utilities.load import _METADATA_FILENAME, _move_state_into
 from lightning.fabric.utilities.rank_zero import rank_zero_deprecation, rank_zero_only, rank_zero_warn
 from lightning.fabric.utilities.seed import reset_seed
 from lightning.fabric.utilities.types import _PATH, _Stateful
@@ -556,7 +558,9 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
         if isinstance(state, Module):
             from lightning.fabric.strategies.model_parallel import _load_raw_module_state_from_path
 
-            _load_raw_module_state_from_path(path, module=state, world_size=self.world_size, strict=strict)
+            _load_raw_module_state_from_path(
+                path, module=state, world_size=self.world_size, strict=strict, weights_only=weights_only
+            )
             return {}
 
         if isinstance(state, Optimizer):
@@ -626,11 +630,13 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
             return metadata
 
         if _is_full_checkpoint(path):
-            checkpoint = (
-                _lazy_load(path)
-                if _is_local_file_protocol(str(path))
-                else _load(path, weights_only=False if weights_only is None else weights_only)
-            )
+            weights_only = False if weights_only is None else weights_only
+            is_local = _is_local_file_protocol(str(path))
+            if is_local:
+                # Use `mmap` to avoid storing a copy of the full checkpoint per rank
+                checkpoint = torch.load(path, mmap=True, map_location="cpu", weights_only=weights_only)
+            else:
+                checkpoint = _load(path, weights_only=weights_only)
 
             from lightning.fabric.strategies.model_parallel import (
                 _load_raw_module_state,
@@ -642,9 +648,9 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
             if isinstance(state, Module):
                 return {}
 
-            # Materialize lazy tensors if there are any left in the checkpoint
-            # The `torch.Optimizer.load_state_dict` method can't load lazy tensors because of deepcopy pickle issues
-            checkpoint = _materialize_tensors(checkpoint)
+            if is_local:
+                # Copy the remaining tensors out of the memory-mapped file so the returned state doesn't keep it open
+                checkpoint = apply_to_collection(checkpoint, Tensor, deepcopy)
 
             # Load optimizer states
             for optim_key, optim in optimizers.items():
