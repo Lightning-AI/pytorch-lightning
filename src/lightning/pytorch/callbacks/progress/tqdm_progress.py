@@ -440,6 +440,9 @@ class TQDMProgressBar(ProgressBar):
 
     @staticmethod
     def _resolve_refresh_rate(refresh_rate: int) -> int:
+        if refresh_rate == 0:
+            # `refresh_rate=0` disables the progress bar, environment-based overrides must not re-enable it
+            return 0
         if os.getenv("COLAB_GPU") and refresh_rate == 1:
             # smaller refresh rate on colab causes crashes, choose a higher value
             rank_zero_debug("Using a higher refresh rate on Colab. Setting it to `20`")
