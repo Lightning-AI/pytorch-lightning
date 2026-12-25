@@ -114,6 +114,9 @@ class DeepSpeedPrecision(Precision):
                 " the backward logic internally."
             )
         deepspeed_engine: deepspeed.DeepSpeedEngine = model.trainer.model
+        if model.automatic_optimization:
+            # The optimization closure already divides the loss by `accumulate_grad_batches`
+            kwargs.setdefault("scale_wrt_gas", False)
         deepspeed_engine.backward(tensor, *args, **kwargs)
 
     @override
