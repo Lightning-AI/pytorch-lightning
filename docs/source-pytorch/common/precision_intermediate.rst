@@ -144,7 +144,7 @@ the model and inputs can be kept in true full or half precision.
     trainer = Trainer(precision="transformer-engine-float16")
 
     # Customize the fp8 recipe or set a different base precision:
-    from lightning.trainer.plugins import TransformerEnginePrecision
+    from lightning.pytorch.plugins.precision import TransformerEnginePrecision
 
     recipe = {"fp8_format": "HYBRID", "amax_history_len": 16, "amax_compute_algo": "max"}
     precision = TransformerEnginePrecision(weights_dtype=torch.bfloat16, recipe=recipe)
