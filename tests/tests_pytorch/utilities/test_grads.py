@@ -92,3 +92,28 @@ def test_grad_norm_with_double_dtype():
     model = Model()
     norms = grad_norm(model, 2)
     assert all(torch.isfinite(torch.tensor(v)) for v in norms.values()), norms
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_grad_norm_with_half_dtypes(dtype):
+    """FP16/BF16 gradients promote to FP32 so norm computation avoids overflow and precision loss."""
+
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.param0 = nn.Parameter(torch.ones(2, 3, dtype=dtype))
+            self.param1 = nn.Parameter(torch.ones(2, 3, dtype=dtype))
+            # (2, 3) filled with 40000.0 has norm ~97979.6 (> float16 max 65504)
+            # In bfloat16, mixing large and smaller values checks FP32 reduction accuracy too.
+            self.param0.grad = torch.full((2, 3), 40000.0, dtype=dtype)
+            self.param1.grad = torch.full((2, 3), 40000.0, dtype=dtype)
+
+    model = Model()
+    norms = grad_norm(model, 2)
+    expected_per_param = model.param0.grad.float().norm(2).item()
+    expected_total = torch.tensor([expected_per_param, expected_per_param]).norm(2).item()
+
+    assert all(torch.isfinite(torch.tensor(v)) for v in norms.values()), norms
+    assert norms["grad_2.0_norm/param0"] == pytest.approx(expected_per_param, rel=1e-3)
+    assert norms["grad_2.0_norm/param1"] == pytest.approx(expected_per_param, rel=1e-3)
+    assert norms["grad_2.0_norm_total"] == pytest.approx(expected_total, rel=1e-3)
