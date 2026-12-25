@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `WandbLogger.experiment` raising an `ImportError` with versions of `wandb` that no longer export `RunDisabled` ([#21919](https://github.com/Lightning-AI/pytorch-lightning/pull/21919))
+- Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, and when `Trainer` restores with `FSDPStrategy`, `ModelParallelStrategy`, or `DeepSpeedStrategy` with ZeRO stage 3 and `load_full_weights=True` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
@@ -83,6 +83,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - Fixed logs being written every step when `trainer.should_stop` is set but stopping is deferred by `min_epochs` or `min_steps` ([#19990](https://github.com/Lightning-AI/pytorch-lightning/issues/19990))
 
 - Corrected the return annotation and documentation of `WandbLogger.download_artifact()` to include `None` on non-zero ranks ([#19003](https://github.com/Lightning-AI/pytorch-lightning/issues/19003))
+
+- Fixed `WandbLogger.experiment` raising an `ImportError` with versions of `wandb` that no longer export `RunDisabled` ([#21919](https://github.com/Lightning-AI/pytorch-lightning/pull/21919))
 
 - Fixed epoch-level mean metrics logged with `sync_dist=True` being inflated when ranks accumulate different total batch sizes ([#21859](https://github.com/Lightning-AI/pytorch-lightning/issues/21859))
 
