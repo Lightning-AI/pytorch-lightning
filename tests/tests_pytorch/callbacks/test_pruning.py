@@ -603,3 +603,43 @@ def test_lottery_ticket_snapshot_includes_pruned_children():
     torch.testing.assert_close(snapshot.child.weight, original)
     assert module.child.weight is masked
     assert snapshot.child.weight.data_ptr() != module.child.weight_orig.data_ptr()
+
+
+@pytest.mark.parametrize("use_global_unstructured", [False, True])
+def test_pruning_masks_restored_on_resume(tmp_path, use_global_unstructured):
+    """Resuming keeps the pruned weights pruned and ends with the same weights as an uninterrupted run."""
+
+    class AdamModel(TestModel):
+        def configure_optimizers(self):
+            return torch.optim.Adam(self.parameters(), lr=0.1)
+
+    def fit(root, ckpt_path=None):
+        seed_everything(1)
+        model = AdamModel()
+        pruning = ModelPruning(
+            "l1_unstructured",
+            # prune only the weights, so a wrong restore order would also misalign the optimizer states
+            parameter_names=["weight"],
+            amount=0.5,
+            use_global_unstructured=use_global_unstructured,
+            use_lottery_ticket_hypothesis=False,
+        )
+        trainer = Trainer(
+            default_root_dir=root,
+            accelerator="cpu",
+            devices=1,
+            max_epochs=3,
+            limit_train_batches=2,
+            limit_val_batches=0,
+            logger=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            callbacks=[pruning, ModelCheckpoint(dirpath=root, filename="{epoch}", save_top_k=-1)],
+        )
+        trainer.fit(model, ckpt_path=ckpt_path)
+        return model.state_dict()
+
+    expected = fit(tmp_path / "full")
+    resumed = fit(tmp_path / "resumed", ckpt_path=tmp_path / "full" / "epoch=1.ckpt")
+
+    torch.testing.assert_close(resumed, expected)
