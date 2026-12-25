@@ -20,6 +20,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Added `log_key_prefix` parameter to `Trainer` to control the prefix of Trainer-generated metric keys (e.g. `epoch`) ([#21782](https://github.com/Lightning-AI/pytorch-lightning/issues/21782))
 
+- Added `log_key_prefix` parameter to `WandbLogger` to control the prefix of W&B-generated metric keys (e.g. `global_step`) ([#21782](https://github.com/Lightning-AI/pytorch-lightning/issues/21782))
+
+- Added `epoch_key` parameter to `CometLogger` to control which metric key is extracted and forwarded as Comet's dedicated epoch argument ([#21782](https://github.com/Lightning-AI/pytorch-lightning/issues/21782))
+
 - Added a `PossibleUserWarning` when the number of training batches is smaller than `accumulate_grad_batches` ([#21811](https://github.com/Lightning-AI/pytorch-lightning/pull/21811))
 
 - Added support for remote storage (fsspec URLs) when saving and loading distributed checkpoints with `FSDPStrategy` ([#21775](https://github.com/Lightning-AI/pytorch-lightning/pull/21775))
@@ -27,6 +31,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - Added support for remote storage (fsspec URLs) when saving and loading distributed checkpoints with `ModelParallelStrategy` ([#21797](https://github.com/Lightning-AI/pytorch-lightning/issues/21797))
 
 ### Changed
+
+- `WandbLogger` no longer hardcodes `trainer/global_step` as the step axis key; the new default is bare `global_step`. Pass `log_key_prefix="trainer/"` to restore previous behaviour ([#21782](https://github.com/Lightning-AI/pytorch-lightning/issues/21782))
 
 - Changed the `dirpath` argument of `lightning.pytorch.profilers` profilers to accept `str | os.PathLike[str]` instead of `str | pathlib.Path` ([#21871](https://github.com/Lightning-AI/pytorch-lightning/pull/21871))
 
