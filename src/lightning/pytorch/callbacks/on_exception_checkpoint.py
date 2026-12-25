@@ -31,6 +31,9 @@ from lightning.pytorch.callbacks import Checkpoint
 class OnExceptionCheckpoint(Checkpoint):
     """Used to save a checkpoint on exception.
 
+    If this checkpoint exists when :meth:`~lightning.pytorch.trainer.trainer.Trainer.fit` is called without a
+    ``ckpt_path``, training resumes from it. The checkpoint is removed when the run ends without an exception.
+
     Args:
         dirpath: directory to save the checkpoint file.
         filename: checkpoint filename. This must not include the extension.
