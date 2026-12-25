@@ -51,17 +51,35 @@ Once the **.fit()** function has completed, you'll see an output like this:
 
 In this report we can see that the slowest function is **prepare_data**. Now you can figure out why data preparation is slowing down your training.
 
-The simple profiler measures all the standard methods used in the training loop automatically, including:
+To distinguish startup costs from time spent waiting for data, look for two actions:
 
-- on_train_epoch_start
-- on_train_epoch_end
-- on_train_batch_start
-- model_backward
-- on_after_backward
-- optimizer_step
-- on_train_batch_end
-- on_training_end
-- etc...
+- ``setup_train_dataloader`` measures iterator setup, which can include starting worker processes.
+- ``[_TrainingEpochLoop].train_dataloader_next`` measures how long the training loop waits for the next batch.
+  Workers can prefetch batches while the model runs, so this time can be short even when preprocessing is expensive.
+
+With automatic optimization, compare the **Mean duration** of the following actions to see where the training time goes:
+
+- ``[Strategy]SingleDeviceStrategy.batch_to_device`` measures transferring the batch to the device.
+- ``[Strategy]SingleDeviceStrategy.training_step`` includes the forward pass, loss calculation, and any other work in ``training_step``.
+- ``[Strategy]SingleDeviceStrategy.backward`` measures the backward pass, including the strategy's backward hooks.
+
+The strategy name in the report depends on your Trainer configuration.
+To time just the forward pass, add a named action inside your ``LightningModule``:
+
+.. code-block:: python
+
+    import torch
+
+
+    def training_step(self, batch, batch_idx):
+        x, y = batch
+        with self.trainer.profiler.profile("model_forward"):
+            prediction = self(x)
+        return torch.nn.functional.mse_loss(prediction, y)
+
+The ``model_forward`` time is already included in ``training_step``, so don't add them together.
+The simple profiler measures elapsed time on the host. For asynchronous GPU operations, use
+``Trainer(profiler="pytorch")`` to inspect device activity.
 
 ----
 
@@ -136,8 +154,8 @@ CPU metrics, you can specify ``DeviceStatsMonitor(cpu_stats=False)``.
     .. code-block:: python
 
         from lightning.pytorch import Trainer
-        from lightning.pytorch.profilers import PytorchProfiler
+        from lightning.pytorch.profilers import PyTorchProfiler
 
         trainer = Trainer(profiler="pytorch")
         # or
-        trainer = Trainer(profiler=PytorchProfiler(dirpath=".", filename="perf_logs"))
+        trainer = Trainer(profiler=PyTorchProfiler(dirpath=".", filename="perf_logs"))
