@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pytest
 import torch
 
-from lightning.pytorch.utilities.memory import recursive_detach
+from lightning.pytorch.utilities.memory import is_oom_error, is_out_of_cpu_memory, recursive_detach
 
 
 def test_recursive_detach():
@@ -29,3 +30,17 @@ def test_recursive_detach():
     assert y["foo"].device.type == "cpu"
     assert y["bar"]["baz"].device.type == "cpu"
     assert not y["bar"]["baz"].requires_grad
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "DefaultCPUAllocator: can't allocate memory: you tried to allocate 400000000000000 bytes.",
+        "DefaultCPUAllocator: not enough memory: you tried to allocate 400000000000000 bytes.",
+    ],
+)
+def test_is_out_of_cpu_memory(message):
+    """PyTorch words the CPU allocation failure differently on Windows."""
+    exception = RuntimeError(f"[enforce fail at alloc_cpu.cpp:124] . {message}")
+    assert is_out_of_cpu_memory(exception)
+    assert is_oom_error(exception)
