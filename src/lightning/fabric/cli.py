@@ -192,7 +192,7 @@ def _get_num_processes(accelerator: str, devices: str) -> int:
     if accelerator == "auto" or accelerator is None:
         accelerator = _select_auto_accelerator()
     if devices == "auto":
-        if accelerator == "cuda" or accelerator == "mps" or accelerator == "cpu":
+        if accelerator in ("cpu", "cuda", "gpu", "mps"):
             devices = "1"
         else:
             raise ValueError(f"Cannot default to '1' device for accelerator='{accelerator}'")

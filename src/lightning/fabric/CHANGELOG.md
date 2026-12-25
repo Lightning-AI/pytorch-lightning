@@ -64,6 +64,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed the `scheduler` type hint on `Fabric.setup` and `Strategy.setup_module_and_optimizers` to use the public `LRScheduler` instead of the private `_LRScheduler` ([#21934](https://github.com/Lightning-AI/pytorch-lightning/pull/21934))
 
+- Fixed `fabric run --accelerator=gpu --devices=auto` failing with `ValueError: Cannot default to '1' device for accelerator='gpu'` ([#22391](https://github.com/Lightning-AI/pytorch-lightning/issues/22391))
+
 ---
 
 ## [2.6.5] - 2026-05-27
