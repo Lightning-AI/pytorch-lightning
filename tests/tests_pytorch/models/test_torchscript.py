@@ -24,6 +24,7 @@ from lightning.fabric.utilities.imports import _IS_WINDOWS
 from lightning.fabric.utilities.rank_zero import LightningDeprecationWarning
 from lightning.pytorch.core.module import LightningModule
 from lightning.pytorch.demos.boring_classes import BoringModel
+from lightning.pytorch.utilities import AttributeDict
 from tests_pytorch.helpers.advanced_models import BasicGAN, ParityModuleRNN
 from tests_pytorch.helpers.runif import RunIf
 
@@ -161,6 +162,22 @@ def test_torchscript_properties(modelclass):
 def test_torchscript_save_load(tmp_path, modelclass):
     """Test that scripted LightningModule is correctly saved and can be loaded."""
     model = modelclass()
+    output_file = str(tmp_path / "model.pt")
+    with pytest.deprecated_call(match="has been deprecated in v2.7 and will be removed in v2.8"):
+        script = model.to_torchscript(file_path=output_file)
+    loaded_script = torch.jit.load(output_file)
+    assert torch.allclose(next(script.parameters()), next(loaded_script.parameters()))
+
+
+def test_torchscript_save_load_with_attribute_dict(tmp_path):
+    """Test that an AttributeDict attribute does not produce an unloadable scripted module."""
+
+    class AttributeDictModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.metadata = AttributeDict({"key": 1})
+
+    model = AttributeDictModel()
     output_file = str(tmp_path / "model.pt")
     with pytest.deprecated_call(match="has been deprecated in v2.7 and will be removed in v2.8"):
         script = model.to_torchscript(file_path=output_file)

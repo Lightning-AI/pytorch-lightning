@@ -219,22 +219,7 @@ def save_hyperparameters(
     obj._hparams_initial = copy.deepcopy(obj._hparams)
 
 
-class AttributeDict(_AttributeDict):
-    """Extended dictionary accessible with dot notation.
-
-    >>> ad = AttributeDict({'key1': 1, 'key2': 'abc'})
-    >>> ad.key1
-    1
-    >>> ad.update({'my-key': 3.14})
-    >>> ad.update(new_key=42)
-    >>> ad.key1 = 2
-    >>> ad
-    "key1":    2
-    "key2":    abc
-    "my-key":  3.14
-    "new_key": 42
-
-    """
+AttributeDict = _AttributeDict
 
 
 def _lightning_get_all_attr_holders(model: "pl.LightningModule", attribute: str) -> list[Any]:
