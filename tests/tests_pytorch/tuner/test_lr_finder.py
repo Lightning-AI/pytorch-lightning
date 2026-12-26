@@ -28,7 +28,7 @@ from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.callbacks.finetuning import BackboneFinetuning
 from lightning.pytorch.callbacks.lr_finder import LearningRateFinder
 from lightning.pytorch.demos.boring_classes import BoringModel
-from lightning.pytorch.tuner.lr_finder import _LRFinder
+from lightning.pytorch.tuner.lr_finder import _LRCallback, _LRFinder
 from lightning.pytorch.tuner.tuning import Tuner
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.types import STEP_OUTPUT
@@ -236,6 +236,36 @@ def test_accumulation_and_early_stopping(tmp_path):
     assert lr_finder.suggestion() != 1e-3
     assert len(lr_finder.results["lr"]) == len(lr_finder.results["loss"]) == 100
     assert lr_finder._total_batch_idx == 199
+
+
+def test_lr_finder_does_not_stop_for_improving_negative_loss(tmp_path):
+    class NegativeLossModel(BoringModel):
+        lr = 1e-3
+
+        def training_step(self, batch, batch_idx):
+            return -self.layer.weight.tanh().mean() - 1
+
+    trainer = Trainer(default_root_dir=tmp_path, logger=False, enable_checkpointing=False)
+    lr_finder = Tuner(trainer).lr_find(NegativeLossModel(), num_training=20, update_attr=False)
+
+    assert all(loss < 0 for loss in lr_finder.results["loss"])
+    assert len(lr_finder.results["loss"]) == 20
+
+
+@pytest.mark.parametrize(
+    ("best_loss", "current_loss", "should_stop"),
+    [(1.0, 4.0, False), (1.0, 4.1, True), (-1.0, -1.1, False), (-1.0, 2.0, False), (-1.0, 2.1, True)],
+)
+def test_lr_finder_divergence_threshold(best_loss, current_loss, should_stop):
+    callback = _LRCallback(num_training=20, beta=0)
+    callback.best_loss = best_loss
+    trainer = mock.Mock(accumulate_grad_batches=1, global_step=2, should_stop=False)
+    trainer.fit_loop.batch_idx = 1
+    trainer.strategy.broadcast.side_effect = lambda value: value
+
+    callback.on_train_batch_end(trainer, None, torch.tensor(current_loss), None, 1)
+
+    assert trainer.should_stop is should_stop
 
 
 def test_suggestion_parameters_work(tmp_path):
