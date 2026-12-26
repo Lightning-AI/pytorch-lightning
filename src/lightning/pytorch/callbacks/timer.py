@@ -114,6 +114,7 @@ class Timer(Callback):
         self._start_time: dict[RunningStage, Optional[float]] = dict.fromkeys(RunningStage)
         self._end_time: dict[RunningStage, Optional[float]] = dict.fromkeys(RunningStage)
         self._offset = 0
+        self._offsets: dict[RunningStage, float] = dict.fromkeys(RunningStage, 0.0)
 
     def start_time(self, stage: str = RunningStage.TRAINING) -> Optional[float]:
         """Return the start time of a particular stage (in seconds)"""
@@ -129,7 +130,7 @@ class Timer(Callback):
         """Return the time elapsed for a particular stage (in seconds)"""
         start = self.start_time(stage)
         end = self.end_time(stage)
-        offset = self._offset if stage == RunningStage.TRAINING else 0
+        offset = self._offsets[RunningStage(stage)]
         if start is None:
             return offset
         if end is None:
@@ -193,7 +194,8 @@ class Timer(Callback):
     @override
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         time_elapsed = state_dict.get("time_elapsed", {})
-        self._offset = time_elapsed.get(RunningStage.TRAINING.value, 0)
+        self._offsets = {stage: time_elapsed.get(stage.value, 0) for stage in RunningStage}
+        self._offset = self._offsets[RunningStage.TRAINING]
 
     def _check_time_remaining(self, trainer: "pl.Trainer") -> None:
         assert self._duration is not None

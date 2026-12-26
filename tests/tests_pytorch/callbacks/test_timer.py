@@ -189,3 +189,27 @@ def test_timer_track_stages(tmp_path):
     assert timer.time_elapsed("test") == 0
     trainer.test(model)
     assert timer.time_elapsed("test") > 0
+
+
+def test_timer_state_dict_round_trip_all_stages():
+    """`load_state_dict` restores the elapsed time saved for every stage, not only training."""
+    timer = Timer()
+    timer.load_state_dict(
+        {"time_elapsed": {"train": 10.0, "sanity_check": 1.0, "validate": 3.0, "test": 2.0, "predict": 4.0}}
+    )
+    assert timer.time_elapsed("train") == 10.0
+    assert timer.time_elapsed("sanity_check") == 1.0
+    assert timer.time_elapsed("validate") == 3.0
+    assert timer.time_elapsed("test") == 2.0
+    assert timer.time_elapsed("predict") == 4.0
+    assert timer.state_dict() == {
+        "time_elapsed": {"train": 10.0, "sanity_check": 1.0, "validate": 3.0, "test": 2.0, "predict": 4.0}
+    }
+
+    # checkpoints with stages missing still load, with the missing stages at zero
+    timer = Timer()
+    timer.load_state_dict({"time_elapsed": {"train": 5.0}})
+    assert timer.time_elapsed("train") == 5.0
+    assert timer.time_elapsed("validate") == 0
+    timer.load_state_dict({})
+    assert timer.time_elapsed("train") == 0
