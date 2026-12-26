@@ -6,6 +6,7 @@ import signal
 import time
 from collections.abc import Iterable, Iterator, Sized
 from contextlib import nullcontext
+from copy import copy
 from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Union
@@ -13,11 +14,11 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 import torch
 import torch.nn.functional as F
 from torch import Tensor
-from torch.utils.data import Dataset, DistributedSampler, Sampler
+from torch.utils.data import DataLoader, Dataset, DistributedSampler, RandomSampler, Sampler, SequentialSampler
 from typing_extensions import Self, TypeGuard, override
 
 from lightning.fabric.utilities.cloud_io import _is_local_file_protocol
-from lightning.fabric.utilities.data import _num_cpus_available
+from lightning.fabric.utilities.data import _num_cpus_available, sized_len
 from lightning.fabric.utilities.rank_zero import rank_zero_info
 from lightning.fabric.utilities.types import _PATH, ReduceOp
 
@@ -378,6 +379,34 @@ class DistributedSamplerWrapper(DistributedSampler):
         original_sampler = self.dataset._sampler
         if hasattr(original_sampler, "set_epoch") and callable(original_sampler.set_epoch):
             original_sampler.set_epoch(epoch)
+
+
+class _DistributedRandomSampler(DistributedSamplerWrapper):
+    """Shard the draws of a configured RandomSampler without shuffling them again."""
+
+    def __init__(self, sampler: RandomSampler, **kwargs: Any) -> None:
+        kwargs["shuffle"] = False
+        self._use_epoch_seed = sampler.generator is None
+        super().__init__(copy(sampler), **kwargs)
+
+    @override
+    def __iter__(self) -> Iterator:
+        if self._use_epoch_seed:
+            # All ranks need the same draws even if their global RNG states differ.
+            self.dataset._sampler.generator = torch.Generator().manual_seed(self.seed + self.epoch)
+        return super().__iter__()
+
+
+def _create_distributed_sampler(dataloader: DataLoader, **kwargs: Any) -> DistributedSampler:
+    sampler = dataloader.sampler
+    if type(sampler) is RandomSampler:
+        # A plain DistributedSampler can only reproduce a full permutation of the loader's dataset.
+        size = len(sampler.data_source)
+        if sampler.replacement or sampler.num_samples != size or size != sized_len(dataloader.dataset):
+            return _DistributedRandomSampler(sampler, **kwargs)
+    if isinstance(sampler, (RandomSampler, SequentialSampler)):
+        return DistributedSampler(dataloader.dataset, **kwargs)
+    return DistributedSamplerWrapper(sampler, **kwargs)
 
 
 def _suggested_max_num_threads(num_processes: int = 1) -> int:
