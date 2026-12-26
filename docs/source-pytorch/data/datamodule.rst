@@ -126,6 +126,7 @@ Here's a more realistic, complex DataModule that shows how much more reusable th
 .. code-block:: python
 
     import lightning as L
+    import torch
     from torch.utils.data import random_split, DataLoader
 
     # Note - you must have torchvision installed for this example
@@ -229,6 +230,7 @@ There are also data operations you might want to perform on every GPU. Use :meth
 .. code-block:: python
 
     import lightning as L
+    import torch
 
 
     class MNISTDataModule(L.LightningDataModule):
