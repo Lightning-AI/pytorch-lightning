@@ -21,7 +21,7 @@ from torch.nn import Module
 from typing_extensions import get_args, override
 
 import lightning.pytorch as pl
-from lightning.fabric.plugins.precision.amp import _optimizer_handles_unscaling
+from lightning.fabric.plugins.precision.amp import _builtin_fused_amp_optimizer, _optimizer_handles_unscaling
 from lightning.fabric.plugins.precision.fsdp import _PRECISION_INPUT
 from lightning.fabric.plugins.precision.utils import _convert_fp_tensor, _DtypeContextManager
 from lightning.fabric.utilities import rank_zero_warn
@@ -158,9 +158,9 @@ class FSDPPrecision(Precision):
             return super().optimizer_step(optimizer, model=model, closure=closure, **kwargs)
         closure_result = closure()
 
-        if not _optimizer_handles_unscaling(optimizer):
+        if not _optimizer_handles_unscaling(optimizer) or _builtin_fused_amp_optimizer(optimizer):
             # Unscaling needs to be performed here in case we are going to apply gradient clipping.
-            # Optimizers that perform unscaling in their `.step()` method are not supported (e.g., fused Adam).
+            # Built-in fused optimizers accept this and then read ``found_inf`` in ``step``.
             # Note: `unscale` happens after the closure is executed, but before the `on_before_optimizer_step` hook.
             self.scaler.unscale_(optimizer)  # type: ignore[arg-type]
 

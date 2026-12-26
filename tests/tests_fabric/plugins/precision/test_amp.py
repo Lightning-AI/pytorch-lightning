@@ -104,3 +104,23 @@ def test_amp_precision_parameter_validation():
         match=re.escape("Passed `MixedPrecision(precision='bf16')`. Precision must be '16-mixed' or 'bf16-mixed'"),
     ):
         MixedPrecision("bf16", "cpu")
+
+
+def test_unscale_gradients_accepts_a_wrapped_builtin_fused_optimizer():
+    from torch import nn
+
+    from lightning.fabric.wrappers import _FabricOptimizer
+
+    layer = nn.Linear(4, 1)
+    optimizer = torch.optim.AdamW(layer.parameters(), lr=0.1, fused=True)
+    wrapped = _FabricOptimizer(optimizer, strategy=Mock())
+    precision = MixedPrecision(
+        precision="16-mixed",
+        device="cpu",
+        scaler=torch.amp.GradScaler(device="cpu", init_scale=16.0),
+    )
+    loss = precision.scaler.scale(layer(torch.ones(2, 4)).sum())
+    loss.backward()
+    before = layer.weight.grad.detach().clone()
+    precision.unscale_gradients(wrapped)
+    torch.testing.assert_close(layer.weight.grad, before / 16.0)
