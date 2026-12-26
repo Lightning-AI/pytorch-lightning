@@ -15,6 +15,7 @@ import os
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Optional
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -23,7 +24,7 @@ from torch.optim.swa_utils import get_swa_avg_fn
 from torch.utils.data import DataLoader, Dataset
 
 from lightning.pytorch import LightningModule, Trainer
-from lightning.pytorch.callbacks import EMAWeightAveraging, WeightAveraging
+from lightning.pytorch.callbacks import EMAWeightAveraging, ModelCheckpoint, WeightAveraging
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset, RandomIterableDataset
 from lightning.pytorch.plugins.precision import MixedPrecision
 from tests_pytorch.helpers.runif import RunIf
@@ -590,3 +591,54 @@ def test_ema_does_not_update_on_grad_scaler_skip(tmp_path, device, fused):
     assert callback.latest_update_step == [0, 2]
     assert any(not torch.equal(actual, initial) for actual, initial in zip(callback.model_params[1], initial_params))
     assert any(not torch.equal(actual, initial) for actual, initial in zip(callback.ema_params[1], initial_params))
+
+
+def test_checkpoint_before_first_update_contains_current_weights():
+    """Before the first update, a checkpoint contains the current weights and not the copy that ``setup()`` made."""
+    trainer = Mock(current_epoch=0)
+    model = BoringModel()
+    callback = EMAWeightAveraging(update_starting_at_step=1000)
+    callback.setup(trainer, model, "fit")
+    with torch.no_grad():
+        model.layer.weight.add_(1)
+    current = model.layer.weight.detach().clone()
+
+    checkpoint = {"state_dict": model.state_dict()}
+    callback.on_save_checkpoint(trainer, model, checkpoint)
+    torch.testing.assert_close(checkpoint["state_dict"]["layer.weight"], current)
+    torch.testing.assert_close(checkpoint["current_model_state"]["layer.weight"], current)
+    assert checkpoint["averaging_state"]["n_averaged"] == 0
+
+
+def test_weight_averaging_never_updated_keeps_trained_weights(tmp_path):
+    """If the average model was never updated, the model keeps the trained weights after the training, and the
+    checkpoints contain them."""
+    model = TestModel(batch_norm=False)
+    initial_weight = model.layer[0].weight.detach().clone()
+    callback = EMAWeightAveraging(update_starting_at_step=1000)
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, filename="{epoch}", save_top_k=-1, save_last=True)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        max_epochs=2,
+        limit_train_batches=4,
+        limit_val_batches=1,
+        callbacks=[callback, checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        num_sanity_val_steps=0,
+    )
+    trainer.fit(model, DataLoader(RandomDataset(32, 32), batch_size=4))
+
+    assert callback._average_model.n_averaged == 0
+    trained_weight = model.layer[0].weight.detach().clone()
+    assert not torch.equal(trained_weight, initial_weight)
+    for name in ("epoch=1.ckpt", "last.ckpt"):
+        saved = torch.load(tmp_path / name, weights_only=True)
+        torch.testing.assert_close(saved["state_dict"]["layer.0.weight"], trained_weight)
+        torch.testing.assert_close(saved["current_model_state"]["layer.0.weight"], trained_weight)
+
+    # Validating after the training uses the trained weights as well.
+    trainer.validate(model, DataLoader(RandomDataset(32, 32), batch_size=4))
+    torch.testing.assert_close(model.layer[0].weight, trained_weight)
