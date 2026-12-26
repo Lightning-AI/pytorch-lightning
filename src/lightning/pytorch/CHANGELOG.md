@@ -38,13 +38,15 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `ModelCheckpoint(monitor=None, save_top_k=-1)` silently overwriting a previous checkpoint instead of adding a version suffix when the new checkpoint resolves to the same filename ([#22335](https://github.com/Lightning-AI/pytorch-lightning/issues/22335))
+- Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, and when `Trainer` restores with `FSDPStrategy`, `ModelParallelStrategy`, or `DeepSpeedStrategy` with ZeRO stage 3 and `load_full_weights=True` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
 - Fixed `WeightAveraging` losing the non-averaged training weights in checkpoints saved at or after normal training completion ([#22156](https://github.com/Lightning-AI/pytorch-lightning/pull/22156))
 
 - Fixed `ModelCheckpoint` manual-optimization pre-step state restoration to support whole-module state dicts, current `batch_idx` lookup across epochs, and cached warnings ([#21842](https://github.com/Lightning-AI/pytorch-lightning/issues/21842))
+
+- Fixed `ModelCheckpoint(monitor=None, save_top_k=-1)` silently overwriting a previous checkpoint instead of adding a version suffix when the new checkpoint resolves to the same filename ([#22335](https://github.com/Lightning-AI/pytorch-lightning/issues/22335))
 
 - Fixed `ModelCheckpoint(save_last=True)` no longer updating `last.ckpt` at epoch end when the monitored metric does not reach the top k, a regression in 2.6.0 that made resuming from `ckpt_path="last"` lose progress ([#22060](https://github.com/Lightning-AI/pytorch-lightning/pull/22060))
 
