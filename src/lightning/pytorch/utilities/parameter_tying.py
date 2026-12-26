@@ -18,7 +18,7 @@ Reference:
 
 """
 
-from typing import Optional
+from typing import Any, Optional
 
 from torch import nn
 
@@ -28,21 +28,49 @@ def find_shared_parameters(module: nn.Module) -> list[str]:
     return _find_shared_parameters(module)
 
 
-def _find_shared_parameters(module: nn.Module, tied_parameters: Optional[dict] = None, prefix: str = "") -> list[str]:
-    if tied_parameters is None:
-        tied_parameters = {}
+def _collect_shared_parameters(module: nn.Module, seen: dict[Any, Any], prefix: str) -> bool:
+    has_shared = False
+    dot_prefix = f"{prefix}." if prefix else ""
     for name, param in module._parameters.items():
-        param_prefix = prefix + ("." if prefix else "") + name
         if param is None:
             continue
-        if param not in tied_parameters:
-            tied_parameters[param] = []
-        tied_parameters[param].append(param_prefix)
-    for name, m in module._modules.items():
-        if m is None:
+        param_path = dot_prefix + name
+        existing = seen.get(param)
+        if existing is None:
+            seen[param] = param_path
+        elif type(existing) is list:
+            existing.append(param_path)
+        else:
+            seen[param] = [existing, param_path]
+            has_shared = True
+    for name, submodule in module._modules.items():
+        if submodule is not None and _collect_shared_parameters(submodule, seen, dot_prefix + name):
+            has_shared = True
+    return has_shared
+
+
+def _collect_tied_parameters(module: nn.Module, tied_parameters: dict[Any, list[str]], prefix: str) -> None:
+    dot_prefix = f"{prefix}." if prefix else ""
+    for name, param in module._parameters.items():
+        if param is None:
             continue
-        submodule_prefix = prefix + ("." if prefix else "") + name
-        _find_shared_parameters(m, tied_parameters, submodule_prefix)
+        param_prefix = dot_prefix + name
+        if param not in tied_parameters:
+            tied_parameters[param] = [param_prefix]
+        else:
+            tied_parameters[param].append(param_prefix)
+    for name, submodule in module._modules.items():
+        if submodule is not None:
+            _collect_tied_parameters(submodule, tied_parameters, dot_prefix + name)
+
+
+def _find_shared_parameters(module: nn.Module, tied_parameters: Optional[dict] = None, prefix: str = "") -> list[str]:
+    if tied_parameters is None:
+        seen: dict[Any, Any] = {}
+        if not _collect_shared_parameters(module, seen, prefix):
+            return []
+        return [paths for paths in seen.values() if type(paths) is not str]
+    _collect_tied_parameters(module, tied_parameters, prefix)
     return [x for x in tied_parameters.values() if len(x) > 1]
 
 
