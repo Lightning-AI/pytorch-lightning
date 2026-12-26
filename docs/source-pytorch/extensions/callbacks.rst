@@ -70,6 +70,7 @@ Lightning has a few built-in callbacks.
     Callback
     DeviceStatsMonitor
     EarlyStopping
+    EMAWeightAveraging
     GradientAccumulationScheduler
     LambdaCallback
     LearningRateFinder

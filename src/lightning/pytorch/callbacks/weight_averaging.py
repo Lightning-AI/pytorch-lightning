@@ -17,10 +17,12 @@ Weight Averaging Callback
 """
 
 import itertools
+import math
 from copy import deepcopy
 from typing import Any, Optional, Union
 
 import torch
+from torch import Tensor
 from torch.optim.swa_utils import AveragedModel, get_ema_avg_fn
 from typing_extensions import override
 
@@ -378,8 +380,52 @@ class WeightAveraging(Callback):
             current_param.data.copy_(average_param.data)
 
 
+class _EMAWarmupAverage:
+    """An EMA averaging function for :class:`AveragedModel` with a decay that ramps up during the first updates.
+
+    Update number ``n`` of the average uses the decay ``decay * (1 - exp(-n / tau))``. The object can be pickled, which
+    the strategies that spawn processes require.
+
+    Args:
+        decay: The decay that the ramp approaches.
+        tau: The time constant of the ramp, in updates.
+
+    """
+
+    def __init__(self, decay: float, tau: float) -> None:
+        self.decay = decay
+        self.tau = tau
+
+    def __call__(self, ema_param: Tensor, current_param: Tensor, num_averaged: Union[Tensor, int]) -> Tensor:
+        # AveragedModel copies the weights in the first update and passes the number of updates so far, so this is
+        # update number num_averaged + 1.
+        decay = self.decay * -math.expm1(-(int(num_averaged) + 1) / self.tau)
+        # With a decay of exactly one or zero, one term of the weighted sum is multiplied by zero, which is NaN for an
+        # infinite value.
+        if decay >= 1:
+            return ema_param
+        if decay <= 0:
+            return current_param
+        return decay * ema_param + (1 - decay) * current_param
+
+
 class EMAWeightAveraging(WeightAveraging):
-    """Exponential Moving Average (EMA) Weight Averaging callback."""
+    """Exponential Moving Average (EMA) Weight Averaging callback.
+
+    Args:
+        device: The device on which the average model is stored. By default, the device of the original model.
+        use_buffers: If ``False``, the buffers of the model will not be averaged.
+        decay: The decay of the moving average, between 0 and 1.
+        update_every_n_steps: Update the average after every ``n`` optimizer steps. ``0`` disables the updates after
+            optimizer steps.
+        update_starting_at_step: The first optimizer step after which the average is updated.
+        update_starting_at_epoch: The first epoch after which the average is updated at the end of every epoch.
+        decay_warmup_tau: If set, the decay ramps up during the first updates: update number ``n`` uses the decay
+            ``decay * (1 - exp(-n / decay_warmup_tau))``. The average then follows the weights closely at the start
+            of the training, instead of staying near the initial weights. By default, the decay is constant.
+        kwargs: Additional keyword arguments to be passed to the :class:`AveragedModel` constructor.
+
+    """
 
     def __init__(
         self,
@@ -389,13 +435,20 @@ class EMAWeightAveraging(WeightAveraging):
         update_every_n_steps: int = 1,
         update_starting_at_step: Optional[int] = None,
         update_starting_at_epoch: Optional[int] = None,
+        decay_warmup_tau: Optional[float] = None,
         **kwargs: Any,
     ):
+        # Also validates the decay.
+        avg_fn = get_ema_avg_fn(decay=decay)
+        if decay_warmup_tau is not None:
+            if not decay_warmup_tau > 0:
+                raise ValueError(f"`decay_warmup_tau` must be positive, but got {decay_warmup_tau}.")
+            avg_fn = _EMAWarmupAverage(decay, decay_warmup_tau)
         super().__init__(
             device=device,
             use_buffers=use_buffers,
             **kwargs,
-            avg_fn=get_ema_avg_fn(decay=decay),
+            avg_fn=avg_fn,
         )
 
         self.update_every_n_steps = update_every_n_steps
