@@ -124,7 +124,7 @@ class _FabricModule(_DeviceDtypeModuleMixin):
 
     @property
     def module(self) -> nn.Module:
-        return self._original_module or self._forward_module
+        return self._original_module
 
     @override
     def forward(self, *args: Any, **kwargs: Any) -> Any:
@@ -293,6 +293,31 @@ class _FabricModule(_DeviceDtypeModuleMixin):
 
         if fabric_has_attr:
             super().__setattr__(name, value)
+
+
+class _FabricContainerModule(_FabricModule):
+    """Delegate container access to the original module, not the strategy's forward wrapper."""
+
+    _original_module: Union[nn.Sequential, nn.ModuleList, nn.ModuleDict]
+
+    def __getitem__(self, key: Any) -> nn.Module:
+        return self._original_module[key]
+
+    def __iter__(self) -> Iterator[Union[nn.Module, str]]:
+        return iter(self._original_module)
+
+    def __len__(self) -> int:
+        return len(self._original_module)
+
+    def __contains__(self, item: Any) -> bool:
+        return item in self._original_module
+
+
+def _wrap_module(forward_module: nn.Module, strategy: Strategy, original_module: nn.Module) -> _FabricModule:
+    # Python looks up special methods on the type. Keep non-container modules non-iterable.
+    if isinstance(original_module, (nn.Sequential, nn.ModuleList, nn.ModuleDict)):
+        return _FabricContainerModule(forward_module, strategy, original_module)
+    return _FabricModule(forward_module, strategy, original_module)
 
 
 class _FabricDataLoader:
