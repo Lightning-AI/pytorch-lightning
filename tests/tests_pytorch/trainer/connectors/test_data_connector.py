@@ -18,8 +18,8 @@ from unittest.mock import Mock
 
 import pytest
 from lightning_utilities.test.warning import no_warning_call
-from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, Sampler, SequentialSampler
+from torch import Generator, Tensor
+from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, RandomSampler, Sampler, SequentialSampler
 
 import lightning.fabric
 from lightning.fabric.utilities.distributed import DistributedSamplerWrapper
@@ -581,6 +581,20 @@ def test_eval_distributed_sampler_warning(devices, warn_context):
     trainer.state.fn = TrainerFn.TESTING
     with warn_context(PossibleUserWarning, match="multi-device settings use `DistributedSampler`"):
         trainer.test_loop.setup_data()
+
+
+def test_distributed_random_sampler_draws():
+    """The Trainer must preserve a user-supplied generator and the configured number of draws."""
+    trainer = Trainer(accelerator="cpu", devices=2, strategy="ddp")
+    data = range(12)
+    sampler = RandomSampler(data, replacement=True, num_samples=20, generator=Generator().manual_seed(7))
+    loader = trainer._data_connector._prepare_dataloader(
+        DataLoader(data, sampler=sampler), shuffle=True, mode=RunningStage.TRAINING
+    )
+    reference = RandomSampler(data, replacement=True, num_samples=20, generator=Generator().manual_seed(7))
+    for epoch in (0, 1):
+        loader.sampler.set_epoch(epoch)
+        assert list(loader.sampler) == list(reference)[::2]
 
 
 @pytest.mark.parametrize("shuffle", [True, False])

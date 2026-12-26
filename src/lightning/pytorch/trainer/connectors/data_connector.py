@@ -18,7 +18,7 @@ from datetime import timedelta
 from typing import Any, Optional, Union
 
 import torch.multiprocessing as mp
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler, Sampler, SequentialSampler
+from torch.utils.data import BatchSampler, DataLoader, Sampler, SequentialSampler
 from torch.utils.data.distributed import DistributedSampler
 
 import lightning.pytorch as pl
@@ -29,7 +29,7 @@ from lightning.fabric.utilities.data import (
     has_iterable_dataset,
     suggested_max_num_workers,
 )
-from lightning.fabric.utilities.distributed import DistributedSamplerWrapper, _InfiniteBarrier
+from lightning.fabric.utilities.distributed import _create_distributed_sampler, _InfiniteBarrier
 from lightning.pytorch.overrides.distributed import UnrepeatedDistributedSamplerWrapper
 from lightning.pytorch.trainer import call
 from lightning.pytorch.trainer.states import RunningStage, TrainerFn
@@ -239,9 +239,7 @@ def _get_distributed_sampler(
     kwargs.setdefault("seed", int(os.getenv("PL_GLOBAL_SEED", 0)))
     if mode == RunningStage.PREDICTING:
         return UnrepeatedDistributedSamplerWrapper(dataloader.sampler, **kwargs)
-    if isinstance(dataloader.sampler, (RandomSampler, SequentialSampler)):
-        return DistributedSampler(dataloader.dataset, **kwargs)
-    return DistributedSamplerWrapper(dataloader.sampler, **kwargs)
+    return _create_distributed_sampler(dataloader, **kwargs)
 
 
 def _resolve_overfit_batches(combined_loader: CombinedLoader, mode: RunningStage) -> None:
