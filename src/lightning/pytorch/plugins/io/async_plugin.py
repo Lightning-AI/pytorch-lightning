@@ -32,6 +32,7 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
 
     While the executor is active, save and removal requests are executed in order. Removals before the first save or
     after :meth:`teardown` run synchronously. Call :meth:`teardown` to wait for pending operations to finish.
+    If an operation fails, the remaining operations in that executor are skipped to preserve earlier checkpoints.
 
     .. warning::  This is an :ref:`experimental <versioning:Experimental API>` feature.
 
@@ -50,6 +51,7 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
         super().__init__(checkpoint_io)
         self._executor = None
         self._error = None
+        self._executor_failed = False
 
     # CheckpointIO doesn't have a setup method so we have to do something like.
     def _ensure_setup(self) -> None:
@@ -61,6 +63,7 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
         """
         if self._executor is None:
             self._executor = ThreadPoolExecutor(max_workers=1)
+            self._executor_failed = False
 
     @override
     def save_checkpoint(self, *args: Any, **kwargs: Any) -> None:
@@ -92,9 +95,12 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
         self._ensure_setup()
 
         def _run_operation() -> None:
+            if self._executor_failed:
+                return
             try:
                 operation(*args, **kwargs)
             except BaseException as ex:
+                self._executor_failed = True
                 self._error = ex
 
         assert self._executor is not None
