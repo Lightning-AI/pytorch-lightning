@@ -236,6 +236,55 @@ def test_bitsandbytes_layers_meta_device(args, expected, tmp_path):
     assert model.l.weight.dtype == expected
 
 
+@RunIf(min_cuda_gpus=1)
+@pytest.mark.skipif(not _BITSANDBYTES_AVAILABLE, reason="bitsandbytes unavailable")
+def test_load_int8_quantized_state_dict():
+    """Test that loading an int8-quantized state_dict into a quantized model copies the codes and the scales.
+
+    See https://github.com/Lightning-AI/pytorch-lightning/issues/22307
+    """
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(64, 32, bias=False)
+
+        def forward(self, x):
+            return self.linear(x)
+
+    fabric = Fabric(accelerator="cuda", devices=1, plugins=BitsandbytesPrecision("int8", dtype=torch.float16))
+
+    # quantize a donor model and save its (already int8-quantized) state_dict
+    torch.manual_seed(0)
+    donor = fabric.setup(Model())
+    donor_layer = next(m for m in donor.modules() if isinstance(m, torch.nn.Linear))
+    assert donor_layer.weight.dtype == torch.int8
+    donor_state_dict = {k: v.detach().clone().cpu() for k, v in donor.state_dict().items()}
+    assert donor_state_dict["linear.weight"].dtype == torch.int8
+    donor_scb = donor_layer.weight.SCB.clone()
+
+    # a freshly created receiver has its own random int8 codes, which must not leak into the loaded model
+    torch.manual_seed(1000)
+    receiver = fabric.setup(Model())
+    receiver_layer = next(m for m in receiver.modules() if isinstance(m, torch.nn.Linear))
+    assert receiver_layer.weight.dtype == torch.int8
+    assert not torch.equal(receiver_layer.weight.data, donor_layer.weight.data)
+    assert not torch.equal(receiver_layer.weight.SCB, donor_scb)
+
+    keys = receiver.load_state_dict(donor_state_dict, strict=True)
+    assert not keys.missing_keys
+    assert not keys.unexpected_keys
+    # both the int8 codes and the scales must match the donor now
+    assert torch.equal(receiver_layer.weight.data, donor_layer.weight.data)
+    assert torch.equal(receiver_layer.weight.SCB, donor_scb)
+
+    # and the forward output matches the donor
+    torch.manual_seed(123)
+    x = torch.randn(4, 64, dtype=torch.float16, device=fabric.device)
+    with torch.no_grad():
+        assert torch.equal(receiver(x), donor(x))
+
+
 @RunIf(min_cuda_gpus=1, max_torch="2.4")
 @pytest.mark.skipif(not _BITSANDBYTES_AVAILABLE, reason="bitsandbytes unavailable")
 def test_load_quantized_checkpoint(tmp_path):
