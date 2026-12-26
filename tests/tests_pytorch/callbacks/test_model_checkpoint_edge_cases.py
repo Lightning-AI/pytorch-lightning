@@ -90,6 +90,34 @@ def test_checkpoint_considers_per_batch_validation(tmp_path, val_check_interval,
     assert torch.load(checkpoint.best_model_path, weights_only=True)["global_step"] == best_step
 
 
+def test_checkpoint_after_disabling_per_batch_validation(tmp_path):
+    class StopAfterEpoch(MultiValPerEpochModule):
+        def on_train_epoch_end(self):
+            self.trainer.should_stop = True
+
+    train_loader, val_loader = _make_loaders(n=4, batch_size=2)
+    checkpoint = ModelCheckpoint(dirpath=tmp_path)
+    trainer = Trainer(
+        accelerator="cpu",
+        devices=1,
+        max_epochs=2,
+        limit_val_batches=1,
+        num_sanity_val_steps=0,
+        val_check_interval=1,
+        callbacks=[checkpoint],
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        logger=False,
+    )
+    model = StopAfterEpoch([1.0, 2.0])
+    trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)
+    assert torch.load(checkpoint.best_model_path, weights_only=True)["global_step"] == 2
+
+    trainer.limit_val_batches = 0
+    trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)
+    assert torch.load(checkpoint.best_model_path, weights_only=True)["global_step"] == 4
+
+
 class ValOnceEveryTwoEpochsModule(LightningModule):
     """Logs a validation metric only when validation runs (e.g., every 2 epochs), indexed by current_epoch."""
 

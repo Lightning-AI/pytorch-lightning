@@ -685,10 +685,10 @@ class ModelCheckpoint(Checkpoint):
         if num_val_batches == 0:
             return True
 
-        # if the user runs validation multiple times per training epoch, then we run after validation
-        # instead of on train epoch end
+        # Integer 1 validates after every batch. A previous fit can leave nonzero batch counts
+        # even when validation is now disabled.
         interval = trainer.val_check_interval
-        return not isinstance(interval, int) and interval == 1.0
+        return interval == 1.0 and (not isinstance(interval, int) or not trainer.enable_validation)
 
     def __validate_init_configuration(self) -> None:
         if self.save_top_k < -1:
