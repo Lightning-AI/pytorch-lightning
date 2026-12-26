@@ -37,7 +37,8 @@ def _from_numpy(value: "np.ndarray", device: _DEVICE) -> Tensor:
 CONVERSION_DTYPES: list[tuple[Any, Callable[[Any, Any], Tensor]]] = [
     # bool -> uint8 as bool -> torch.bool triggers RuntimeError: Unsupported data type for NCCL process group
     (bool, partial(torch.tensor, dtype=torch.uint8)),
-    (int, partial(torch.tensor, dtype=torch.int)),
+    # Use the same dtype on every rank, including for 64-bit sample IDs and counters.
+    (int, partial(torch.tensor, dtype=torch.int64)),
     (float, partial(torch.tensor, dtype=torch.float)),
 ]
 

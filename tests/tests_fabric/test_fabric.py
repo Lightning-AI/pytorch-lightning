@@ -1192,6 +1192,28 @@ def test_all_gather():
     fabric._strategy.all_gather.assert_has_calls([call(torch.tensor(4), **defaults), call(torch.tensor(5), **defaults)])
 
 
+@pytest.mark.parametrize("collective", ["all_gather", "all_reduce"])
+def test_collectives_preserve_python_int64_metadata(collective):
+    fabric = Fabric(accelerator="cpu", devices=1)
+    tensor = torch.tensor([1, 2], dtype=torch.int32)
+    data = {"ids": [2**40, -(2**40)], "metadata": (True, 1.25, tensor, "sample")}
+    kwargs = {"reduce_op": "sum"} if collective == "all_reduce" else {}
+
+    result = getattr(fabric, collective)(data, **kwargs)
+
+    assert [value.item() for value in result["ids"]] == data["ids"]
+    assert all(value.dtype == torch.int64 for value in result["ids"])
+    assert isinstance(result["metadata"], tuple)
+    assert result["metadata"][0].dtype == torch.uint8
+    assert result["metadata"][0].item() == 1
+    assert result["metadata"][1].dtype == torch.float32
+    assert result["metadata"][1].item() == 1.25
+    assert result["metadata"][2] is tensor
+    assert tensor.dtype == torch.int32
+    assert result["metadata"][3] == "sample"
+    assert data["ids"] == [2**40, -(2**40)]
+
+
 def test_all_reduce():
     """Test that `Fabric.all_reduce()` applies itself to collections and calls into the strategy."""
     fabric = Fabric()
