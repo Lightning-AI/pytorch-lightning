@@ -75,6 +75,68 @@ def test_fabric_module_attribute_lookup():
         _ = fabric_module.not_exists
 
 
+@pytest.mark.parametrize(
+    "module",
+    [
+        torch.nn.Sequential(torch.nn.Linear(1, 1), torch.nn.ReLU()),
+        torch.nn.ModuleList([torch.nn.Linear(1, 1), torch.nn.ReLU()]),
+    ],
+    ids=["Sequential", "ModuleList"],
+)
+def test_fabric_module_sequence(module):
+    wrapped = Fabric(accelerator="cpu", devices=1).setup(module)
+    assert wrapped[0] is module[0]
+    assert wrapped[-1] is module[-1]
+    assert len(wrapped) == len(module)
+    assert list(wrapped) == list(module)
+    sliced = wrapped[1:]
+    assert isinstance(sliced, type(module))
+    assert list(sliced) == [module[1]]
+    with pytest.raises(IndexError):
+        _ = wrapped[2]
+
+
+def test_fabric_module_dict():
+    module = torch.nn.ModuleDict({"layer": torch.nn.Linear(1, 1), "activation": torch.nn.ReLU()})
+    wrapped = Fabric(accelerator="cpu", devices=1).setup(module)
+    assert wrapped["layer"] is module["layer"]
+    assert "layer" in wrapped
+    assert "missing" not in wrapped
+    assert list(wrapped) == ["layer", "activation"]
+    with pytest.raises(KeyError, match="missing"):
+        _ = wrapped["missing"]
+
+
+def test_fabric_module_container_with_strategy_wrapper():
+    fabric = Fabric(accelerator="cpu", devices=1)
+    module = torch.nn.Sequential(torch.nn.Linear(1, 1))
+    with mock.patch.object(fabric.strategy, "setup_module", return_value=torch.nn.Sequential(module)):
+        wrapped = fabric.setup_module(module)
+
+    assert wrapped[0] is module[0]
+    assert set(wrapped.state_dict()) == {"0.weight", "0.bias"}
+    fabric.backward(wrapped(torch.ones(1, 1)).sum())
+    torch.testing.assert_close(wrapped[0].weight.grad, torch.ones(1, 1))
+
+
+def test_fabric_module_container_protocol():
+    fabric = Fabric(accelerator="cpu", devices=1)
+    empty = torch.nn.Sequential()
+    with mock.patch.object(fabric.strategy, "setup_module", return_value=torch.nn.Identity()):
+        wrapped = fabric.setup(empty)
+    assert not wrapped
+    assert wrapped.module is empty
+
+    wrapped = fabric.setup(torch.nn.Linear(1, 1))
+    assert wrapped
+    with pytest.raises(TypeError):
+        _ = wrapped[0]
+    with pytest.raises(TypeError):
+        iter(wrapped)
+    with pytest.raises(TypeError):
+        len(wrapped)
+
+
 def test_fabric_module_method_lookup():
     """Test that access to methods warns about improper use when a wrapper from a strategy is involved."""
 
