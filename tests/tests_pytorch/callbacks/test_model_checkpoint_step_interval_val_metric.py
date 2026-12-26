@@ -1,5 +1,7 @@
 import math
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -9,6 +11,8 @@ from torch.utils.data import DataLoader, Dataset
 
 from lightning.pytorch import LightningModule, Trainer, seed_everything
 from lightning.pytorch.callbacks import ModelCheckpoint
+from lightning.pytorch.callbacks import model_checkpoint as checkpoint_module
+from lightning.pytorch.utilities.exceptions import MisconfigurationException
 
 
 class TinyDataset(Dataset):
@@ -241,3 +245,436 @@ def test_step_checkpoint_with_empty_validation_loader(tmp_path, validation_frequ
     assert {Path(p).stem for p in ckpt.best_k_models} == {
         f"step={2 * epoch}" for epoch in range(1, validation_frequency + 1)
     }
+
+
+@pytest.mark.parametrize(
+    ("checkpoint_interval", "save_last"),
+    [
+        ({"every_n_train_steps": 4}, True),
+        ({"train_time_interval": timedelta(0)}, "link"),
+    ],
+)
+def test_step_checkpoint_does_not_rank_with_previous_validation(tmp_path, checkpoint_interval, save_last):
+    class WeightDependentLoss(LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.zeros(()))
+            self.recovery_step = None
+
+        def training_step(self, batch, batch_idx):
+            return (self.weight - batch).square().mean()
+
+        def validation_step(self, batch, batch_idx):
+            self.log("val_loss", (self.weight - batch).square().mean())
+
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if self.global_step == 20:
+                self.recovery_step = torch.load(tmp_path / "last.ckpt", weights_only=True)["global_step"]
+
+        def configure_optimizers(self):
+            return torch.optim.SGD(self.parameters(), lr=0.1)
+
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path,
+        filename="{step}-{val_loss:.8f}",
+        monitor="val_loss",
+        save_top_k=2,
+        save_last=save_last,
+        **checkpoint_interval,
+    )
+    model = WeightDependentLoss()
+    trainer = Trainer(
+        accelerator="cpu",
+        max_epochs=4,
+        callbacks=[checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model, DataLoader(torch.tensor([1.0] * 5 + [0.0] * 3)), DataLoader(torch.tensor([0.4])))
+
+    ranked = {
+        torch.load(path, weights_only=True)["global_step"]: (path, score)
+        for path, score in checkpoint.best_k_models.items()
+    }
+    assert set(ranked) == {16, 24}
+    for step, (path, score) in ranked.items():
+        saved = torch.load(path, weights_only=True)
+        loss = (saved["state_dict"]["weight"] - 0.4).square()
+        torch.testing.assert_close(score, loss)
+        assert Path(path).name == f"step={step}-val_loss={loss:.8f}.ckpt"
+    assert model.recovery_step == (20 if save_last is True else 16)
+    assert (tmp_path / "last.ckpt").is_symlink() == (save_last == "link")
+
+
+@pytest.mark.parametrize(
+    ("checkpoint_kwargs", "expected_scores"),
+    [
+        ({"monitor": "train_score", "every_n_train_steps": 2}, {2: 1, 4: 3, 6: 5, 8: 7}),
+        ({"monitor": "score", "every_n_train_steps": 2}, {2: 1, 4: 4, 6: 5, 8: 8}),
+        ({"monitor": None, "every_n_train_steps": 2, "save_top_k": -1}, {}),
+        ({"monitor": "val_score", "every_n_train_steps": 2, "save_top_k": -1}, {4: 4, 6: 4, 8: 8}),
+        ({"monitor": "val_score", "every_n_train_steps": 4}, {4: 4, 8: 8}),
+        ({"monitor": "val_score", "every_n_epochs": 1, "save_on_train_epoch_end": True}, {8: 8}),
+    ],
+)
+def test_validation_metric_freshness_preserves_checkpoint_schedules(tmp_path, checkpoint_kwargs, expected_scores):
+    class TrainAndValidationScore(StepScoreModule):
+        def training_step(self, batch, batch_idx):
+            self.log("train_score", float(self.global_step))
+            self.log("score", float(self.global_step))
+            return super().training_step(batch, batch_idx)
+
+        def on_validation_epoch_end(self):
+            super().on_validation_epoch_end()
+            self.log("val_score", float(self.global_step))
+
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, filename="{step}", **({"save_top_k": 10} | checkpoint_kwargs))
+    loader = DataLoader(TinyDataset(8))
+    Trainer(
+        accelerator="cpu",
+        max_epochs=1,
+        val_check_interval=4,
+        callbacks=[checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    ).fit(TrainAndValidationScore(), loader, loader)
+
+    expected_steps = expected_scores.keys() if expected_scores else (2, 4, 6, 8)
+    assert {path.name for path in tmp_path.glob("*.ckpt")} == {f"step={step}.ckpt" for step in expected_steps}
+    assert {Path(path).stem: float(score) for path, score in checkpoint.best_k_models.items()} == {
+        f"step={step}": score for step, score in expected_scores.items()
+    }
+
+
+def test_step_checkpoint_with_external_replacement_of_validation_metric(tmp_path):
+    class ReplacedScore(StepScoreModule):
+        def on_train_batch_start(self, batch, batch_idx):
+            if self.global_step == 5:
+                self.trainer.callback_metrics["score"] = torch.tensor(60.0)
+
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path, filename="{step}", monitor="score", save_top_k=3, every_n_train_steps=2
+    )
+    loader = DataLoader(TinyDataset(8))
+    Trainer(
+        accelerator="cpu",
+        max_epochs=1,
+        val_check_interval=4,
+        callbacks=[checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    ).fit(ReplacedScore(), loader, loader)
+    assert checkpoint.best_k_models[str(tmp_path / "step=6.ckpt")].item() == 60
+
+
+@pytest.mark.parametrize("save_interval", [3, 5])
+def test_step_checkpoint_defers_stale_scores_across_validation_intervals(tmp_path, save_interval):
+    class RecordSaves(StepScoreModule):
+        def __init__(self):
+            super().__init__()
+            self.saved_steps = []
+
+        def on_save_checkpoint(self, checkpoint):
+            self.saved_steps.append(checkpoint["global_step"])
+
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path,
+        filename="{step}-{score:.0f}",
+        monitor="score",
+        mode="max",
+        save_top_k=2,
+        every_n_train_steps=save_interval,
+    )
+    loader = DataLoader(TinyDataset(8))
+    model = RecordSaves()
+    Trainer(
+        accelerator="cpu",
+        max_epochs=4,
+        callbacks=[checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    ).fit(model, loader, loader)
+
+    files = sorted(path.name for path in tmp_path.glob("*.ckpt"))
+    assert files == ["step=24-score=24.ckpt", "step=32-score=32.ckpt"]
+    assert model.saved_steps == [8, 16, 24, 32]
+    assert [torch.load(tmp_path / path, weights_only=True)["global_step"] for path in files] == [24, 32]
+
+
+@pytest.mark.parametrize("last_name", ["last", "{step}-last"])
+def test_time_checkpoint_defers_ranking_and_keeps_last_link_readable(tmp_path, last_name, monkeypatch):
+    clock = 0
+    trigger_steps = (9, 12, 19, 21, 28, 30)
+    monkeypatch.setattr(checkpoint_module, "time", SimpleNamespace(monotonic=lambda: clock))
+
+    class ReadRecoveryCheckpoint(StepScoreModule):
+        def __init__(self):
+            super().__init__()
+            self.recovery_steps = []
+
+        def training_step(self, batch, batch_idx):
+            nonlocal clock
+            if self.global_step + 1 in trigger_steps:
+                clock += 1
+            return super().training_step(batch, batch_idx)
+
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if self.global_step in trigger_steps:
+                self.recovery_steps.append(torch.load(checkpoint.last_model_path, weights_only=True)["global_step"])
+
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path,
+        filename="{step}",
+        monitor="score",
+        mode="max",
+        save_top_k=2,
+        train_time_interval=timedelta(seconds=1),
+        save_last="link",
+        save_on_train_epoch_end=True,
+    )
+    checkpoint.CHECKPOINT_NAME_LAST = last_name
+    loader = DataLoader(TinyDataset(8))
+    model = ReadRecoveryCheckpoint()
+    Trainer(
+        accelerator="cpu",
+        max_steps=31,
+        val_check_interval=8,
+        check_val_every_n_epoch=None,
+        callbacks=[checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    ).fit(model, DataLoader(TinyDataset(6)), loader)
+
+    assert model.recovery_steps == [9, 12, 16, 16, 24, 24]
+    assert list(checkpoint.best_k_models) == [str(tmp_path / "step=16.ckpt"), str(tmp_path / "step=24.ckpt")]
+    assert Path(checkpoint.last_model_path).resolve() == tmp_path / "step=24.ckpt"
+
+
+def test_step_checkpoint_deferral_keeps_last_save_schedule(tmp_path):
+    class ReadLastAfterValidation(StepScoreModule):
+        def __init__(self):
+            super().__init__()
+            self.last_after_validation = None
+
+        def on_validation_end(self):
+            if self.global_step == 16:
+                self.last_after_validation = torch.load(tmp_path / "last.ckpt", weights_only=True)["global_step"]
+
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path,
+        filename="{step}",
+        monitor="score",
+        mode="max",
+        save_top_k=2,
+        every_n_train_steps=3,
+        save_last=True,
+    )
+    loader = DataLoader(TinyDataset(8))
+    model = ReadLastAfterValidation()
+    Trainer(
+        accelerator="cpu",
+        max_steps=19,
+        callbacks=[checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    ).fit(model, loader, loader)
+
+    assert {Path(path).stem for path in checkpoint.best_k_models} == {"step=8", "step=16"}
+    assert model.last_after_validation == 15
+    assert torch.load(tmp_path / "last.ckpt", weights_only=True)["global_step"] == 18
+
+
+def test_deferred_ranking_can_follow_last_save_at_same_global_step(tmp_path):
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path,
+        filename="{step}",
+        monitor="score",
+        mode="max",
+        save_top_k=3,
+        every_n_train_steps=1,
+        save_last=True,
+    )
+    loader = DataLoader(TinyDataset(16))
+    Trainer(
+        accelerator="cpu",
+        max_epochs=1,
+        callbacks=[checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        val_check_interval=5,
+        accumulate_grad_batches=2,
+    ).fit(StepScoreModule(), loader, loader)
+
+    assert {Path(path).stem for path in checkpoint.best_k_models} == {"step=2", "step=5", "step=7"}
+    assert torch.load(tmp_path / "last.ckpt", weights_only=True)["global_step"] == 8
+
+
+def test_step_checkpoint_does_not_rank_when_validation_leaves_metric_unchanged(tmp_path):
+    class IntermittentValidationScore(StepScoreModule):
+        def on_validation_epoch_end(self):
+            if self.global_step != 10:
+                super().on_validation_epoch_end()
+
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path, filename="{step}", monitor="score", save_top_k=2, every_n_train_steps=8
+    )
+    loader = DataLoader(TinyDataset(15))
+    Trainer(
+        accelerator="cpu",
+        max_epochs=1,
+        val_check_interval=5,
+        callbacks=[checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    ).fit(IntermittentValidationScore(), loader, loader)
+
+    assert list(checkpoint.best_k_models) == [str(tmp_path / "step=15.ckpt")]
+
+
+def test_step_checkpoint_still_rejects_missing_monitor(tmp_path):
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, monitor="missing", every_n_train_steps=2)
+    loader = DataLoader(TinyDataset(4))
+    trainer = Trainer(
+        accelerator="cpu",
+        max_epochs=1,
+        val_check_interval=2,
+        callbacks=[checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    with pytest.raises(MisconfigurationException, match="could not find the monitored key"):
+        trainer.fit(StepScoreModule(), loader, loader)
+
+
+@pytest.mark.parametrize(
+    ("interval", "trainer_kwargs", "final_step"),
+    [
+        (20, {"max_epochs": 3, "check_val_every_n_epoch": 2}, 24),
+        (10, {"max_steps": 10}, 10),
+        (10, {"max_steps": 10, "val_check_interval": 4}, 10),
+    ],
+)
+def test_unranked_checkpoint_at_train_end(tmp_path, interval, trainer_kwargs, final_step, recwarn):
+    class TestableModel(StepScoreModule):
+        def test_step(self, batch, batch_idx):
+            self.log("weight", self.layer.weight.squeeze())
+
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path, filename="{step}-{score:.0f}", monitor="score", every_n_train_steps=interval
+    )
+    loader = DataLoader(TinyDataset(8))
+    model = TestableModel()
+    trainer = Trainer(accelerator="cpu", callbacks=[checkpoint], logger=False, **trainer_kwargs)
+    trainer.fit(model, loader, loader)
+    assert list(tmp_path.glob("*.ckpt")) == [Path(checkpoint.best_model_path)]
+    assert sum("not validated" in str(w.message) for w in recwarn) == 1
+    assert checkpoint.best_model_score is None
+    assert checkpoint.best_k_models == {}
+    saved = torch.load(checkpoint.best_model_path, weights_only=True)
+    assert saved["global_step"] == final_step
+    assert "score=16" not in checkpoint.best_model_path
+    assert "score=8" not in checkpoint.best_model_path
+    assert saved["callbacks"][checkpoint.state_key]["best_model_path"] == checkpoint.best_model_path
+    torch.testing.assert_close(saved["state_dict"], model.state_dict())
+    expected = model.layer.weight.item()
+    with torch.no_grad():
+        model.layer.weight.zero_()
+    assert trainer.test(dataloaders=loader, ckpt_path="best")[0]["weight"] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("save_last", [True, "link"])
+def test_unranked_checkpoint_is_separate_from_last_and_resumes(tmp_path, save_last):
+    class ManualModel(StepScoreModule):
+        automatic_optimization = False
+
+        def training_step(self, batch, batch_idx):
+            optimizer = self.optimizers()
+            optimizer.zero_grad()
+            self.manual_backward(super().training_step(batch, batch_idx))
+            self.saved_models = {batch_idx: {k: v.clone() for k, v in self.state_dict().items()}}
+            optimizer.step()
+
+    loader = DataLoader(TinyDataset(8))
+    kwargs = {"dirpath": tmp_path, "monitor": "score", "every_n_train_steps": 10, "save_last": save_last}
+    checkpoint = ModelCheckpoint(**kwargs)
+    model = ManualModel()
+    trainer = Trainer(accelerator="cpu", max_steps=10, callbacks=[checkpoint], logger=False)
+    with pytest.warns(UserWarning, match="not validated"):
+        trainer.fit(model, loader, loader)
+
+    assert checkpoint.best_model_path != checkpoint.last_model_path
+    assert Path(checkpoint.last_model_path).is_file()
+    saved = torch.load(checkpoint.best_model_path, weights_only=True)
+    torch.testing.assert_close(saved["state_dict"], model.state_dict())
+    assert saved["callbacks"][checkpoint.state_key]["best_model_path"] == checkpoint.best_model_path
+
+    resumed = ModelCheckpoint(**kwargs)
+    trainer = Trainer(accelerator="cpu", max_steps=11, callbacks=[resumed], logger=False)
+    trainer.fit(ManualModel(), loader, loader, ckpt_path=checkpoint.best_model_path)
+    assert trainer.global_step == 11
+    assert resumed.best_model_path == checkpoint.best_model_path
+    assert resumed.best_model_score is None
+    assert not resumed.best_k_models
+
+
+@pytest.mark.parametrize("resume_from_exception", [False, True])
+def test_unranked_checkpoint_preserves_last_after_continuing_fit(tmp_path, resume_from_exception):
+    class FailingModel(StepScoreModule):
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if self.global_step == 11:
+                raise RuntimeError("interrupted")
+
+    loader = DataLoader(TinyDataset(8))
+    kwargs = {
+        "dirpath": tmp_path,
+        "filename": "{step}",
+        "monitor": "score",
+        "every_n_train_steps": 10,
+        "save_last": True,
+        "save_on_exception": resume_from_exception,
+    }
+    checkpoint = ModelCheckpoint(**kwargs)
+    trainer = Trainer(
+        accelerator="cpu", max_steps=11 if resume_from_exception else 10, callbacks=[checkpoint], logger=False
+    )
+    model = StepScoreModule()
+    if resume_from_exception:
+        with pytest.raises(RuntimeError, match="interrupted"):
+            trainer.fit(FailingModel(), loader, loader)
+        checkpoint = ModelCheckpoint(**kwargs)
+        trainer = Trainer(accelerator="cpu", max_steps=22, callbacks=[checkpoint], logger=False)
+        trainer.fit(model, loader, loader, ckpt_path=tmp_path / "step=11.ckpt")
+    else:
+        trainer.fit(model, loader, loader)
+        trainer.fit_loop.epoch_loop.max_steps = 22
+        trainer.fit(model, loader, loader)
+
+    assert Path(checkpoint.last_model_path) == tmp_path / "last.ckpt"
+    assert Path(checkpoint.last_model_path).is_file()
+    assert torch.load(checkpoint.last_model_path, weights_only=True)["global_step"] == 20
+    assert torch.load(checkpoint.best_model_path, weights_only=True)["global_step"] == 22
+
+
+def test_unranked_checkpoint_only_on_normal_train_end(tmp_path, recwarn):
+    class FailingModel(StepScoreModule):
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if self.global_step == 10:
+                raise RuntimeError("interrupted")
+
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, monitor="score", every_n_train_steps=10)
+    loader = DataLoader(TinyDataset(8))
+    trainer = Trainer(accelerator="cpu", max_steps=11, callbacks=[checkpoint], logger=False)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        trainer.fit(FailingModel(), loader, loader)
+    assert not checkpoint.best_model_path
+    assert not list(tmp_path.glob("*.ckpt"))
+    assert not any("not validated" in str(w.message) for w in recwarn)

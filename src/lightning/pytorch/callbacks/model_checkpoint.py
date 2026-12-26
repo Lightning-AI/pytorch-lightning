@@ -300,6 +300,7 @@ class ModelCheckpoint(Checkpoint):
         # When using step/time-based checkpointing with a validation-only monitored metric,
         # defer the save until validation has produced the metric
         self._defer_save_until_validation: bool = False
+        self._defer_save_last_until_validation: bool = False
         self._warning_cache = WarningCache()
 
         self.kth_value: Tensor
@@ -336,6 +337,7 @@ class ModelCheckpoint(Checkpoint):
     @override
     def on_train_start(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
         self._last_time_checked = time.monotonic()
+        self._defer_save_until_validation = self._defer_save_last_until_validation = False
 
     @override
     def on_train_batch_end(
@@ -376,8 +378,7 @@ class ModelCheckpoint(Checkpoint):
         # If monitoring a metric that is not yet available (e.g., validation-only),
         # defer saving until validation end so the metric is present.
         if self.monitor is not None and self.monitor not in monitor_candidates:
-            # Defer both top-k and last to avoid blocking with `_last_global_step_saved`
-            self._defer_save_until_validation = True
+            self._defer_save_until_validation = self._defer_save_last_until_validation = True
             return
 
         # Even if the monitored key exists, it could be stale from a previous validation. If the training epoch loop
@@ -406,10 +407,10 @@ class ModelCheckpoint(Checkpoint):
                 finally:
                     trainer.training = True
             if not epoch_loop.val_loop.skip:
-                self._defer_save_until_validation = True
+                self._defer_save_until_validation = self._defer_save_last_until_validation = True
                 return
 
-        self._defer_save_until_validation = False
+        self._defer_save_until_validation = self._defer_save_last_until_validation = False
         if not pl_module.automatic_optimization:
             self._save_manual_opt_checkpoint(trainer, pl_module, monitor_candidates, batch_idx)
             return
@@ -495,22 +496,21 @@ class ModelCheckpoint(Checkpoint):
     def on_train_epoch_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
         """Save a checkpoint at the end of the training epoch."""
         if self._should_save_on_train_epoch_end(trainer):
-            deferred = self._defer_save_until_validation
-            self._defer_save_until_validation = False
             if self._should_skip_saving_checkpoint(trainer):
                 return
             monitor_candidates = self._monitor_candidates(trainer)
             # A train-epoch metric can first become available after validation has finished.
-            if deferred and self.monitor in monitor_candidates:
-                self._save_topk_checkpoint(trainer, monitor_candidates)
-                self._save_last_checkpoint(trainer, monitor_candidates)
-                return
+            if self._defer_save_last_until_validation:
+                if self.monitor in monitor_candidates:
+                    self._save_deferred_checkpoint(trainer, monitor_candidates)
+                    return
+                self._defer_save_until_validation = self._defer_save_last_until_validation = False
             self._save_epoch_end_checkpoints(trainer, monitor_candidates)
 
     @override
     def on_validation_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
         """Save a checkpoint at the end of the validation stage."""
-        if self._should_skip_saving_checkpoint(trainer):
+        if self._should_skip_saving_checkpoint(trainer, skip_if_already_saved=not self._defer_save_until_validation):
             return
         monitor_candidates = self._monitor_candidates(trainer)
         save_on_train_epoch_end = self._should_save_on_train_epoch_end(trainer)
@@ -518,9 +518,7 @@ class ModelCheckpoint(Checkpoint):
         # that validation metrics are available. When saving on train epoch end, the monitored key can be a train
         # epoch metric that is not logged yet, so keep waiting for it instead of failing.
         if self._defer_save_until_validation and (not save_on_train_epoch_end or self.monitor in monitor_candidates):
-            self._save_topk_checkpoint(trainer, monitor_candidates)
-            self._save_last_checkpoint(trainer, monitor_candidates)
-            self._defer_save_until_validation = False
+            self._save_deferred_checkpoint(trainer, monitor_candidates)
             return
 
         if not save_on_train_epoch_end:
@@ -540,9 +538,22 @@ class ModelCheckpoint(Checkpoint):
             {str(exception)}, saved checkpoint to {filepath}"
         )
 
+    @override
     def on_train_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
-        """Ensure save_last=True is applied when training ends."""
-        if self.save_last and not self._last_checkpoint_saved:
+        """Keep the final weights if training ends before the first deferred ranking."""
+        if self._defer_save_until_validation and not self._defer_save_last_until_validation and not self.best_k_models:
+            assert self.monitor is not None
+            monitor_candidates = self._monitor_candidates(trainer)
+            monitor_candidates.pop(self.monitor, None)
+            self._save_none_monitor_checkpoint(trainer, monitor_candidates)
+            if self.save_last == "link":
+                self._save_last_checkpoint(trainer, monitor_candidates)
+            self._defer_save_until_validation = False
+            rank_zero_warn(
+                f"The final weights were not validated for {self.monitor!r}. "
+                "`best_model_path` points to an unranked checkpoint."
+            )
+        elif self.save_last and not self._last_checkpoint_saved:
             monitor_candidates = self._monitor_candidates(trainer)
             self._save_last_checkpoint(trainer, monitor_candidates)
 
@@ -601,6 +612,17 @@ class ModelCheckpoint(Checkpoint):
         else:
             self._save_none_monitor_checkpoint(trainer, monitor_candidates)
 
+    def _save_deferred_checkpoint(self, trainer: "pl.Trainer", monitor_candidates: dict[str, Tensor]) -> None:
+        self._defer_save_until_validation = False
+        self._save_topk_checkpoint(trainer, monitor_candidates)
+        if self._defer_save_last_until_validation or (
+            self.save_last == "link"
+            and not self._defer_save_until_validation
+            and self._last_global_step_saved == trainer.global_step
+        ):
+            self._save_last_checkpoint(trainer, monitor_candidates)
+        self._defer_save_last_until_validation = False
+
     def _save_epoch_end_checkpoints(self, trainer: "pl.Trainer", monitor_candidates: dict[str, Tensor]) -> None:
         is_checkpoint_epoch = self._every_n_epochs >= 1 and (trainer.current_epoch + 1) % self._every_n_epochs == 0
         if is_checkpoint_epoch:
@@ -646,14 +668,14 @@ class ModelCheckpoint(Checkpoint):
                 shutil.copy(filepath, linkpath)
         trainer.strategy.barrier()
 
-    def _should_skip_saving_checkpoint(self, trainer: "pl.Trainer") -> bool:
+    def _should_skip_saving_checkpoint(self, trainer: "pl.Trainer", *, skip_if_already_saved: bool = True) -> bool:
         from lightning.pytorch.trainer.states import TrainerFn
 
         return (
             bool(trainer.fast_dev_run)  # disable checkpointing with fast_dev_run
             or trainer.state.fn != TrainerFn.FITTING  # don't save anything during non-fit
             or trainer.sanity_checking  # don't save anything during sanity check
-            or self._last_global_step_saved == trainer.global_step  # already saved at the last step
+            or (skip_if_already_saved and self._last_global_step_saved == trainer.global_step)
         )
 
     def _should_save_on_exception(self, trainer: "pl.Trainer") -> bool:
@@ -948,7 +970,13 @@ class ModelCheckpoint(Checkpoint):
 
         # set the last model path before saving because it will be part of the state.
         previous, self.last_model_path = self.last_model_path, filepath
-        if self.save_last == "link" and self._last_checkpoint_saved and self.save_top_k != 0:
+        # A standalone recovery checkpoint can be replaced below.
+        if (
+            self.save_last == "link"
+            and self._last_checkpoint_saved
+            and self._last_checkpoint_saved != previous
+            and self.save_top_k != 0
+        ):
             self._link_checkpoint(trainer, self._last_checkpoint_saved, filepath)
         else:
             self._save_checkpoint(trainer, filepath)
@@ -957,6 +985,15 @@ class ModelCheckpoint(Checkpoint):
 
     def _save_monitor_checkpoint(self, trainer: "pl.Trainer", monitor_candidates: dict[str, Tensor]) -> None:
         assert self.monitor
+        if (
+            self.save_top_k > 0
+            and (self._every_n_train_steps > 0 or self._train_time_interval is not None)
+            and trainer.strategy.reduce_boolean_decision(
+                trainer._logger_connector.is_stale_validation_metric(self.monitor)
+            )
+        ):
+            self._defer_save_until_validation = True
+            return
         current = monitor_candidates.get(self.monitor)
         if self.check_monitor_top_k(trainer, current):
             assert current is not None
