@@ -12,9 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import contextlib
+import multiprocessing
+import os
+import signal
+import threading
 from collections.abc import Iterable, Iterator
 from typing import Any, Callable, Literal, Optional, Union
 
+from torch.utils.data import DataLoader
 from torch.utils.data.dataloader import _BaseDataLoaderIter, _MultiProcessingDataLoaderIter
 from typing_extensions import Self, TypedDict, override
 
@@ -23,6 +28,46 @@ from lightning.fabric.utilities.types import _Stateful
 from lightning.pytorch.utilities._pytree import _map_and_unflatten, _tree_flatten, tree_unflatten
 
 _ITERATOR_RETURN = tuple[Any, int, int]  # batch, batch_idx, dataloader_idx
+
+
+def _uses_fork(iterable: Iterable) -> bool:
+    if not isinstance(iterable, DataLoader) or not iterable.num_workers:
+        return False
+    if iterable.persistent_workers and iterable._iterator is not None:
+        return False
+    context = iterable.multiprocessing_context
+    return (context.get_start_method() if context else multiprocessing.get_start_method()) == "fork"
+
+
+@contextlib.contextmanager
+def _defer_sigint_during_fork(iterables: list[Iterable]) -> Iterator[None]:
+    if (
+        threading.current_thread() is not threading.main_thread()
+        or signal.getsignal(signal.SIGINT) is not signal.default_int_handler
+        or not any(_uses_fork(it) for it in iterables)
+    ):
+        yield
+        return
+
+    # Python discards exceptions in fork hooks and in the old iterator's __del__.
+    # Defer the first Ctrl+C in the parent until the iterator handoff is complete.
+    parent_pid = os.getpid()
+    interrupted = False
+
+    def handle_interrupt(signum: int, frame: Any) -> None:
+        nonlocal interrupted
+        if os.getpid() != parent_pid or interrupted:
+            signal.default_int_handler(signum, frame)
+        interrupted = True
+
+    signal.signal(signal.SIGINT, handle_interrupt)
+    try:
+        yield
+    finally:
+        if signal.getsignal(signal.SIGINT) is handle_interrupt:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+    if interrupted:
+        raise KeyboardInterrupt
 
 
 class _ModeIterator(Iterator[_ITERATOR_RETURN]):
@@ -364,8 +409,9 @@ class CombinedLoader(Iterable):
     def __iter__(self) -> Self:
         cls = _SUPPORTED_MODES[self._mode]["iterator"]
         iterator = cls(self.flattened, self._limits)
-        iter(iterator)
-        self._iterator = iterator
+        with _defer_sigint_during_fork(self.flattened):
+            iter(iterator)
+            self._iterator = iterator
         return self
 
     def __len__(self) -> int:
