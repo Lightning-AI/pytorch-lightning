@@ -92,3 +92,86 @@ def test_grad_norm_with_double_dtype():
     model = Model()
     norms = grad_norm(model, 2)
     assert all(torch.isfinite(torch.tensor(v)) for v in norms.values()), norms
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+@pytest.mark.parametrize("norm_type", [1, 2, 3.14, "inf"])
+def test_grad_norm_low_precision_accumulation(dtype, norm_type):
+    module = nn.Linear(3, 2, dtype=dtype)
+    module.weight.grad = torch.full_like(module.weight, 40000.0)
+    module.bias.grad = torch.full_like(module.bias, -30000.0)
+    gradients = {name: p.grad.clone() for name, p in module.named_parameters()}
+
+    norms = grad_norm(module, norm_type)
+
+    expected_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+    for name, p in module.named_parameters():
+        norm = norms[f"grad_{float(norm_type)}_norm/{name}"]
+        torch.testing.assert_close(norm.double(), p.grad.double().norm(float(norm_type)), rtol=1e-5, atol=0)
+        assert norm.dtype == expected_dtype
+        torch.testing.assert_close(p.grad, gradients[name])
+    expected = torch.cat([grad.flatten().double() for grad in gradients.values()]).norm(float(norm_type))
+    torch.testing.assert_close(norms[f"grad_{float(norm_type)}_norm_total"].double(), expected, rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize("precision", ["16-true", "bf16-true"])
+def test_grad_norm_in_true_precision_training(tmp_path, precision):
+    from torch.utils.data import DataLoader
+
+    from lightning.pytorch import LightningModule, Trainer
+
+    class Model(LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.ones(8))
+            self.observed_norms = None
+            self.reference_norm = None
+
+        def training_step(self, batch, batch_idx):
+            return ((self.weight - 1) * 40000).sum()
+
+        def on_before_optimizer_step(self, optimizer):
+            self.observed_norms = grad_norm(self, 2)
+            self.reference_norm = self.weight.grad.double().norm()
+
+        def configure_optimizers(self):
+            return torch.optim.SGD(self.parameters(), lr=1e-6)
+
+    model = Model()
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        devices=1,
+        precision=precision,
+        max_steps=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model, DataLoader(torch.ones(1)))
+
+    assert model.observed_norms is not None
+    for norm in model.observed_norms.values():
+        torch.testing.assert_close(norm.double(), model.reference_norm, rtol=1e-5, atol=0)
+        assert norm.dtype == torch.float32
+    assert torch.all(model.weight < 1)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_grad_norm_preserves_sparse_gradient(dtype):
+    module = nn.Embedding(3, 2, sparse=True, dtype=dtype)
+    module(torch.tensor([0, 0, 1])).sum().backward()
+    gradient = module.weight.grad
+    indices = gradient._indices().clone()
+    values = gradient._values().clone()
+
+    norms = grad_norm(module, 2)
+
+    reference = gradient.to_dense().double().norm()
+    for norm in norms.values():
+        torch.testing.assert_close(norm.double(), reference, rtol=1e-6, atol=0)
+    assert module.weight.grad is gradient
+    assert not gradient.is_coalesced()
+    torch.testing.assert_close(gradient._indices(), indices)
+    torch.testing.assert_close(gradient._values(), values)

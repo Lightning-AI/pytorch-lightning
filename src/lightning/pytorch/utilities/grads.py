@@ -24,6 +24,7 @@ def grad_norm(module: Module, norm_type: Union[float, int, str], group_separator
 
     The overall norm is computed over all gradients together, as if they
     were concatenated into a single vector.
+    Half-precision and bfloat16 gradients are promoted to float32 for the norm computation.
 
     Args:
         module: :class:`torch.nn.Module` to inspect.
@@ -43,7 +44,9 @@ def grad_norm(module: Module, norm_type: Union[float, int, str], group_separator
         raise ValueError(f"`norm_type` must be a positive number or 'inf' (infinity norm). Got {norm_type}")
 
     norms = {
-        f"grad_{norm_type}_norm{group_separator}{name}": p.grad.data.norm(norm_type)
+        f"grad_{norm_type}_norm{group_separator}{name}": (
+            p.grad.data.float() if p.grad.dtype in (torch.float16, torch.bfloat16) else p.grad.data
+        ).norm(norm_type)
         for name, p in module.named_parameters()
         if p.grad is not None
     }
