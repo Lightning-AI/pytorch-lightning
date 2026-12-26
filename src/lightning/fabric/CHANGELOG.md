@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Added support for remote storage (fsspec URLs) in checkpoint consolidation (`python -m lightning.fabric.utilities.consolidate_checkpoint` and the `lightning consolidate` CLI) ([#21826](https://github.com/Lightning-AI/pytorch-lightning/pull/21826))
 
+- Added support for indexing, iteration, membership tests, and `len()` on `Sequential`, `ModuleList`, and `ModuleDict` after `Fabric.setup()` or `Fabric.setup_module()` ([#22431](https://github.com/Lightning-AI/pytorch-lightning/pull/22431))
+
 ### Changed
 
 -
