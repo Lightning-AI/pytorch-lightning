@@ -288,3 +288,49 @@ def test_async_checkpoint_custom_state_with_nonleaf_tensor(tmp_path):
         checkpoint_io.teardown()
     saved = torch.load(path, weights_only=False)
     torch.testing.assert_close(saved["custom"].tensor, torch.tensor([2.0]), check_device=False)
+
+
+@pytest.mark.parametrize("scan_files", [True, False])
+def test_async_checkpoint_scan_waits_for_write(tmp_path, monkeypatch, scan_files):
+    from lightning.pytorch.callbacks import ModelCheckpoint
+    from lightning.pytorch.loggers.utilities import _scan_checkpoints
+
+    path = str(tmp_path / "model.ckpt")
+    release = Event()
+    base = TorchCheckpointIO()
+    save = base.save_checkpoint
+
+    def delayed_save(*args, **kwargs):
+        assert release.wait(timeout=5)
+        save(*args, **kwargs)
+
+    monkeypatch.setattr(base, "save_checkpoint", delayed_save)
+    io = AsyncCheckpointIO(checkpoint_io=base)
+    trainer = Mock(is_global_zero=True, global_step=1)
+    trainer.strategy.checkpoint_io = io
+    trainer.save_checkpoint.side_effect = lambda path, _: io.save_checkpoint({}, path)
+    callback = ModelCheckpoint(dirpath=tmp_path)
+    callback.best_model_path = path
+    logger = Mock()
+    trainer.loggers = [logger]
+    wait = getattr(io, "_wait_for_pending", None)
+
+    def release_and_wait():
+        release.set()
+        wait()
+
+    monkeypatch.setattr(io, "_wait_for_pending", release_and_wait, raising=False)
+
+    def scan(cb):
+        assert not release.is_set()
+        if scan_files:
+            assert [entry[1] for entry in _scan_checkpoints(cb, {})] == [path]
+
+    logger.after_save_checkpoint.side_effect = scan
+    try:
+        callback._save_checkpoint(trainer, path)
+        assert logger.after_save_checkpoint.called
+        assert (tmp_path / "model.ckpt").is_file() == scan_files
+    finally:
+        release.set()
+        io.teardown()

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
@@ -50,6 +50,7 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
         super().__init__(checkpoint_io)
         self._executor = None
         self._error = None
+        self._pending: Optional[Future] = None
 
     # CheckpointIO doesn't have a setup method so we have to do something like.
     def _ensure_setup(self) -> None:
@@ -98,10 +99,17 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
                 self._error = ex
 
         assert self._executor is not None
-        self._executor.submit(_run_operation)
+        self._pending = self._executor.submit(_run_operation)
 
         # if an error was raised between the previous checkpoint operation and now,
         # because `executor.submit` is not blocking
+        if self._error:
+            raise self._error
+
+    def _wait_for_pending(self) -> None:
+        """Wait for the single writer without shutting down the executor."""
+        if self._pending is not None:
+            self._pending.result()
         if self._error:
             raise self._error
 
@@ -111,6 +119,7 @@ class AsyncCheckpointIO(_WrappingCheckpointIO):
         if self._executor is not None:
             self._executor.shutdown(wait=True)
             self._executor = None
+            self._pending = None
 
         # if an error was raised anytime in any of the `executor.submit` calls
         if self._error:
