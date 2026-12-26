@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
--
+- Mixed precision now converts floating-point inputs to the default dtype before calling the model, including custom `forward` methods, and lets autocast select each operation's precision instead of downcasting inputs to FP16/BF16 ([#22268](https://github.com/Lightning-AI/pytorch-lightning/pull/22268))
 
 ### Removed
 

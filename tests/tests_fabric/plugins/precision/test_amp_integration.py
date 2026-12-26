@@ -28,7 +28,7 @@ class MixedPrecisionModule(nn.Module):
         self.layer = torch.nn.Linear(32, 2)
 
     def forward(self, x):
-        assert x.dtype == self.expected_dtype
+        assert x.dtype == torch.float32
         if x.device.type == "cpu":
             assert torch.is_autocast_cpu_enabled()
         else:
