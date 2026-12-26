@@ -234,7 +234,7 @@ ______________________________________________________________________
 > TIP: We strongly recommend creating a virtual environment first.
 > Don’t know what this is? Follow our [beginner guide here](https://lightning.ai/docs/stable/install/installation.html).
 
-- Python 3.8.x or later (3.8.x, 3.9.x, 3.10.x, ...)
+- Python 3.11.x or later (3.11.x, 3.12.x, 3.13.x, ...)
 
 </details>
 
