@@ -51,7 +51,6 @@ class SLURMEnvironment(ClusterEnvironment):
             requeue_signal = signal.SIGUSR1
         self.requeue_signal = requeue_signal
         self._validate_srun_used()
-        self._validate_srun_variables()
 
     @property
     @override
@@ -206,23 +205,6 @@ class SLURMEnvironment(ClusterEnvironment):
                 f" Lightning on SLURM, prepend your python command with `srun` like so: {hint} ...",
                 category=PossibleUserWarning,
             )
-
-    @staticmethod
-    def _validate_srun_variables() -> None:
-        """Checks for conflicting or incorrectly set variables set through `srun` and raises a useful error message.
-
-        Right now, we only check for the most common user errors. See
-        `the srun docs <https://slurm.schedmd.com/srun.html>`_
-        for a complete list of supported srun variables.
-
-        """
-        ntasks = int(os.environ.get("SLURM_NTASKS", "1"))
-        if ntasks > 1 and "SLURM_NTASKS_PER_NODE" not in os.environ:
-            raise RuntimeError(
-                f"You set `--ntasks={ntasks}` in your SLURM bash script, but this variable is not supported."
-                f" HINT: Use `--ntasks-per-node={ntasks}` instead."
-            )
-
 
 def _is_srun_used() -> bool:
     return "SLURM_NTASKS" in os.environ and not _is_slurm_interactive_mode()
