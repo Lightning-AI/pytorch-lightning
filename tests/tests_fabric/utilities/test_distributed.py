@@ -98,12 +98,34 @@ def _test_all_reduce(strategy):
         result = _sync_ddp(tensor, reduce_op="sum")
         assert torch.equal(result, expected)
         assert result is tensor  # inplace
-        # average
-        tensor = torch.tensor(rank + 1, device=device, dtype=dtype)
-        expected = torch.tensor(sum(range(1, world_size + 1)) / 2, device=device, dtype=dtype)
-        result = _sync_ddp(tensor, reduce_op="avg")
-        assert torch.equal(result, expected)
-        assert result is tensor  # inplace
+        for reduce_op in ("avg", "mean", torch.distributed.ReduceOp.AVG):
+            tensor = torch.tensor(rank + 1, device=device, dtype=dtype)
+            expected = torch.tensor(sum(range(1, world_size + 1)) / world_size, device=device, dtype=dtype)
+            result = _sync_ddp(tensor, reduce_op=reduce_op)
+            assert torch.equal(result, expected)
+            assert result is tensor  # inplace
+
+
+@pytest.mark.parametrize("reduce_op", ["avg", "mean", torch.distributed.ReduceOp.AVG])
+@pytest.mark.parametrize("dtype", [torch.int64, torch.float32])
+@pytest.mark.parametrize("backend", ["gloo", "nccl"])
+def test_sync_ddp_average_backend_fallback(reduce_op, dtype, backend):
+    tensor = torch.tensor(3, dtype=dtype)
+    with (
+        mock.patch("torch.distributed.get_backend", return_value=backend),
+        mock.patch("torch.distributed.get_world_size", return_value=2),
+        mock.patch("torch.distributed.barrier"),
+        mock.patch(
+            "torch.distributed.all_reduce",
+            side_effect=lambda result, **kwargs: result.fill_(6 if backend == "gloo" else 3),
+        ) as all_reduce,
+    ):
+        result = _sync_ddp(tensor, reduce_op=reduce_op)
+
+    expected_op = torch.distributed.ReduceOp.SUM if backend == "gloo" else torch.distributed.ReduceOp.AVG
+    all_reduce.assert_called_once_with(tensor, op=expected_op, group=torch.distributed.group.WORLD, async_op=False)
+    assert result is tensor
+    assert result.item() == 3
 
 
 # flaky with "torch.multiprocessing.spawn.ProcessExitedException: process 0 terminated with signal SIGABRT" (GLOO)
