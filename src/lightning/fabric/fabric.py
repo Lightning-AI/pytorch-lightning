@@ -44,6 +44,7 @@ from lightning.fabric.strategies import (
     DataParallelStrategy,
     DeepSpeedStrategy,
     FSDPStrategy,
+    ModelParallelStrategy,
     SingleDeviceStrategy,
     Strategy,
     XLAStrategy,
@@ -471,7 +472,12 @@ class Fabric:
             dataloader = _update_dataloader(dataloader, sampler)
 
         # add worker_init_fn for correct seeding in worker processes
-        _auto_add_worker_init_fn(dataloader, self.global_rank)
+        rank = (
+            self._strategy.distributed_sampler_kwargs["rank"]
+            if isinstance(self._strategy, ModelParallelStrategy)
+            else self.global_rank
+        )
+        _auto_add_worker_init_fn(dataloader, rank)
 
         dataloader = self._strategy.process_dataloader(dataloader)
         device = self.device if move_to_device and not isinstance(self._strategy, XLAStrategy) else None
