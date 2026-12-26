@@ -15,6 +15,7 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from contextlib import AbstractContextManager, ExitStack
+from copy import copy
 from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union
 
 import torch
@@ -469,11 +470,13 @@ def _apply_filter(
     # filter out if necessary
     if key in filter and isinstance(source_dict, dict):
         filter_fn = filter[key]
+        # Preserve state-dict metadata needed by versioned modules, including quantized layers.
+        filtered = copy(source_dict)
         for k, v in source_dict.items():
-            if filter_fn(k, v):
-                # save the state
-                target_dict.setdefault(key, {})
-                target_dict[key][k] = v
+            if not filter_fn(k, v):
+                del filtered[k]
+        if filtered:
+            target_dict[key] = filtered
     else:
         # save the state
         target_dict[key] = source_dict

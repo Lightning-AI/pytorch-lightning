@@ -1103,6 +1103,35 @@ def test_save_filter(tmp_path):
     )
 
 
+@pytest.mark.skipif(torch.backends.quantized.engine == "none", reason="Requires a quantized CPU backend")
+@pytest.mark.parametrize("partial", [False, True])
+def test_save_filter_preserves_quantized_module_versions(tmp_path, partial):
+    def make_model():
+        return nn.ModuleDict({
+            "kept": torch.ao.quantization.quantize_dynamic(nn.Sequential(nn.Linear(4, 2)), {nn.Linear}),
+            "excluded": nn.Linear(4, 2),
+        })
+
+    model, restored = make_model(), make_model()
+    inputs = torch.randn(3, 4)
+    expected = model["kept"](inputs)
+    excluded_weight = restored["excluded"].weight.detach().clone()
+    fabric = Fabric(accelerator="cpu", devices=1)
+    path = tmp_path / "quantized.ckpt"
+    fabric.save(path, {"model": model}, filter={"model": lambda name, value: not partial or name.startswith("kept.")})
+    fabric.load(path, {"model": restored}, strict=not partial, weights_only=True)
+
+    torch.testing.assert_close(restored["kept"](inputs), expected)
+    if partial:
+        torch.testing.assert_close(restored["excluded"].weight, excluded_weight)
+    else:
+        torch.testing.assert_close(restored["excluded"].weight, model["excluded"].weight)
+
+    saved = torch.load(path, weights_only=True)["model"]
+    assert saved._metadata == model.state_dict()._metadata
+    assert any(name.startswith("excluded.") for name in saved) is not partial
+
+
 @pytest.mark.parametrize("setup", [True, False])
 def test_load_wrapped_objects(setup, tmp_path):
     """Test that loading happens in-place for model, optimizer, and other user data."""
