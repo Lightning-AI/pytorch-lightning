@@ -323,6 +323,10 @@ class WandbLogger(Logger):
         self._log_model = log_model
         self._prefix = prefix
         self._experiment = experiment
+        # Only a run created by this logger (via ``wandb.init``) is owned by it and may be finished in
+        # ``finalize``. A run passed in here, an already active ``wandb.run`` reused later, or a run attached
+        # to in a spawned worker process belongs to the caller / owning process.
+        self._owns_experiment = False
         self._logged_model_time: dict[str, float] = {}
         self._checkpoint_callbacks: dict[int, ModelCheckpoint] = {}
         self.add_file_policy = add_file_policy
@@ -402,12 +406,16 @@ class WandbLogger(Logger):
                     " this run. If this is not desired, call `wandb.finish()` before instantiating `WandbLogger`."
                 )
                 self._experiment = wandb.run
+                self._owns_experiment = False
             elif attach_id is not None and hasattr(wandb, "_attach"):
-                # attach to wandb process referenced
+                # attach to wandb process referenced; the run is owned by the process that created it
+                # (e.g. the main process when using 'spawn'), not by this one
                 self._experiment = wandb._attach(attach_id)
+                self._owns_experiment = False
             else:
                 # create new wandb process
                 self._experiment = wandb.init(**self._wandb_init)
+                self._owns_experiment = True
 
                 # define default x-axis
                 if isinstance(self._experiment, (Run, RunDisabled)) and getattr(
@@ -646,13 +654,45 @@ class WandbLogger(Logger):
     @override
     @rank_zero_only
     def finalize(self, status: str) -> None:
-        if status != "success":
-            # Currently, checkpoints only get logged on success
+        if self._experiment is None:
+            # When using multiprocessing, finalize() should be a no-op on the main process, as no experiment has been
+            # initialized there. It also avoids creating a run just to finish it.
             return
-        # log checkpoints as artifacts
-        if self._experiment is not None:
+        if status == "success":
+            # log checkpoints as artifacts. Currently, checkpoints only get logged on success
             for checkpoint_callback in self._checkpoint_callbacks.values():
                 self._scan_and_log_checkpoints(checkpoint_callback)
+        if not getattr(self, "_owns_experiment", False):
+            # The run was not created by this logger: it was passed in as ``experiment``, was already active
+            # as ``wandb.run`` (e.g. created by a sweep agent), or is attached to from a spawned worker while
+            # the main process owns it. Finishing it here would terminate a run we do not own and, in the
+            # 'spawn' case, leave the main process holding a finished run that a subsequent
+            # ``test()``/``validate()`` would re-attach to. Keep the reference so later stages keep logging to
+            # the same run; the owner is responsible for finishing it.
+            return
+        # Ensure that all artifacts get uploaded before the trainer run returns. ``wandb`` uploads logs and
+        # artifacts asynchronously in a background process, so without this barrier ``Trainer.fit()`` (or
+        # ``test()``/``validate()``) can return while large artifacts are still being synced to the server.
+        experiment = self._experiment
+        # Remember the run id so that logging again after finalize (e.g. ``trainer.test()`` after
+        # ``trainer.fit()``) resumes the same run instead of creating a new one.
+        run_id = getattr(experiment, "id", None)
+        if run_id is not None:
+            self._wandb_init["id"] = run_id
+            self._id = run_id
+            if self._wandb_init.get("resume") == "never":
+                # Resuming the finished run above would raise a ``UsageError`` with ``resume="never"``,
+                # since the run id now refers to an existing run.
+                self._wandb_init["resume"] = "allow"
+        try:
+            finish = getattr(experiment, "finish", None)
+            if finish is not None:
+                finish()
+        finally:
+            self._experiment = None
+            self._owns_experiment = False
+            # Do not re-attach to the finished run on next use
+            self._attach_id = None
 
     def _scan_and_log_checkpoints(self, checkpoint_callback: ModelCheckpoint) -> None:
         import wandb
