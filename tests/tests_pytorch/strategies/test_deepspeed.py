@@ -26,13 +26,14 @@ from torch import Tensor, nn
 from torch.utils.data import DataLoader
 from torchmetrics import Accuracy
 
-from lightning.pytorch import LightningModule, Trainer
+from lightning.pytorch import LightningDataModule, LightningModule, Trainer
 from lightning.pytorch.accelerators import CUDAAccelerator
 from lightning.pytorch.callbacks import Callback, LearningRateMonitor, ModelCheckpoint
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset, RandomIterableDataset
 from lightning.pytorch.loggers import CSVLogger
 from lightning.pytorch.plugins import DeepSpeedPrecision
 from lightning.pytorch.strategies.deepspeed import DeepSpeedStrategy
+from lightning.pytorch.trainer.states import TrainerFn
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.imports import _TORCHMETRICS_GREATER_EQUAL_0_11 as _TM_GE_0_11
 from tests_pytorch.helpers.datamodules import ClassifDataModule
@@ -1322,3 +1323,38 @@ def test_deepspeed_load_checkpoint_validate_path(tmp_path):
     checkpoint_path.touch()
     with pytest.raises(FileNotFoundError, match=f"Try to load using this parent directory instead: {tmp_path}"):
         strategy.load_checkpoint(checkpoint_path=checkpoint_path)
+
+
+@pytest.mark.parametrize("fn", [TrainerFn.FITTING, TrainerFn.VALIDATING, TrainerFn.TESTING, TrainerFn.PREDICTING])
+@pytest.mark.parametrize("logging_batch_size", ["auto", 4])
+def test_deepspeed_defers_train_loader_until_fit(fn, logging_batch_size):
+    with (
+        mock.patch.dict("sys.modules", deepspeed=Mock()),
+        mock.patch("lightning.pytorch.strategies.deepspeed._DEEPSPEED_AVAILABLE", True),
+        mock.patch("lightning.pytorch.strategies.deepspeed._DEEPSPEED_GREATER_EQUAL_0_16", True),
+    ):
+        strategy = DeepSpeedStrategy(logging_batch_size_per_gpu=logging_batch_size)
+
+    class DataModule(LightningDataModule):
+        calls = 0
+
+        def train_dataloader(self):
+            self.calls += 1
+            return DataLoader(range(10), batch_size=8)
+
+    trainer = Trainer(accelerator="cpu", logger=False, enable_checkpointing=False)
+    model = BoringModel()
+    data = DataModule()
+    trainer._data_connector.attach_data(model, datamodule=data)
+    strategy.connect(model)
+    trainer.state.fn = fn
+    strategy._init_config_if_needed()
+    if fn != TrainerFn.FITTING:
+        assert data.calls == 0
+        assert strategy.config["train_micro_batch_size_per_gpu"] == (1 if logging_batch_size == "auto" else 4)
+
+    trainer.state.fn = TrainerFn.FITTING
+    strategy._init_config_if_needed()
+    strategy._init_config_if_needed()
+    assert data.calls == (1 if logging_batch_size == "auto" else 0)
+    assert strategy.config["train_micro_batch_size_per_gpu"] == (8 if logging_batch_size == "auto" else 4)
