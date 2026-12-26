@@ -778,3 +778,27 @@ def test_worker_startup_respects_custom_sigint():
         assert signal.getsignal(signal.SIGINT) is handler
     finally:
         signal.signal(signal.SIGINT, previous)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="requires fork")
+@pytest.mark.parametrize("second_interrupt", [False, True])
+def test_deferred_interrupt_during_worker_failure(second_interrupt):
+    class InterruptedLoader(DataLoader):
+        def __iter__(self):
+            signal.raise_signal(signal.SIGINT)
+            if second_interrupt:
+                signal.raise_signal(signal.SIGINT)
+            raise BrokenPipeError("worker pipe closed")
+
+    loader = CombinedLoader(InterruptedLoader(range(4), num_workers=1, multiprocessing_context="fork"))
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt) as exc:
+            iter(loader)
+        if second_interrupt:
+            assert exc.value.__cause__ is None
+        else:
+            assert isinstance(exc.value.__cause__, BrokenPipeError)
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    finally:
+        signal.signal(signal.SIGINT, previous)

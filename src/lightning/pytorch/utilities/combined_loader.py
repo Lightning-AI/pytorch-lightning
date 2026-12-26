@@ -63,6 +63,10 @@ def _defer_sigint_during_fork(iterables: list[Iterable]) -> Iterator[None]:
     signal.signal(signal.SIGINT, handle_interrupt)
     try:
         yield
+    except Exception as exc:
+        if interrupted:
+            raise KeyboardInterrupt from exc
+        raise
     finally:
         if signal.getsignal(signal.SIGINT) is handle_interrupt:
             signal.signal(signal.SIGINT, signal.default_int_handler)
