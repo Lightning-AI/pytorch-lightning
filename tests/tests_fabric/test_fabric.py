@@ -92,14 +92,16 @@ def test_setup_module(ddp_mock, setup_method):
 @RunIf(skip_windows=True, dynamo=True)
 @pytest.mark.parametrize("setup_method", ["setup", "setup_module"])
 @pytest.mark.parametrize("reapply_compile", [True, False, None])
-def test_setup_compiled_module(reapply_compile, setup_method):
+@pytest.mark.parametrize("keyword_model", [False, True])
+def test_setup_compiled_module(reapply_compile, setup_method, keyword_model):
     """Test that an `OptimizedModule` can be passed to the setup method."""
     from torch._dynamo.eval_frame import OptimizedModule
 
     fabric = Fabric(devices=1)
     model = nn.Linear(1, 2)
-    compiled_model = torch.compile(model)
-    assert compiled_model._compile_kwargs is not None
+    options = {"backend": "eager", "fullgraph": True, "dynamic": True}
+    compiled_model = torch.compile(model=model, **options) if keyword_model else torch.compile(model, **options)
+    assert compiled_model._compile_kwargs == options
     assert isinstance(compiled_model, OptimizedModule)
     setup_method = getattr(fabric, setup_method)
     fabric_model = setup_method(compiled_model, _reapply_compile=reapply_compile)
@@ -115,6 +117,10 @@ def test_setup_compiled_module(reapply_compile, setup_method):
         assert fabric_model._forward_module is fabric_model._original_module
     # Attributes get passed through
     assert fabric_model.weight is model.weight
+
+    output = fabric_model(torch.ones(3, 1, device=fabric.device))
+    fabric.backward(output.sum())
+    torch.testing.assert_close(model.weight.grad, torch.full_like(model.weight, 3))
 
 
 @pytest.mark.parametrize(
