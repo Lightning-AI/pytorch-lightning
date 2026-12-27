@@ -466,3 +466,17 @@ def test_sharded_resave_crash_does_not_leave_loadable_checkpoint(tmp_path, monke
     mp._save_checkpoint(path, {"model": nn.Linear(2, 2), "step": 4}, full_state_dict=False, rank=0)
     assert _is_sharded_checkpoint(path)
     assert torch.load(path / "meta.pt")["step"] == 4
+
+
+@pytest.mark.parametrize("weights_only", [None, True])
+def test_load_checkpoint_module_state_forwards_weights_only(monkeypatch, weights_only):
+    """Loading directly into a module must forward `weights_only` to the loader."""
+    strategy = ModelParallelStrategy(parallelize_fn=(lambda m, _: m))
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    captured = {}
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel._load_raw_module_state_from_path",
+        lambda path, **kwargs: captured.update(kwargs),
+    )
+    strategy.load_checkpoint("full.ckpt", state=nn.Linear(2, 2), weights_only=weights_only)
+    assert captured["weights_only"] is weights_only
