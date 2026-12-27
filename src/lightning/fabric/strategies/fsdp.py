@@ -151,11 +151,11 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
         precision: Precision | None = None,
         process_group_backend: str | None = None,
         timeout: timedelta | None = default_pg_timeout,
-        cpu_offload: "bool | CPUOffload | None" = None,
-        mixed_precision: "MixedPrecision | None" = None,
-        auto_wrap_policy: "_POLICY | None" = None,
+        cpu_offload: Union[bool, "CPUOffload", None] = None,
+        mixed_precision: Optional["MixedPrecision"] = None,
+        auto_wrap_policy: Optional["_POLICY"] = None,
         activation_checkpointing: type[Module] | list[type[Module]] | None = None,
-        activation_checkpointing_policy: "_POLICY | None" = None,
+        activation_checkpointing_policy: Optional["_POLICY"] = None,
         sharding_strategy: "_SHARDING_STRATEGY" = "FULL_SHARD",
         state_dict_type: Literal["full", "sharded"] = "sharded",
         device_mesh: Union[tuple[int, int], "DeviceMesh"] | None = None,
@@ -225,7 +225,7 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
         return self._process_group_backend
 
     @property
-    def mixed_precision_config(self) -> "MixedPrecision | None":
+    def mixed_precision_config(self) -> Optional["MixedPrecision"]:
         if self.mixed_precision:
             return self.mixed_precision
         plugin = self.precision
@@ -268,7 +268,7 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
 
     @override
     def setup_module_and_optimizers(
-        self, module: Module, optimizers: list[Optimizer], scheduler: "LRScheduler | None" = None
+        self, module: Module, optimizers: list[Optimizer], scheduler: Optional["LRScheduler"] = None
     ) -> tuple[Module, list[Optimizer], Optional["LRScheduler"]]:
         """Wraps the model into a :class:`~torch.distributed.fsdp.fully_sharded_data_parallel.FullyShardedDataParallel`
         module and sets `use_orig_params=True` to keep the reference to the original parameters in the optimizer."""
@@ -717,7 +717,7 @@ class FSDPStrategy(ParallelStrategy, _Sharded):
 
 def _activation_checkpointing_kwargs(
     activation_checkpointing: type[Module] | list[type[Module]] | None,
-    activation_checkpointing_policy: "_POLICY | None",
+    activation_checkpointing_policy: Optional["_POLICY"],
 ) -> dict:
     if activation_checkpointing is None and activation_checkpointing_policy is None:
         return {}
@@ -740,7 +740,7 @@ def _activation_checkpointing_kwargs(
     return {"auto_wrap_policy": activation_checkpointing_policy}
 
 
-def _auto_wrap_policy_kwargs(policy: "_POLICY | None", kwargs: dict) -> dict:
+def _auto_wrap_policy_kwargs(policy: Optional["_POLICY"], kwargs: dict) -> dict:
     if policy is None:
         return kwargs
     if isinstance(policy, set):

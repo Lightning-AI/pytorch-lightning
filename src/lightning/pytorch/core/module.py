@@ -26,6 +26,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Literal,
+    Optional,
     Self,
     cast,
     overload,
@@ -220,18 +221,18 @@ class LightningModule(
         return self._trainer  # type: ignore[return-value]
 
     @trainer.setter
-    def trainer(self, trainer: "pl.Trainer | None") -> None:
+    def trainer(self, trainer: Optional["pl.Trainer"]) -> None:
         for v in self.children():
             if isinstance(v, LightningModule):
                 v.trainer = trainer
         self._trainer = trainer
 
     @property
-    def fabric(self) -> "lf.Fabric | None":
+    def fabric(self) -> Optional["lf.Fabric"]:
         return self._fabric
 
     @fabric.setter
-    def fabric(self, fabric: "lf.Fabric | None") -> None:
+    def fabric(self, fabric: Optional["lf.Fabric"]) -> None:
         for v in self.children():
             if isinstance(v, LightningModule):
                 v.fabric = fabric
@@ -327,7 +328,7 @@ class LightningModule(
         return []
 
     @property
-    def device_mesh(self) -> "DeviceMesh | None":
+    def device_mesh(self) -> Optional["DeviceMesh"]:
         """Strategies like ``ModelParallelStrategy`` will create a device mesh that can be accessed in the
         :meth:`~lightning.pytorch.core.hooks.ModelHooks.configure_model` hook to parallelize the LightningModule."""
         return self._device_mesh
@@ -1456,7 +1457,7 @@ class LightningModule(
         file_path: str | Path | BytesIO | None = None,
         input_sample: Any | None = None,
         **kwargs: Any,
-    ) -> "ONNXProgram | None":
+    ) -> Optional["ONNXProgram"]:
         """Saves the model in ONNX format.
 
         Args:

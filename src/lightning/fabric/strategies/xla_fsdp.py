@@ -16,7 +16,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, ExitStack, nullcontext
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 import torch
 from torch import Tensor
@@ -198,8 +198,8 @@ class XLAFSDPStrategy(ParallelStrategy, _Sharded):
 
     @override
     def setup_module_and_optimizers(
-        self, module: Module, optimizers: list[Optimizer], scheduler: "LRScheduler | None" = None
-    ) -> "tuple[Module, list[Optimizer], LRScheduler | None]":
+        self, module: Module, optimizers: list[Optimizer], scheduler: Optional["LRScheduler"] = None
+    ) -> tuple[Module, list[Optimizer], Optional["LRScheduler"]]:
         """Returns NotImplementedError since for XLAFSDP optimizer setup must happen after module setup."""
         raise NotImplementedError(
             f"The `{type(self).__name__}` does not support the joint setup of module and optimizer(s)."
@@ -633,7 +633,7 @@ class XLAFSDPStrategy(ParallelStrategy, _Sharded):
         return _activation_checkpointing_kwargs(self._activation_checkpointing_policy, kwargs)
 
 
-def _auto_wrap_policy_kwargs(policy: "_POLICY | None", kwargs: dict) -> dict:
+def _auto_wrap_policy_kwargs(policy: Optional["_POLICY"], kwargs: dict) -> dict:
     if policy is None:
         return kwargs
     if isinstance(policy, set):
