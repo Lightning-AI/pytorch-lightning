@@ -242,6 +242,39 @@ Full example:
     is kept for backward compatibility and you may need to handle this special case in your code to make it agnostic.
 
 
+Gathering batches of predictions
+================================
+
+If each process has a batch of shape ``(batch, features)``, you can combine the process and batch dimensions
+to get a single batch in rank order. Specify the feature dimension explicitly so this also works on one device:
+
+.. code-block:: python
+
+    predictions = torch.randn(8, 10, device=fabric.device)
+    combined = fabric.all_gather(predictions).reshape(-1, predictions.size(1))
+    # combined.shape == (fabric.world_size * 8, 10)
+
+If the number of rows varies across processes, gather the lengths first.
+Pad to the largest length so every process passes the same shape to the second collective, then discard padding.
+All processes must call the function, including those with no predictions.
+
+.. code-block:: python
+
+    def gather_predictions(fabric, predictions):
+        # predictions has shape (local_batch, features) with the same feature count on every process
+        if fabric.world_size == 1:
+            return predictions
+
+        lengths = fabric.all_gather(predictions.size(0)).flatten().tolist()
+        max_rows = max(lengths)
+        if max_rows == 0:
+            return predictions
+
+        padded = torch.nn.functional.pad(predictions, (0, 0, 0, max_rows - predictions.size(0)))
+        batches = fabric.all_gather(padded)
+        return torch.cat([batch[:length] for batch, length in zip(batches, lengths)])
+
+
 ----
 
 
