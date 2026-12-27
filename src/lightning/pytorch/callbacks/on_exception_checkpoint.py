@@ -63,6 +63,10 @@ class OnExceptionCheckpoint(Checkpoint):
         return os.path.join(self.dirpath, self.filename + self.FILE_EXTENSION)
 
     @override
+    def setup(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
+        self._training_started = False
+
+    @override
     def on_train_start(self, trainer: "pl.Trainer", *_: Any, **__: Any) -> None:
         self._training_started = True
 

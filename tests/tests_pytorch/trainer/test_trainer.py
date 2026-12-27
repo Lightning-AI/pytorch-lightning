@@ -673,9 +673,8 @@ def test_checkpoint_path_input_last_fault_tolerant(tmp_path, ckpt_path, fn):
 @pytest.mark.parametrize("ckpt_path", [None, "last"])
 @pytest.mark.parametrize("interruption", ["setup", "on_fit_start"])
 def test_on_exception_checkpoint_not_overwritten_before_restore(tmp_path, ckpt_path, interruption):
-    """A run that fails before its checkpoint is restored must not overwrite the checkpoint saved by a
-    previous run with the un-restored state (global step 0), which `ckpt_path="last"` would otherwise
-    pick on the next restart."""
+    """A run that fails before its checkpoint is restored must not overwrite the checkpoint saved by a previous run
+    with the un-restored state (global step 0), which `ckpt_path="last"` would otherwise pick on the next restart."""
 
     class _Interrupted(RuntimeError):
         pass
