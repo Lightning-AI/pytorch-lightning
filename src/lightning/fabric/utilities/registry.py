@@ -15,7 +15,7 @@ import logging
 from importlib.metadata import entry_points
 from inspect import getmembers, isclass
 from types import ModuleType
-from typing import Any, Union
+from typing import Any
 
 from lightning_utilities import is_overridden
 
@@ -39,7 +39,7 @@ def _load_external_callbacks(group: str) -> list[Any]:
     external_callbacks: list[Any] = []
     for factory in factories:
         callback_factory = factory.load()
-        callbacks_list: Union[list[Any], Any] = callback_factory()
+        callbacks_list: list[Any] | Any = callback_factory()
         if callbacks_list is None:
             callbacks_list = []
         elif isinstance(callbacks_list, (list, tuple)):
