@@ -111,7 +111,7 @@ ______________________________________________________________________
 
 ### Development environment
 
-**Python version**: Python 3.10 or newer is required (the project targets `py310` in its lint/type configs).
+**Python version**: Python 3.11 or newer is required.
 
 **Repository layout**: this repo contains two distinct packages under the `lightning` namespace:
 

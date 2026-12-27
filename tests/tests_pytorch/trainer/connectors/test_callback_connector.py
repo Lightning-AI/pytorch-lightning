@@ -19,7 +19,6 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 import torch
 
-from lightning.fabric.utilities.imports import _PYTHON_GREATER_EQUAL_3_10_0
 from lightning.pytorch import Callback, LightningModule, Trainer
 from lightning.pytorch.callbacks import (
     EarlyStopping,
@@ -323,10 +322,7 @@ def _make_entry_point_query_mock(callback_factory):
     entry_point = Mock()
     entry_point.name = "mocked"
     entry_point.load.return_value = callback_factory
-    if _PYTHON_GREATER_EQUAL_3_10_0:
-        query_mock.return_value = [entry_point]
-    else:
-        query_mock().get.return_value = [entry_point]
+    query_mock.return_value = [entry_point]
 
     with mock.patch("lightning.fabric.utilities.registry.entry_points", query_mock):
         yield
