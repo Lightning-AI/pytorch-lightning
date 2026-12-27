@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `OnExceptionCheckpoint` overwriting a resumable checkpoint with the un-restored state (global step 0) when a restarted `fit()` failed before the checkpoint was restored, which made the next restart silently train from step 0 ([#22437](https://github.com/Lightning-AI/pytorch-lightning/pull/22437))
+- Fixed `OnExceptionCheckpoint` overwriting a resumable checkpoint with the un-restored state (global step 0) when a restarted `fit()` failed before the checkpoint was restored, which made the next restart silently train from step 0. The callback now saves only while training is running, so an exception in `validate()`, `test()` or `predict()` no longer writes a checkpoint ([#22437](https://github.com/Lightning-AI/pytorch-lightning/pull/22437))
 
 - Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, and when `Trainer` restores with `FSDPStrategy`, `ModelParallelStrategy`, or `DeepSpeedStrategy` with ZeRO stage 3 and `load_full_weights=True` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
