@@ -30,7 +30,7 @@ PyTorch Lightning checkpoints are fully usable in plain PyTorch.
 ************************
 Contents of a checkpoint
 ************************
-A Lightning checkpoint contains a dump of the model's entire internal state. Unlike plain PyTorch, Lightning saves *everything* you need to restore a model even in the most complex distributed training environments.
+A full Lightning checkpoint contains the model weights and the training state needed to resume training.
 
 Inside a Lightning checkpoint you'll find:
 
@@ -39,6 +39,7 @@ Inside a Lightning checkpoint you'll find:
 - Global step
 - LightningModule's state_dict
 - State of all optimizers
+- Accumulated gradients between optimizer steps (automatic optimization on a single device)
 - State of all learning rate schedulers
 - State of all callbacks (for stateful callbacks)
 - State of datamodule (for stateful datamodules)
@@ -253,6 +254,19 @@ Correct usage:
 
    # automatically restores model, epoch, step, LR schedulers, etc...
    trainer.fit(model, ckpt_path="path/to/your/checkpoint.ckpt")
+
+With automatic optimization and ``SingleDeviceStrategy`` or single-process DDP, a full checkpoint saved during validation includes gradients accumulated since the last optimizer step.
+Lightning restores these gradients only for parameters that still have ``requires_grad=True`` when training resumes.
+Resume with the same precision, the same fixed ``accumulate_grad_batches`` value and a dataloader that can restore its position.
+If the precision, restored loss scale or accumulation factor differs, Lightning warns and skips the pending gradients.
+This can change the next optimizer step.
+
+Resuming partway through accumulation is unsupported with ``GradientAccumulationScheduler``, multiple processes or sharded strategies.
+A checkpoint taken during an incomplete training batch (for example, after an exception) cannot reliably recover that batch's gradients either.
+When resuming with a fixed accumulation factor, Lightning warns if an older checkpoint lacks pending gradients.
+Older versions of Lightning ignore the saved gradients.
+
+Save after an optimizer step instead. For example, with ``accumulate_grad_batches=2``, set ``val_check_interval=4`` to validate every four batches.
 
 .. warning::
 

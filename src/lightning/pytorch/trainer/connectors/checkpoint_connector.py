@@ -28,6 +28,7 @@ from lightning.fabric.utilities.cloud_io import _is_dir, get_filesystem
 from lightning.fabric.utilities.types import _PATH
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.plugins.precision import MixedPrecision
+from lightning.pytorch.strategies import DDPStrategy, SingleDeviceStrategy
 from lightning.pytorch.trainer import call
 from lightning.pytorch.trainer.states import TrainerFn
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
@@ -299,7 +300,7 @@ class _CheckpointConnector:
     def restore_training_state(self) -> None:
         """Restore the trainer state from the pre-loaded checkpoint.
 
-        This includes the precision settings, loop progress, optimizer states and learning rate scheduler states.
+        This includes precision settings, loop progress, optimizers, LR schedulers and accumulated gradients.
 
         """
         if not self._loaded_checkpoint:
@@ -315,6 +316,50 @@ class _CheckpointConnector:
         if self.trainer.state.fn == TrainerFn.FITTING:
             # restore optimizers and schedulers state
             self.restore_optimizers_and_schedulers()
+
+        if self._gradient_accumulation_state(self._loaded_checkpoint) is not None:
+            gradients = self._loaded_checkpoint["accumulated_gradients"]
+            for name, param in self.trainer.lightning_module.named_parameters():
+                param.grad = gradients[name].to(param) if param.requires_grad and name in gradients else None
+
+    def _gradient_accumulation_state(self, checkpoint: Optional[dict] = None) -> Optional[dict]:
+        """Return the context for pending gradients, checking it against the checkpoint when resuming."""
+        trainer = self.trainer
+        if trainer.state.fn != TrainerFn.FITTING or not trainer.lightning_module.automatic_optimization:
+            return None
+
+        progress = trainer.fit_loop.epoch_loop.batch_progress.current
+        factor = trainer.accumulate_grad_batches
+        accumulating = trainer.fit_loop._should_accumulate()
+        saved = checkpoint is not None and "accumulated_gradients" in checkpoint
+        if progress.ready != progress.processed and factor > 1:
+            reason = "Cannot save or restore accumulated gradients from an incomplete batch."
+        elif not accumulating and not saved:
+            return None
+        elif (
+            not isinstance(trainer.strategy, (SingleDeviceStrategy, DDPStrategy))
+            or trainer.world_size != 1
+            or trainer.strategy.handles_gradient_accumulation
+        ):
+            reason = f"{type(trainer.strategy).__name__} does not support saving or restoring accumulated gradients."
+        elif checkpoint is not None and not saved:
+            reason = "This checkpoint does not contain accumulated gradients."
+        else:
+            precision = trainer.precision
+            scale = trainer.scaler.get_scale() if trainer.scaler is not None else 1.0
+            state = {"accumulate_grad_batches": factor, "precision": precision, "scale": scale}
+            if checkpoint is None:
+                return state
+            previous = checkpoint["gradient_accumulation_state"]
+            if not accumulating or previous["accumulate_grad_batches"] != factor:
+                reason = "Skipping accumulated gradients because `accumulate_grad_batches` does not match."
+            elif previous["precision"] != precision or previous["scale"] != scale:
+                reason = "Skipping accumulated gradients because the precision or loss scale does not match."
+            else:
+                return state
+
+        rank_zero_warn(f"{reason} Resuming can change the next optimizer step. Save after an optimizer step instead.")
+        return None
 
     def restore_precision_plugin_state(self) -> None:
         """Restore the precision plugin state from the pre-loaded checkpoint."""
@@ -434,6 +479,8 @@ class _CheckpointConnector:
                 'pytorch-lightning_version': The version of PyTorch Lightning that produced this checkpoint
                 'callbacks':                 "callback specific state"[] # if not weights_only
                 'optimizer_states':          "PT optim's state_dict"[]   # if not weights_only
+                'accumulated_gradients':     Pending gradients by parameter name during automatic accumulation
+                'gradient_accumulation_state': Accumulation factor, precision and loss scale for these gradients
                 'lr_schedulers':             "PT sched's state_dict"[]   # if not weights_only
                 'state_dict':                Model's state_dict (e.g. network weights)
                 precision_plugin.__class__.__qualname__:  precision plugin state_dict # if not weights_only
@@ -473,6 +520,12 @@ class _CheckpointConnector:
                 optimizer_states.append(optimizer_state)
 
             checkpoint["optimizer_states"] = optimizer_states
+            accumulation_state = self._gradient_accumulation_state()
+            if accumulation_state is not None:
+                checkpoint["gradient_accumulation_state"] = accumulation_state
+                checkpoint["accumulated_gradients"] = {
+                    name: param.grad.detach() for name, param in model.named_parameters() if param.grad is not None
+                }
 
             # dump lr schedulers
             lr_schedulers = []

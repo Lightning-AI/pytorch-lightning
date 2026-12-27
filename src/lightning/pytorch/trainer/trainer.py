@@ -1076,6 +1076,9 @@ class Trainer:
             log.debug(f"{self.__class__.__name__}: restoring module and callbacks from checkpoint path: {ckpt_path}")
             self._checkpoint_connector._restore_modules_and_callbacks(ckpt_path, weights_only)
 
+        # Clear stale gradients before restoring any accumulated gradients from the checkpoint.
+        self.lightning_module.zero_grad()
+
         # restore optimizers, etc.
         log.debug(f"{self.__class__.__name__}: restoring training state")
         self._checkpoint_connector.restore_training_state()
@@ -1121,7 +1124,6 @@ class Trainer:
     def _run_stage(self) -> Optional[Union[_PREDICT_OUTPUT, _EVALUATE_OUTPUT]]:
         # wait for all to join if on distributed
         self.strategy.barrier("run-stage")
-        self.lightning_module.zero_grad()
 
         if self.evaluating:
             return self._evaluation_loop.run()

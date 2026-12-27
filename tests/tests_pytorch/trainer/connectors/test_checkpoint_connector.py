@@ -20,8 +20,16 @@ import torch
 from torch.utils.data import DataLoader
 
 from lightning.pytorch import Trainer
-from lightning.pytorch.callbacks import BatchSizeFinder, Callback, LearningRateFinder, ModelCheckpoint
+from lightning.pytorch.callbacks import (
+    BatchSizeFinder,
+    Callback,
+    GradientAccumulationScheduler,
+    LearningRateFinder,
+    ModelCheckpoint,
+    OnExceptionCheckpoint,
+)
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset
+from lightning.pytorch.plugins.precision import MixedPrecision
 from lightning.pytorch.trainer.states import TrainerFn
 from lightning.pytorch.utilities.migration.utils import _set_version
 
@@ -334,3 +342,210 @@ def test_resume_with_tuner_callback_restores_training_state(tmp_path, tuner_call
     assert probe.state == (2, 8, True, 8)
     assert trainer.global_step == 12
     assert trainer.ckpt_path == ckpt_path
+
+
+@pytest.mark.parametrize("filename", ["step=1.ckpt", "batch.ckpt"])
+def test_resume_with_accumulated_gradients(tmp_path, filename):
+    """A checkpoint after batch three must carry its gradient into the second optimizer step."""
+
+    class Model(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.layer = torch.nn.Linear(1, 1, bias=False)
+            torch.nn.init.zeros_(self.layer.weight)
+            self.gradients = []
+
+        def on_before_optimizer_step(self, optimizer):
+            self.gradients.append(self.layer.weight.grad.item())
+
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if batch_idx == 2:
+                self.trainer.save_checkpoint(tmp_path / "batch.ckpt")
+                self.trainer.save_checkpoint(tmp_path / "weights.ckpt", weights_only=True)
+
+    def fit(ckpt_path=None):
+        model = Model()
+        trainer = Trainer(
+            accelerator="cpu",
+            max_epochs=1,
+            accumulate_grad_batches=2,
+            val_check_interval=0.5,
+            num_sanity_val_steps=0,
+            callbacks=[ModelCheckpoint(dirpath=tmp_path, filename="{step}", save_top_k=-1)],
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            logger=False,
+        )
+        # Identical batches isolate gradient restoration from the dataloader position.
+        trainer.fit(model, DataLoader(torch.ones(6, 1)), DataLoader(torch.ones(1, 1)), ckpt_path=ckpt_path)
+        return model
+
+    uninterrupted = fit()
+    resumed = fit(tmp_path / filename)
+    assert resumed.gradients == uninterrupted.gradients[1:]
+    torch.testing.assert_close(resumed.layer.weight, uninterrupted.layer.weight)
+    assert "accumulated_gradients" not in torch.load(tmp_path / "step=3.ckpt", weights_only=True)
+    assert "accumulated_gradients" not in torch.load(tmp_path / "weights.ckpt", weights_only=True)
+
+
+def test_accumulated_gradients_skip_frozen_parameters(tmp_path):
+    """Freezing a parameter on resume must prevent even the first optimizer step from updating it."""
+    path = tmp_path / "mid.ckpt"
+
+    class Model(BoringModel):
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if batch_idx == 2:
+                self.trainer.save_checkpoint(path)
+
+    def fit(model, ckpt_path=None):
+        trainer = Trainer(
+            accelerator="cpu",
+            max_epochs=1,
+            accumulate_grad_batches=2,
+            limit_val_batches=0,
+            enable_checkpointing=False,
+            logger=False,
+        )
+        trainer.fit(model, DataLoader(torch.ones(4, 32)), ckpt_path=ckpt_path)
+
+    uninterrupted = Model()
+    fit(uninterrupted)
+    saved_weight = torch.load(path, weights_only=True)["state_dict"]["layer.weight"]
+    resumed = Model()
+    resumed.layer.weight.requires_grad_(False)
+    fit(resumed, path)
+
+    assert torch.equal(resumed.layer.weight, saved_weight)
+    assert torch.equal(resumed.layer.bias, uninterrupted.layer.bias)
+
+
+def test_missing_accumulated_gradients(tmp_path):
+    """Parallel strategies cannot save rank-local gradients. Older checkpoints also lack these gradients."""
+    trainer = Trainer(accelerator="cpu", devices=2, strategy="ddp", accumulate_grad_batches=2, logger=False)
+    trainer.strategy.connect(BoringModel())
+    trainer.state.fn = TrainerFn.FITTING
+    trainer.fit_loop.epoch_loop.batch_progress.increment_by(3)
+    with pytest.warns(UserWarning, match="DDPStrategy does not support"):
+        trainer.save_checkpoint(tmp_path / "parallel.ckpt")
+    assert "accumulated_gradients" not in torch.load(tmp_path / "parallel.ckpt", weights_only=True)
+
+    trainer = Trainer(accelerator="cpu", accumulate_grad_batches=2, logger=False)
+    trainer.strategy.connect(BoringModel())
+    trainer.state.fn = TrainerFn.FITTING
+    with pytest.warns(UserWarning, match="checkpoint does not contain accumulated gradients"):
+        trainer._checkpoint_connector.restore(tmp_path / "parallel.ckpt")
+
+
+def _fit_with_accumulation(tmp_path, precision="32-true", factor=2, resume=False, **kwargs):
+    class Model(BoringModel):
+        def on_train_start(self):
+            self.had_gradient = self.layer.weight.grad is not None
+            self.gradients = []
+
+        def training_step(self, batch, batch_idx):
+            return (self.layer.weight - batch).square().mean()
+
+        def on_before_optimizer_step(self, optimizer):
+            self.gradients.append(self.layer.weight.grad.item())
+
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if batch_idx == 2:
+                self.trainer.save_checkpoint(tmp_path / "mid.ckpt")
+
+    if precision == "16-mixed":
+        scaler = torch.amp.GradScaler("cpu", init_scale=128 if resume else 65536)
+        kwargs["plugins"] = MixedPrecision(precision, "cpu", scaler=scaler)
+    elif "plugins" not in kwargs:
+        kwargs["precision"] = precision
+    trainer = Trainer(
+        accelerator="cpu",
+        devices=1,
+        max_epochs=1,
+        accumulate_grad_batches=factor,
+        limit_val_batches=0,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        logger=False,
+        **kwargs,
+    )
+    model = Model()
+    model.layer = torch.nn.Linear(1, 1, bias=False)
+    torch.nn.init.zeros_(model.layer.weight)
+    trainer.fit(model, DataLoader(torch.ones(6, 1)), ckpt_path=tmp_path / "mid.ckpt" if resume else None)
+    return model
+
+
+@pytest.mark.parametrize("precision", ["32-true", "bf16-mixed", "16-mixed"])
+def test_accumulated_gradients_precision(tmp_path, precision):
+    uninterrupted = _fit_with_accumulation(tmp_path, precision)
+    resumed = _fit_with_accumulation(tmp_path, precision, resume=True)
+    assert resumed.gradients == uninterrupted.gradients[1:]
+    assert torch.equal(resumed.layer.weight, uninterrupted.layer.weight)
+
+    targets = ["32-true", "bf16-mixed"] if precision == "16-mixed" else ["16-mixed"]
+    for target in targets:
+        with pytest.warns(UserWarning, match="precision"):
+            changed = _fit_with_accumulation(tmp_path, target, resume=True)
+        assert not changed.had_gradient
+        assert changed.gradients[0] == pytest.approx(-0.8)
+
+
+def test_accumulated_gradients_disabled_scaler(tmp_path):
+    _fit_with_accumulation(tmp_path, "16-mixed")
+    plugin = MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu", enabled=False))
+    with pytest.warns(UserWarning, match="loss scale"):
+        resumed = _fit_with_accumulation(tmp_path, plugins=plugin, resume=True)
+    assert not resumed.had_gradient
+
+
+def test_accumulated_gradients_changed_window(tmp_path):
+    _fit_with_accumulation(tmp_path)
+    with pytest.warns(UserWarning, match="accumulate_grad_batches"):
+        resumed = _fit_with_accumulation(tmp_path, factor=4, resume=True)
+    assert not resumed.had_gradient
+
+
+def test_accumulated_gradients_scheduler(tmp_path):
+    _fit_with_accumulation(tmp_path, factor=1, callbacks=[GradientAccumulationScheduler({0: 2})])
+    with pytest.warns(UserWarning, match="accumulate_grad_batches"):
+        resumed = _fit_with_accumulation(
+            tmp_path, factor=1, callbacks=[GradientAccumulationScheduler({0: 2})], resume=True
+        )
+    assert not resumed.had_gradient
+
+
+def test_accumulated_gradients_single_process_ddp(tmp_path, single_process_pg):
+    uninterrupted = _fit_with_accumulation(tmp_path, strategy="ddp")
+    resumed = _fit_with_accumulation(tmp_path, strategy="ddp", resume=True)
+    assert resumed.gradients == uninterrupted.gradients[1:]
+    assert torch.equal(resumed.layer.weight, uninterrupted.layer.weight)
+
+
+@pytest.mark.parametrize("callback", [OnExceptionCheckpoint, ModelCheckpoint])
+def test_accumulated_gradients_incomplete_batch(tmp_path, callback):
+    class Model(BoringModel):
+        def training_step(self, batch, batch_idx):
+            if batch_idx == 3:
+                raise RuntimeError("interrupted")
+            return super().training_step(batch, batch_idx)
+
+    kwargs = {"save_on_exception": True} if callback is ModelCheckpoint else {}
+    trainer = Trainer(
+        accelerator="cpu",
+        callbacks=[callback(dirpath=tmp_path, filename="error", **kwargs)],
+        enable_progress_bar=False,
+        max_epochs=1,
+        accumulate_grad_batches=2,
+        limit_val_batches=0,
+        logger=False,
+    )
+    with pytest.warns(UserWarning, match="incomplete batch"), pytest.raises(RuntimeError, match="interrupted"):
+        trainer.fit(Model())
+    path = tmp_path / "error.ckpt"
+    assert "accumulated_gradients" not in torch.load(path, weights_only=True)
+    trainer = Trainer(
+        accelerator="cpu", accumulate_grad_batches=2, max_steps=2, logger=False, default_root_dir=tmp_path
+    )
+    with pytest.warns(UserWarning, match="incomplete batch"):
+        trainer.fit(BoringModel(), ckpt_path=path)
