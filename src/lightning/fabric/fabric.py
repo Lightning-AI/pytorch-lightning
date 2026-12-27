@@ -15,7 +15,7 @@ import inspect
 import os
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -29,7 +29,7 @@ from typing import (
 
 import torch
 import torch.nn as nn
-from lightning_utilities.core.apply_func import apply_to_collection
+from lightning_utilities.core.apply_func import apply_to_collection, is_dataclass_instance
 from lightning_utilities.core.overrides import is_overridden
 from torch import Tensor
 from torch.optim import Optimizer
@@ -64,7 +64,7 @@ from lightning.fabric.utilities.init import _has_meta_device_parameters_or_buffe
 from lightning.fabric.utilities.rank_zero import rank_zero_deprecation, rank_zero_warn
 from lightning.fabric.utilities.registry import _load_external_callbacks
 from lightning.fabric.utilities.seed import seed_everything
-from lightning.fabric.utilities.types import ReduceOp
+from lightning.fabric.utilities.types import ReduceOp, _Stateful
 from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.fabric.wrappers import (
     _FabricDataLoader,
@@ -920,6 +920,11 @@ class Fabric:
 
         """
         unwrapped_state = _unwrap_objects(state)
+        if state:
+            dataclasses = {k: v for k, v in state.items() if is_dataclass_instance(v) and isinstance(v, _Stateful)}
+            # Keep the unwrapped copies if direct loading could bypass a wrapper or update shared state twice.
+            if dataclasses and _is_plain_state(dataclasses, set()):
+                unwrapped_state.update(dataclasses)
         remainder = self._strategy.load_checkpoint(
             path=path,
             state=unwrapped_state,
@@ -1272,3 +1277,21 @@ class Fabric:
         callbacks = callbacks if isinstance(callbacks, list) else [callbacks]
         callbacks.extend(_load_external_callbacks("lightning.fabric.callbacks_factory"))
         return callbacks
+
+
+def _is_plain_state(obj: Any, seen: set[int]) -> bool:
+    if type(obj) in (int, float, bool, str, bytes, type(None), Tensor):
+        return True
+    if id(obj) in seen:
+        return False
+    seen.add(id(obj))
+    if type(obj) is dict:
+        return all(_is_plain_state(value, seen) for value in obj.values())
+    if type(obj) in (list, tuple):
+        return all(_is_plain_state(value, seen) for value in obj)
+    if is_dataclass_instance(obj) and not hasattr(type(obj), "__slots__"):
+        return all(
+            not isinstance(vars(type(obj)).get(name), cached_property) and _is_plain_state(value, seen)
+            for name, value in vars(obj).items()
+        )
+    return False

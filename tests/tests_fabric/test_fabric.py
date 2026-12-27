@@ -15,6 +15,7 @@ import inspect
 import os
 import warnings
 from contextlib import nullcontext
+from dataclasses import dataclass, field
 from re import escape
 from unittest import mock
 from unittest.mock import ANY, MagicMock, Mock, PropertyMock, call
@@ -1133,6 +1134,133 @@ def test_load_wrapped_objects(setup, tmp_path):
     remainder = fabric.load(tmp_path, state)
     assert state == expected
     assert remainder == expected_remainder
+
+
+@dataclass
+class _Counter:
+    step: int = 0
+
+    def state_dict(self):
+        return {"step": self.step}
+
+    def load_state_dict(self, state_dict):
+        self.step = state_dict["step"]
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_load_stateful_dataclass(tmp_path, frozen):
+    @dataclass(frozen=frozen)
+    class Progress:
+        step: int = 0
+
+        def state_dict(self):
+            return {"step": self.step}
+
+        def load_state_dict(self, state_dict):
+            self.step = state_dict["step"]
+
+    fabric = Fabric(accelerator="cpu", devices=1)
+    path = tmp_path / "checkpoint.pt"
+    fabric.save(path, {"progress": _Counter(100), "metadata": {"epoch": 2}, "extra": 42})
+    progress = Progress()
+    state = {"progress": progress, "metadata": {}}
+    if frozen:
+        with pytest.raises(ValueError, match="frozen dataclass"):
+            fabric.load(path, state)
+        return
+
+    assert fabric.load(path, state) == {"extra": 42}
+    assert state["progress"] is progress
+    assert progress.step == 100
+    assert state["metadata"] == {"epoch": 2}
+
+
+@pytest.mark.parametrize("attribute", ["metrics", "history", "inner", "position"])
+def test_load_stateful_dataclass_in_place(tmp_path, attribute):
+    @dataclass
+    class Progress:
+        step: int = 0
+        metrics: dict = field(default_factory=dict)
+        history: list = field(default_factory=list)
+        inner: _Counter = field(default_factory=_Counter)
+
+        def __post_init__(self):
+            self.position = 0
+
+        def state_dict(self):
+            return {
+                "step": self.step,
+                "metrics": self.metrics,
+                "history": self.history,
+                "inner": self.inner.step,
+                "position": self.position,
+            }
+
+        def load_state_dict(self, state_dict):
+            self.step = state_dict["step"]
+            self.metrics.update(state_dict["metrics"])
+            self.history[:] = state_dict["history"]
+            self.inner.step = state_dict["inner"]
+            self.position = state_dict["position"]
+
+    fabric = Fabric(accelerator="cpu", devices=1)
+    path = tmp_path / "checkpoint.pt"
+    saved = Progress(100, {"best": 0.9}, [1, 2], _Counter(7))
+    saved.position = 42
+    fabric.save(path, {"progress": saved})
+    progress = Progress()
+    state = {"progress": progress}
+    fabric.load(path, state)
+
+    assert state["progress"].step == 100
+    assert getattr(state["progress"], attribute) == getattr(saved, attribute)
+    assert state["progress"] is progress
+
+
+def test_load_stateful_dataclass_shared(tmp_path):
+    fabric = Fabric(accelerator="cpu", devices=1)
+    path = tmp_path / "checkpoint.pt"
+    fabric.save(path, {"first": _Counter(1), "second": _Counter(2)})
+    progress = _Counter()
+    state = {"first": progress, "second": progress}
+    fabric.load(path, state)
+    assert state["first"].step == 1
+    assert state["second"].step == 2
+    assert progress.step == 0
+
+
+@pytest.mark.skipif(not torch.distributed.is_gloo_available(), reason="Requires Gloo")
+def test_load_stateful_dataclass_wrapped_model(tmp_path):
+    @dataclass
+    class TrainState:
+        model: nn.Module
+        metrics: dict = field(default_factory=dict)
+        step: int = 0
+
+        def state_dict(self):
+            return {"model": self.model.state_dict(), "metrics": self.metrics, "step": self.step}
+
+        def load_state_dict(self, state_dict):
+            self.model.load_state_dict(state_dict["model"])
+            self.metrics.update(state_dict["metrics"])
+            self.step = state_dict["step"]
+
+    fabric = Fabric(accelerator="cpu", devices=1, strategy="ddp")
+    fabric.launch()
+    model = fabric.setup(nn.Linear(1, 1))
+    nn.init.ones_(model.weight)
+    path = tmp_path / "checkpoint.pt"
+    fabric.save(path, {"train": TrainState(model, {"best": 0.9}, 3)})
+    nn.init.zeros_(model.weight)
+    train = TrainState(model)
+    state = {"train": train}
+    fabric.load(path, state)
+
+    torch.testing.assert_close(model.weight, torch.ones_like(model.weight))
+    assert state["train"].metrics == {"best": 0.9}
+    assert state["train"].step == 3
+    assert train.model is model
+    assert train.step == 0
 
 
 def test_load_raw():
