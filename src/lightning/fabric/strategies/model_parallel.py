@@ -619,6 +619,16 @@ def _rekey_optimizer_state_if_needed(optimizer_state_dict: dict[str, Any], modul
     from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
     from torch.distributed.fsdp import OptimStateKeyType
 
-    if isinstance(list(optimizer_state_dict["state"].keys())[0], int):
+    if not optimizer_state_dict["state"]:
+        # FSDP infers the key type from state alone, even when SGD only has parameter groups.
+        param_id = next((p for group in optimizer_state_dict["param_groups"] for p in group["params"]), None)
+        if isinstance(param_id, int):
+            rekeyed = FSDP.rekey_optim_state_dict(
+                {**optimizer_state_dict, "state": {param_id: {}}}, OptimStateKeyType.PARAM_NAME, module
+            )
+            return {**optimizer_state_dict, "param_groups": rekeyed["param_groups"]}
+        return optimizer_state_dict
+
+    if isinstance(next(iter(optimizer_state_dict["state"])), int):
         optimizer_state_dict = FSDP.rekey_optim_state_dict(optimizer_state_dict, OptimStateKeyType.PARAM_NAME, module)
     return optimizer_state_dict
