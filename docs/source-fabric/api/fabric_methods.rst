@@ -76,6 +76,16 @@ data tensors to the correct device automatically.
     train_data, test_data = fabric.setup_dataloaders(train_data, test_data, use_distributed_sampler=False)
 
 
+With multiple DDP processes, Fabric draws indices from a wrapped sampler such as
+``SubsetRandomSampler`` using PyTorch's default CPU generator seeded with ``seed + epoch``.
+The seed comes from ``seed_everything`` and defaults to 0, as in PyTorch's ``DistributedSampler``.
+Fabric counts each iteration over the data loader as a new epoch and restores the CPU RNG state after sampling.
+
+This can change the sample order compared with earlier releases. The ``ddp_spawn`` and ``ddp_fork``
+strategies keep their previous behavior. If your sampler uses NumPy or a separate generator,
+make sure it produces the same sequence on every rank.
+
+
 backward
 ========
 

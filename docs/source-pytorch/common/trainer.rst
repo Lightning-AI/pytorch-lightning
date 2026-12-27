@@ -1164,6 +1164,15 @@ See :paramref:`lightning.pytorch.trainer.Trainer.params.use_distributed_sampler`
     # default used by the Trainer
     trainer = Trainer(use_distributed_sampler=True)
 
+With multiple DDP processes, Lightning draws indices from a wrapped sampler such as
+``SubsetRandomSampler`` using PyTorch's default CPU generator seeded with ``seed + epoch``.
+The seed comes from ``seed_everything`` and defaults to 0, as in PyTorch's ``DistributedSampler``.
+Lightning restores the CPU RNG state after sampling. This also applies to shuffled prediction loaders.
+
+This can change the sample order compared with earlier releases. The ``ddp_spawn`` and ``ddp_fork``
+strategies keep their previous behavior. If your sampler uses NumPy or a separate generator,
+make sure it produces the same sequence on every rank.
+
 By setting to False, you have to add your own distributed sampler:
 
 .. code-block:: python

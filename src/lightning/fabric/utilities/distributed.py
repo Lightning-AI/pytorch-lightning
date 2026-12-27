@@ -333,21 +333,29 @@ class _DatasetSamplerWrapper(Dataset):
                 " or set `use_distributed_sampler=False` if you want to handle distributed sampling yourself."
             )
         self._sampler = sampler
+        self.use_epoch_seed = True
         # defer materializing an iterator until it is necessary
         self._sampler_list: Optional[list[Any]] = None
 
     @override
     def __getitem__(self, index: int) -> Any:
         if self._sampler_list is None:
-            self._sampler_list = list(self._sampler)
+            self.reset()
+        assert self._sampler_list is not None
         return self._sampler_list[index]
 
     def __len__(self) -> int:
         return len(self._sampler)
 
-    def reset(self) -> None:
-        """Reset the sampler list in order to get new sampling."""
-        self._sampler_list = list(self._sampler)
+    def reset(self, wrapper: Optional[DistributedSampler] = None) -> None:
+        """Draw the same indices on every rank without advancing the caller's CPU RNG."""
+        seed = None
+        if self.use_epoch_seed and wrapper is not None and wrapper.num_replicas > 1:
+            seed = wrapper.seed + wrapper.epoch
+        with torch.random.fork_rng(devices=[], enabled=seed is not None):
+            if seed is not None:
+                torch.random.default_generator.manual_seed(seed)
+            self._sampler_list = list(self._sampler)
 
 
 class DistributedSamplerWrapper(DistributedSampler):
@@ -357,9 +365,9 @@ class DistributedSamplerWrapper(DistributedSampler):
     sampler replacement is enabled.
 
     Note:
-        The purpose of this wrapper is to take care of sharding the sampler indices. It is up to the underlying
-        sampler to handle randomness and shuffling. The ``shuffle`` and ``seed`` arguments on this wrapper won't
-        have any effect.
+        With multiple replicas, the wrapper seeds PyTorch's default CPU generator with ``seed + epoch`` while
+        drawing indices, then restores its state. Lightning keeps the inherited RNG stream for spawn and fork.
+        Samplers using NumPy or their own generators must ensure identical draws across ranks themselves.
 
     """
 
@@ -368,7 +376,7 @@ class DistributedSamplerWrapper(DistributedSampler):
 
     @override
     def __iter__(self) -> Iterator:
-        self.dataset.reset()
+        self.dataset.reset(self)
         return (self.dataset[index] for index in super().__iter__())
 
     @override

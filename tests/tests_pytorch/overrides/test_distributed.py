@@ -19,7 +19,12 @@ from torch.utils.data import BatchSampler, SequentialSampler
 
 from lightning.fabric.utilities.data import has_len
 from lightning.pytorch import LightningModule, Trainer, seed_everything
-from lightning.pytorch.overrides.distributed import UnrepeatedDistributedSampler, _IndexBatchSamplerWrapper
+from lightning.pytorch.overrides.distributed import (
+    UnrepeatedDistributedSampler,
+    UnrepeatedDistributedSamplerWrapper,
+    _IndexBatchSamplerWrapper,
+)
+from lightning.pytorch.trainer.states import RunningStage
 from tests_pytorch.helpers.runif import RunIf
 
 
@@ -96,3 +101,34 @@ def test_index_batch_sampler():
     b1 = next(iterator)
     assert b1 == [3, 4, 5]
     assert index_batch_sampler.seen_batch_indices == [b0, b1]
+
+
+@pytest.mark.parametrize("sampler_cls", [torch.utils.data.RandomSampler, torch.utils.data.SubsetRandomSampler])
+def test_unrepeated_sampler_randomness(sampler_cls):
+    data = range(31)
+    for epoch in (0, 1):
+        shards = []
+        for rank in range(2):
+            sampler = UnrepeatedDistributedSamplerWrapper(
+                sampler_cls(data), num_replicas=2, rank=rank, shuffle=True, seed=42
+            )
+            sampler.set_epoch(epoch)
+            torch.rand(rank + 1)
+            state = torch.get_rng_state()
+            shards.append(list(sampler))
+            assert torch.equal(torch.get_rng_state(), state)
+        assert [len(shard) for shard in shards] == [16, 15]
+        assert sorted(shards[0] + shards[1]) == list(data)
+
+
+@pytest.mark.parametrize("strategy", ["ddp_spawn", pytest.param("ddp_fork", marks=RunIf(skip_windows=True))])
+def test_predict_multiprocessing_sampler_order(strategy):
+    trainer = Trainer(accelerator="cpu", devices=2, strategy=strategy)
+    data = range(32)
+    sampler = torch.utils.data.SubsetRandomSampler(data)
+    wrapped = trainer._data_connector._resolve_sampler(
+        torch.utils.data.DataLoader(data, sampler=sampler), shuffle=False, mode=RunningStage.PREDICTING
+    )
+    with torch.random.fork_rng(devices=[]):
+        expected = list(sampler)
+    assert list(wrapped) == expected[::2]

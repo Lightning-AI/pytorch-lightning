@@ -501,6 +501,40 @@ def test_setup_dataloaders_distributed_sampler_parity(shuffle, batch_size):
     assert fabric_dataloader._dataloader.sampler.epoch == 1
 
 
+@RunIf(standalone=True, skip_windows=True)
+def test_ddp_random_sampler_coverage(monkeypatch):
+    """Each rank must shard the same permutation even if preprocessing consumes different numbers of draws."""
+    monkeypatch.delenv("PL_GLOBAL_SEED", raising=False)
+    fabric = Fabric(accelerator="cpu", devices=2, strategy="ddp")
+    fabric.launch()
+    data = range(200)
+    for seed in (None, 42):
+        if seed is not None:
+            seed_everything(seed)
+        loader = fabric.setup_dataloaders(
+            DataLoader(data, batch_size=10, sampler=torch.utils.data.SubsetRandomSampler(data))
+        )
+        for epoch in range(2):
+            torch.rand(fabric.global_rank + 1)
+            shards = fabric.all_gather(torch.cat(list(loader)))
+            indices = shards.T.flatten()
+            assert indices.sort().values.tolist() == list(data)
+            generator = torch.Generator().manual_seed((seed or 0) + epoch)
+            assert torch.equal(indices, torch.randperm(len(data), generator=generator))
+
+
+@pytest.mark.parametrize("strategy", ["ddp_spawn", pytest.param("ddp_fork", marks=RunIf(skip_windows=True))])
+def test_multiprocessing_sampler_order(strategy):
+    fabric = Fabric(accelerator="cpu", devices=2, strategy=strategy)
+    fabric._launched = True
+    data = range(32)
+    sampler = torch.utils.data.SubsetRandomSampler(data)
+    loader = fabric.setup_dataloaders(DataLoader(data, sampler=sampler))
+    with torch.random.fork_rng(devices=[]):
+        expected = list(sampler)
+    assert list(loader.sampler) == expected[::2]
+
+
 @mock.patch.dict(os.environ, {}, clear=True)
 def test_seed_everything():
     """Test that seed everything is static and sets the worker init function on the dataloader."""

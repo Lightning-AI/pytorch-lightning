@@ -333,3 +333,46 @@ def test_distributed_sampler_wrapper_set_epoch():
     wrapper.set_epoch(5)  # Should not raise
     assert wrapper.epoch == 5
     assert sampler_non_callable.set_epoch == "not a method"  # Should remain unchanged
+
+
+class _RandomSampler(_CustomSampler):
+    def __iter__(self):
+        yield from torch.randperm(len(self)).tolist()
+
+
+def test_distributed_sampler_wrapper_randomness():
+    data = range(32)
+    with torch.random.fork_rng(devices=[]), mock.patch("torch.cuda.manual_seed_all") as seed_cuda:
+        for epoch in (0, 1, 0):
+            expected = torch.randperm(len(data), generator=torch.Generator().manual_seed(17 + epoch)).tolist()
+            for rank in range(2):
+                wrapper = DistributedSamplerWrapper(
+                    _RandomSampler(data), num_replicas=2, rank=rank, shuffle=False, seed=17
+                )
+                wrapper.set_epoch(epoch)
+                torch.rand(rank + 1)
+                state = torch.get_rng_state()
+                assert list(wrapper) == list(wrapper) == expected[rank::2]
+                assert torch.equal(torch.get_rng_state(), state)
+        seed_cuda.assert_not_called()
+
+
+def test_distributed_sampler_wrapper_single_replica():
+    data = range(32)
+    wrapper = DistributedSamplerWrapper(_RandomSampler(data), num_replicas=1, rank=0, shuffle=False)
+    with torch.random.fork_rng(devices=[]):
+        expected = list(_RandomSampler(data))
+    assert list(wrapper) == expected
+
+
+def test_distributed_sampler_wrapper_restores_rng_on_error():
+    class FailingSampler(_RandomSampler):
+        def __iter__(self):
+            yield from super().__iter__()
+            raise RuntimeError("sampling failed")
+
+    wrapper = DistributedSamplerWrapper(FailingSampler(range(8)), num_replicas=2, rank=0)
+    state = torch.get_rng_state()
+    with pytest.raises(RuntimeError, match="sampling failed"):
+        list(wrapper)
+    assert torch.equal(torch.get_rng_state(), state)

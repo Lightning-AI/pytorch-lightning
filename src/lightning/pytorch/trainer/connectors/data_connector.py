@@ -22,6 +22,7 @@ from torch.utils.data import BatchSampler, DataLoader, RandomSampler, Sampler, S
 from torch.utils.data.distributed import DistributedSampler
 
 import lightning.pytorch as pl
+from lightning.fabric.utilities import distributed
 from lightning.fabric.utilities.data import (
     _auto_add_worker_init_fn,
     _replace_dunder_methods,
@@ -31,6 +32,7 @@ from lightning.fabric.utilities.data import (
 )
 from lightning.fabric.utilities.distributed import DistributedSamplerWrapper, _InfiniteBarrier
 from lightning.pytorch.overrides.distributed import UnrepeatedDistributedSamplerWrapper
+from lightning.pytorch.strategies.launchers import _MultiProcessingLauncher
 from lightning.pytorch.trainer import call
 from lightning.pytorch.trainer.states import RunningStage, TrainerFn
 from lightning.pytorch.utilities.combined_loader import CombinedLoader
@@ -206,6 +208,11 @@ class _DataConnector:
                 overfit_batches=self.trainer.overfit_batches,
                 **distributed_sampler_kwargs,
             )
+
+            if isinstance(sampler.dataset, distributed._DatasetSamplerWrapper):
+                sampler.dataset.use_epoch_seed = not isinstance(
+                    self.trainer.strategy.launcher, _MultiProcessingLauncher
+                )
 
             # update docs too once this is resolved
             trainer_fn = self.trainer.state.fn
