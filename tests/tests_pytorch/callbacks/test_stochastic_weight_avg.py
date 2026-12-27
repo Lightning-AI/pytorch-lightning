@@ -27,7 +27,7 @@ from torch.utils.data import DataLoader
 
 from lightning.fabric.utilities.imports import _TORCH_GREATER_EQUAL_2_6
 from lightning.pytorch import Trainer
-from lightning.pytorch.callbacks import StochasticWeightAveraging
+from lightning.pytorch.callbacks import ModelCheckpoint, StochasticWeightAveraging
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset, RandomIterableDataset
 from lightning.pytorch.strategies import Strategy
 from lightning.pytorch.strategies.launchers import _MultiProcessingLauncher
@@ -420,3 +420,31 @@ def test_swa_with_infinite_epochs_and_batchnorm(tmp_path):
 
 def _backward_patch(trainer: Trainer) -> AbstractContextManager:
     return mock.patch.object(Strategy, "backward", wraps=trainer.strategy.backward)
+
+
+@pytest.mark.parametrize("strategy", ["cos", "linear"])
+def test_swa_checkpoint_default_load(tmp_path, strategy):
+    def make_trainer():
+        return Trainer(
+            default_root_dir=tmp_path,
+            accelerator="cpu",
+            devices=1,
+            max_epochs=4,
+            limit_train_batches=1,
+            limit_val_batches=0,
+            logger=False,
+            enable_progress_bar=False,
+            callbacks=[
+                StochasticWeightAveraging(
+                    swa_lrs=0.01, swa_epoch_start=1, annealing_epochs=8, annealing_strategy=strategy
+                ),
+                ModelCheckpoint(dirpath=tmp_path, save_top_k=-1, filename="{epoch}"),
+            ],
+        )
+
+    trainer = make_trainer()
+    trainer.fit(BoringModel())
+    resumed = make_trainer()
+    resumed.fit(BoringModel(), ckpt_path=tmp_path / "epoch=1.ckpt")
+    assert resumed.global_step == trainer.global_step
+    assert resumed.optimizers[0].param_groups[0]["lr"] == trainer.optimizers[0].param_groups[0]["lr"]

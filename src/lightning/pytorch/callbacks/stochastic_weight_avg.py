@@ -36,6 +36,25 @@ from lightning.pytorch.utilities.types import LRSchedulerConfig
 _AVG_FN = Callable[[Tensor, Tensor, Tensor], Tensor]
 
 
+class _SWALR(SWALR):
+    """Backport the weights-only compatible SWALR state format from PyTorch 2.10."""
+
+    @override
+    def state_dict(self) -> dict[str, Any]:
+        state = super().state_dict()
+        strategies = {self._cosine_anneal: "cos", self._linear_anneal: "linear"}
+        state["_anneal_strategy"] = strategies[state.pop("anneal_func")]
+        return state
+
+    @override
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        if "_anneal_strategy" in state_dict:
+            state_dict = state_dict.copy()
+            functions = {"cos": self._cosine_anneal, "linear": self._linear_anneal}
+            state_dict["anneal_func"] = functions[state_dict.pop("_anneal_strategy")]
+        super().load_state_dict(state_dict)
+
+
 class StochasticWeightAveraging(Callback):
     def __init__(
         self,
@@ -200,9 +219,10 @@ class StochasticWeightAveraging(Callback):
                 group["initial_lr"] = lr
 
             assert trainer.max_epochs is not None
+            scheduler_cls = _SWALR if SWALR.state_dict is LRScheduler.state_dict else SWALR
             self._swa_scheduler = cast(
                 LRScheduler,
-                SWALR(
+                scheduler_cls(
                     optimizer,
                     swa_lr=self._swa_lrs,  # type: ignore[arg-type]
                     anneal_epochs=self._annealing_epochs,
@@ -231,8 +251,7 @@ class StochasticWeightAveraging(Callback):
                 if scheduler_cfg.interval != "epoch" or scheduler_cfg.frequency != 1:
                     rank_zero_warn(f"SWA is currently only supported every epoch. Found {scheduler_cfg}")
                 rank_zero_info(
-                    f"Swapping scheduler `{scheduler_cfg.scheduler.__class__.__name__}`"
-                    f" for `{self._swa_scheduler.__class__.__name__}`"
+                    f"Swapping scheduler `{scheduler_cfg.scheduler.__class__.__name__}` for `{SWALR.__name__}`"
                 )
                 trainer.lr_scheduler_configs[0] = default_scheduler_cfg
             else:
