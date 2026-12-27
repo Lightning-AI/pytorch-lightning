@@ -53,6 +53,33 @@ def test_multi_gpu_model_ddp_test_only(tmp_path):
     trainer.test(model, datamodule=dm)
 
 
+@RunIf(standalone=True)
+@pytest.mark.parametrize("accelerator", ["cpu", pytest.param("gpu", marks=RunIf(min_cuda_gpus=3))])
+def test_ddp_all_gather_at_validation_epoch_end(tmp_path, accelerator):
+    """Check every rank's value in validation-only DDP, where two ranks missed the reported corruption (#18872)."""
+
+    class TestModel(BoringModel):
+        gathered = None
+
+        def on_validation_epoch_end(self):
+            rank = torch.tensor([self.global_rank], device=self.device)
+            self.gathered = self.all_gather(rank)
+            expected = torch.arange(3, device=self.device).unsqueeze(1)
+            torch.testing.assert_close(self.gathered, expected)
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator=accelerator,
+        devices=3,
+        strategy=DDPStrategy(static_graph=True),
+        limit_val_batches=1,
+        barebones=True,
+    )
+    model = TestModel()
+    trainer.validate(model)
+    assert model.gathered is not None
+
+
 @RunIf(min_cuda_gpus=2, standalone=True, sklearn=True)
 def test_multi_gpu_model_ddp_fit_test(tmp_path):
     seed_everything(4321)
