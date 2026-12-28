@@ -239,6 +239,27 @@ class OnEpochLayerFinetuning(BaseFinetuning):
         self.unfreeze_and_add_param_group(pl_module.layer[epoch + 1], optimizer)
 
 
+@pytest.mark.parametrize(
+    "make_modules",
+    [
+        pytest.param(lambda backbone: backbone.children(), id="generator"),
+        pytest.param(lambda backbone: [backbone.children()], id="nested_generator"),
+    ],
+)
+def test_unfreeze_and_add_param_group_one_shot_iterable(make_modules):
+    """Test that modules passed as a one-shot iterable are both unfrozen and added to the optimizer."""
+    backbone = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 2))
+    head = nn.Linear(2, 1)
+    BaseFinetuning.freeze(backbone)
+    optimizer = SGD(head.parameters(), lr=0.1)
+
+    BaseFinetuning.unfreeze_and_add_param_group(make_modules(backbone), optimizer, lr=0.1)
+
+    assert all(p.requires_grad for p in backbone.parameters())
+    assert len(optimizer.param_groups) == 2
+    assert len(optimizer.param_groups[1]["params"]) == len(list(backbone.parameters()))
+
+
 def test_base_finetuning_internal_optimizer_metadata(tmp_path):
     """Test the param_groups updates are properly saved within the internal state of the BaseFinetuning Callbacks."""
 
