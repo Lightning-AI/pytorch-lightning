@@ -71,6 +71,32 @@ def test_unrepeated_distributed_sampler(shuffle):
     assert indices[3][-1] == 35 if shuffle else 99
 
 
+@pytest.mark.parametrize("shuffle", [False, True])
+@pytest.mark.parametrize(("length", "world_size"), [(103, 4), (8, 8), (13, 1), (0, 3), (5, 5)])
+def test_unrepeated_distributed_sampler_partition(shuffle, length, world_size):
+    """Test that the ranks get a disjoint partition of the dataset that matches the reference strided subsampling."""
+    dataset = range(length)
+    epoch = 3
+    if shuffle:
+        generator = torch.Generator()
+        generator.manual_seed(epoch)
+        reference = torch.randperm(length, generator=generator).tolist()
+    else:
+        reference = list(range(length))
+
+    gathered = []
+    for rank in range(world_size):
+        sampler = UnrepeatedDistributedSampler(dataset, rank=rank, num_replicas=world_size, shuffle=shuffle)
+        sampler.set_epoch(epoch)
+        indices = list(sampler)
+        assert all(type(i) is int for i in indices)
+        assert indices == reference[rank::world_size]
+        assert len(indices) == len(sampler)
+        assert list(sampler) == indices  # re-iterating gives the same indices
+        gathered.extend(indices)
+    assert sorted(gathered) == list(range(length))
+
+
 def test_index_batch_sampler():
     """Test `IndexBatchSampler` properly extracts indices."""
     dataset = range(15)
