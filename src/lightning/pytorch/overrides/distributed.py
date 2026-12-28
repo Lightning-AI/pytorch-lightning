@@ -204,9 +204,9 @@ class UnrepeatedDistributedSampler(DistributedSampler):
         if not isinstance(self.dataset, Sized):
             raise TypeError("The given dataset must implement the `__len__` method.")
         if self.shuffle:
-            # deterministically shuffle based on epoch
+            # deterministically shuffle based on seed and epoch
             g = torch.Generator()
-            g.manual_seed(self.epoch)
+            g.manual_seed(self.seed + self.epoch)
             indices = torch.randperm(len(self.dataset), generator=g).tolist()
         else:
             indices = list(range(len(self.dataset)))

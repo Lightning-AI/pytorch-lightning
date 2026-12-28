@@ -15,7 +15,7 @@ from collections.abc import Iterable
 
 import pytest
 import torch
-from torch.utils.data import BatchSampler, SequentialSampler
+from torch.utils.data import BatchSampler, DistributedSampler, SequentialSampler
 
 from lightning.fabric.utilities.data import has_len
 from lightning.pytorch import LightningModule, Trainer, seed_everything
@@ -69,6 +69,28 @@ def test_unrepeated_distributed_sampler(shuffle):
     assert indices[1][-1] == 30 if shuffle else 101
     assert indices[2][-1] == 29 if shuffle else 102
     assert indices[3][-1] == 35 if shuffle else 99
+
+
+@pytest.mark.parametrize("seed", [0, 57])
+@pytest.mark.parametrize("epoch", [0, 3])
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_unrepeated_distributed_sampler_seed(seed, epoch, shuffle):
+    dataset = range(11)
+    world_size = 3
+    gathered = []
+    for rank in range(world_size):
+        sampler = UnrepeatedDistributedSampler(dataset, rank=rank, num_replicas=world_size, shuffle=shuffle, seed=seed)
+        reference = DistributedSampler(dataset, rank=rank, num_replicas=world_size, shuffle=shuffle, seed=seed)
+        sampler.set_epoch(epoch)
+        reference.set_epoch(epoch)
+
+        indices = list(sampler)
+        # Remove the padding that the native sampler adds to its last rank.
+        assert indices == list(reference)[: len(sampler)]
+        assert list(sampler) == indices
+        gathered.extend(indices)
+
+    assert sorted(gathered) == list(dataset)
 
 
 def test_index_batch_sampler():
