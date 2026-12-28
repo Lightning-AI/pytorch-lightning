@@ -9,6 +9,9 @@ import torch
 
 from lightning.fabric.plugins.io.checkpoint_io import CheckpointIO
 from lightning.fabric.plugins.io.torch_io import TorchCheckpointIO
+from lightning.pytorch import Callback, Trainer
+from lightning.pytorch.callbacks import ModelCheckpoint
+from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.plugins.io.async_plugin import AsyncCheckpointIO
 from tests_pytorch.helpers.runif import RunIf
 
@@ -210,6 +213,83 @@ def test_async_checkpoint_operation_error(operation):
 
     assert checkpoint_io._error is error
     assert checkpoint_io._executor is None
+
+
+def test_async_checkpoint_failed_save_preserves_previous_checkpoint(tmp_path):
+    first_saved = Event()
+    failing_save_started = Event()
+    release = Event()
+
+    class FailingCheckpointIO(TorchCheckpointIO):
+        def save_checkpoint(self, checkpoint, path, storage_options=None):
+            if checkpoint["epoch"] == 1:
+                failing_save_started.set()
+                assert release.wait(timeout=10)
+                raise OSError("checkpoint storage is full")
+            super().save_checkpoint(checkpoint, path, storage_options)
+            first_saved.set()
+
+    class CoordinateSaves(Callback):
+        def on_train_epoch_start(self, trainer, pl_module):
+            if trainer.current_epoch == 1:
+                assert first_saved.wait(timeout=10)
+
+        def on_train_end(self, trainer, pl_module):
+            # ModelCheckpoint has queued the new save and removal of the previous checkpoint.
+            assert failing_save_started.wait(timeout=10)
+            release.set()
+
+    checkpoint_io = AsyncCheckpointIO(FailingCheckpointIO())
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, filename="{epoch}", save_top_k=1)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=2,
+        limit_train_batches=1,
+        limit_val_batches=0,
+        plugins=[checkpoint_io],
+        callbacks=[CoordinateSaves(), checkpoint],
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    try:
+        with pytest.raises(OSError, match="checkpoint storage is full"):
+            trainer.fit(BoringModel())
+    finally:
+        release.set()
+
+    assert TorchCheckpointIO().load_checkpoint(tmp_path / "epoch=0.ckpt", weights_only=True)["epoch"] == 0
+    assert not (tmp_path / "epoch=1.ckpt").exists()
+
+
+def test_async_checkpoint_stops_queue_after_failure():
+    started = Event()
+    release = Event()
+    error = OSError("checkpoint storage is full")
+
+    def failing_save(*args, **kwargs):
+        started.set()
+        assert release.wait(timeout=10)
+        raise error
+
+    base = TorchCheckpointIO()
+    base.save_checkpoint = Mock(side_effect=failing_save)
+    base.remove_checkpoint = Mock(side_effect=RuntimeError("later removal failure"))
+    checkpoint_io = AsyncCheckpointIO(base)
+    try:
+        checkpoint_io.save_checkpoint({}, "first.ckpt")
+        assert started.wait(timeout=10)
+        checkpoint_io.save_checkpoint({}, "second.ckpt")
+        checkpoint_io.remove_checkpoint("previous.ckpt")
+    finally:
+        release.set()
+        with pytest.raises(OSError, match="checkpoint storage is full") as exc_info:
+            checkpoint_io.teardown()
+
+    assert exc_info.value is error
+    assert checkpoint_io._executor is None
+    base.save_checkpoint.assert_called_once_with({}, "first.ckpt")
+    base.remove_checkpoint.assert_not_called()
 
 
 @pytest.mark.parametrize("save_first", [False, True])
