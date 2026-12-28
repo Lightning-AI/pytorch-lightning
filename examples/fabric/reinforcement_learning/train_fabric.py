@@ -103,6 +103,8 @@ def main(args: argparse.Namespace):
     )
     optimizer = agent.configure_optimizers(args.learning_rate)
     agent, optimizer = fabric.setup(agent, optimizer)
+    agent.mark_forward_method("get_action_and_value")
+    agent.mark_forward_method("estimate_returns_and_advantages")
 
     # Player metrics
     rew_avg = torchmetrics.MeanMetric().to(device)
