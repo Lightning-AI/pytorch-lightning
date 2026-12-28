@@ -118,7 +118,7 @@ ______________________________________________________________________
 - **Lightning Fabric** (`src/lightning/fabric/`) — low-level distributed primitives; users keep their own training loops
 - **PyTorch Lightning** (`src/lightning/pytorch/`) — high-level `Trainer`/`LightningModule` framework built on top of Fabric
 
-There are also thin backward-compatibility shims at `src/pytorch_lightning/` and `src/lightning_fabric/` that re-export from the canonical locations above. Keep these in sync when adding public APIs.
+The standalone `pytorch_lightning` and `lightning_fabric` packages are generated from `src/lightning/` at build time. Don't add or edit code under `src/pytorch_lightning/` or `src/lightning_fabric/`.
 
 To set up a local development environment, we recommend using `uv`, which can be installed following their [instructions](https://docs.astral.sh/uv/getting-started/installation/).
 
@@ -153,12 +153,14 @@ source .venv/bin/activate # command may differ based on your shell
 uv pip install ".[dev, examples]"
 ```
 
-Once the dependencies have been installed, install pre-commit and set up the git hook scripts:
+Once the dependencies have been installed, install pre-commit as a uv tool and set up the git hook scripts:
 
 ```bash
-uv pip install pre-commit
+uv tool install pre-commit
 pre-commit install
 ```
+
+If `pre-commit` is not found afterwards, run `uv tool update-shell` to add uv's tool directory to your `PATH`. To run the checks once without installing anything, use `uvx pre-commit run --all-files`.
 
 If you would like more information regarding the uv commands, please refer to uv's documentation for more information on their [pip interface](https://docs.astral.sh/uv/pip/).
 
@@ -176,6 +178,10 @@ The versioned library docs are synced and published externally.
 All added or edited code shall be the own original work of the particular contributor.
 If you use some third-party implementation, all such blocks/functions/modules shall be properly referred and if possible also agreed by code's author. For example - `This code is inspired from http://...`.
 In case you are adding new dependencies, make sure that they are compatible with the actual PyTorch Lightning license (i.e. dependencies should be _at least_ as permissive as the PyTorch Lightning license).
+
+### AI-assisted contributions
+
+AI tools are welcome! Just make sure a human understands, and takes responsibility for, every contribution. Please read our [AI policy](https://github.com/Lightning-AI/pytorch-lightning/blob/master/AI_POLICY.md) before opening an issue or PR.
 
 ### Coding Style
 
