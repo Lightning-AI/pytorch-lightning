@@ -317,7 +317,7 @@ class WeightAveraging(Callback):
                 checkpoint["current_model_state"] = stored_model_state
             elif self._average_model.n_averaged == 0:
                 # The average model is still the copy that setup() made, and validation has used the current model.
-                checkpoint["current_model_state"] = checkpoint["state_dict"]
+                checkpoint["current_model_state"] = checkpoint["state_dict"].copy()
             else:
                 checkpoint["current_model_state"] = checkpoint["state_dict"]
                 checkpoint["state_dict"] = stored_model_state
