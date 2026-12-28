@@ -1190,9 +1190,10 @@ class Fabric:
 
     @staticmethod
     def _get_distributed_sampler(dataloader: DataLoader, **kwargs: Any) -> DistributedSampler:
-        kwargs.setdefault("shuffle", _is_random_sampler(dataloader.sampler))
+        is_random_sampler = _is_random_sampler(dataloader.sampler, dataloader.dataset)
+        kwargs.setdefault("shuffle", is_random_sampler)
         kwargs.setdefault("seed", int(os.getenv("PL_GLOBAL_SEED", 0)))
-        if _is_random_sampler(dataloader.sampler) or isinstance(dataloader.sampler, SequentialSampler):
+        if is_random_sampler or isinstance(dataloader.sampler, SequentialSampler):
             return DistributedSampler(dataloader.dataset, **kwargs)
         return DistributedSamplerWrapper(dataloader.sampler, **kwargs)
 

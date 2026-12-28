@@ -38,6 +38,7 @@ from lightning.fabric.strategies import (
     XLAStrategy,
 )
 from lightning.fabric.strategies.strategy import _Sharded
+from lightning.fabric.utilities.distributed import DistributedSamplerWrapper
 from lightning.fabric.utilities.exceptions import MisconfigurationException
 from lightning.fabric.utilities.seed import pl_worker_init_function, seed_everything
 from lightning.fabric.utilities.warnings import PossibleUserWarning
@@ -476,6 +477,36 @@ def test_setup_dataloaders_distributed_sampler_torchdata_shuffle():
     assert isinstance(dataloader.batch_sampler.sampler, DistributedSampler)
     # same order as `DataLoader(dataset, shuffle=True)` in `test_setup_dataloaders_distributed_sampler_shuffle`
     assert [t[0].item() for t in iter(dataloader)] == [5, 2, 7, 1]
+
+
+@pytest.mark.parametrize(
+    ("indices", "sampler_kwargs"),
+    [
+        (range(64), {"replacement": True}),
+        (range(64), {"replacement": True, "num_samples": 12}),
+        (range(64), {"num_samples": 12}),
+        (range(12), {}),
+        (range(12), {"num_samples": 64}),
+    ],
+)
+def test_distributed_sampler_keeps_configured_torchdata_random_sampler(indices, sampler_kwargs):
+    """Test that a torchdata ``RandomSampler`` that isn't a plain shuffle of the whole dataset is wrapped, so that the
+    ranks together see exactly the samples it draws."""
+    stateful_dataloader = pytest.importorskip("torchdata.stateful_dataloader")
+    from torchdata.stateful_dataloader.sampler import RandomSampler as TorchdataRandomSampler
+
+    def create_sampler():
+        return TorchdataRandomSampler(indices, generator=torch.Generator().manual_seed(23), **sampler_kwargs)
+
+    drawn = []
+    for rank in range(2):
+        dataloader = stateful_dataloader.StatefulDataLoader(torch.arange(64), sampler=create_sampler())
+        sampler = Fabric._get_distributed_sampler(dataloader, num_replicas=2, rank=rank)
+        assert type(sampler) is DistributedSamplerWrapper
+        assert not sampler.shuffle
+        drawn.append(list(sampler))
+    expected = list(create_sampler())
+    assert drawn == [expected[0::2], expected[1::2]]
 
 
 @pytest.mark.parametrize("shuffle", [True, False])

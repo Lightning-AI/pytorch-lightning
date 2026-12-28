@@ -38,7 +38,7 @@ from lightning.pytorch.trainer.connectors.data_connector import (
 )
 from lightning.pytorch.trainer.states import RunningStage, TrainerFn
 from lightning.pytorch.utilities.combined_loader import CombinedLoader
-from lightning.pytorch.utilities.data import _update_dataloader
+from lightning.pytorch.utilities.data import _is_dataloader_shuffled, _update_dataloader
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from tests_pytorch.helpers.runif import RunIf, _xfail_gloo_windows
 
@@ -607,14 +607,16 @@ def test_torchdata_random_sampler_replaced_with_distributed_sampler(monkeypatch)
     seeded, shuffling ``DistributedSampler`` instead of being wrapped in ``DistributedSamplerWrapper`` (#22367)."""
 
     class TorchdataRandomSampler(Sampler):
-        def __init__(self, data_source):
+        def __init__(self, data_source, replacement=False, num_samples=None):
             self.data_source = data_source
+            self.replacement = replacement
+            self.num_samples = len(data_source) if num_samples is None else num_samples
 
         def __iter__(self):
-            return iter(torch.randperm(len(self.data_source)).tolist())
+            return iter(torch.randint(len(self.data_source), (self.num_samples,)).tolist())
 
         def __len__(self):
-            return len(self.data_source)
+            return self.num_samples
 
     torchdata_sampler_module = types.ModuleType("torchdata.stateful_dataloader.sampler")
     torchdata_sampler_module.RandomSampler = TorchdataRandomSampler
@@ -626,6 +628,18 @@ def test_torchdata_random_sampler_replaced_with_distributed_sampler(monkeypatch)
     result = trainer._data_connector._prepare_dataloader(dataloader, shuffle=True, mode=RunningStage.TRAINING)
     assert type(result.sampler) is DistributedSampler
     assert result.sampler.shuffle
+
+    # samplers configured by the user are kept and wrapped
+    for sampler in (
+        TorchdataRandomSampler(dataset, replacement=True),
+        TorchdataRandomSampler(dataset, num_samples=12),
+        TorchdataRandomSampler(range(12)),
+    ):
+        dataloader = DataLoader(dataset, sampler=sampler)
+        assert not _is_dataloader_shuffled(dataloader)
+        result = trainer._data_connector._prepare_dataloader(dataloader, shuffle=True, mode=RunningStage.TRAINING)
+        assert type(result.sampler) is DistributedSamplerWrapper
+        assert result.sampler.dataset._sampler is sampler
 
 
 def test_error_raised_with_insufficient_float_limit_train_dataloader():

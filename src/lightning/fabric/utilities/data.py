@@ -46,18 +46,22 @@ def has_iterable_dataset(dataloader: object) -> bool:
     return hasattr(dataloader, "dataset") and isinstance(dataloader.dataset, IterableDataset)
 
 
-def _is_random_sampler(sampler: object) -> bool:
+def _is_random_sampler(sampler: Any, dataset: object) -> bool:
     """Checks if the sampler is PyTorch's ``RandomSampler`` or torchdata's stateful replacement for it.
 
     ``torchdata.stateful_dataloader.StatefulDataLoader(shuffle=True)`` builds torchdata's own ``RandomSampler``, which
-    is not a subclass of :class:`torch.utils.data.RandomSampler`.
+    is not a subclass of :class:`torch.utils.data.RandomSampler`. It only counts if it is a plain shuffle of the whole
+    ``dataset``. One that samples with replacement, or a different number of samples, or from a different range of
+    indices was configured by the user and can't be swapped for a ``DistributedSampler`` without changing the epoch.
 
     """
     if isinstance(sampler, RandomSampler):
         return True
     # if torchdata was never imported, the sampler cannot come from it
     torchdata_sampler = sys.modules.get("torchdata.stateful_dataloader.sampler")
-    return torchdata_sampler is not None and isinstance(sampler, torchdata_sampler.RandomSampler)
+    if torchdata_sampler is None or type(sampler) is not torchdata_sampler.RandomSampler:
+        return False
+    return not sampler.replacement and len(sampler) == len(sampler.data_source) == sized_len(dataset)
 
 
 def sized_len(dataloader: object) -> Optional[int]:

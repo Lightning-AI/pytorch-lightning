@@ -369,4 +369,4 @@ def _is_dataloader_shuffled(dataloader: object) -> bool:
         sampler = dataloader.sampler
     if isinstance(sampler, SequentialSampler):
         return False
-    return _is_random_sampler(sampler)
+    return _is_random_sampler(sampler, getattr(dataloader, "dataset", None))

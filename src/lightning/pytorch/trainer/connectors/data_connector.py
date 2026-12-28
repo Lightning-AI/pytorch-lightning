@@ -240,7 +240,7 @@ def _get_distributed_sampler(
     kwargs.setdefault("seed", int(os.getenv("PL_GLOBAL_SEED", 0)))
     if mode == RunningStage.PREDICTING:
         return UnrepeatedDistributedSamplerWrapper(dataloader.sampler, **kwargs)
-    if _is_random_sampler(dataloader.sampler) or isinstance(dataloader.sampler, SequentialSampler):
+    if _is_random_sampler(dataloader.sampler, dataloader.dataset) or isinstance(dataloader.sampler, SequentialSampler):
         return DistributedSampler(dataloader.dataset, **kwargs)
     return DistributedSamplerWrapper(dataloader.sampler, **kwargs)
 

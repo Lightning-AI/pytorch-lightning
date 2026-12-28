@@ -725,27 +725,41 @@ def test_update_dataloader_positional_arguments():
 
 def test_is_random_sampler(monkeypatch):
     """Test that torchdata's stateful ``RandomSampler``, which is not a subclass of PyTorch's, counts as a random
-    sampler (#22367)."""
+    sampler if it is a plain shuffle of the whole dataset (#22367)."""
     dataset = range(10)
-    assert _is_random_sampler(RandomSampler(dataset))
-    assert not _is_random_sampler(SequentialSampler(dataset))
-    assert not _is_random_sampler(None)
+    assert _is_random_sampler(RandomSampler(dataset), dataset)
+    assert _is_random_sampler(RandomSampler(dataset, replacement=True, num_samples=4), dataset)
+    assert not _is_random_sampler(SequentialSampler(dataset), dataset)
+    assert not _is_random_sampler(None, dataset)
 
     class TorchdataRandomSampler(Sampler):
-        def __init__(self, data_source):
+        def __init__(self, data_source, replacement=False, num_samples=None):
             self.data_source = data_source
+            self.replacement = replacement
+            self.num_samples = len(data_source) if num_samples is None else num_samples
 
         def __iter__(self):
-            return iter(torch.randperm(len(self.data_source)).tolist())
+            return iter(torch.randint(len(self.data_source), (self.num_samples,)).tolist())
 
         def __len__(self):
-            return len(self.data_source)
+            return self.num_samples
 
     # without torchdata imported, an unrelated sampler class is not mistaken for it
     monkeypatch.delitem(sys.modules, "torchdata.stateful_dataloader.sampler", raising=False)
-    assert not _is_random_sampler(TorchdataRandomSampler(dataset))
+    assert not _is_random_sampler(TorchdataRandomSampler(dataset), dataset)
 
     torchdata_sampler_module = types.ModuleType("torchdata.stateful_dataloader.sampler")
     torchdata_sampler_module.RandomSampler = TorchdataRandomSampler
     monkeypatch.setitem(sys.modules, "torchdata.stateful_dataloader.sampler", torchdata_sampler_module)
-    assert _is_random_sampler(TorchdataRandomSampler(dataset))
+    assert _is_random_sampler(TorchdataRandomSampler(dataset), dataset)
+
+    # anything else than a plain shuffle of the whole dataset is not
+    class CustomRandomSampler(TorchdataRandomSampler):
+        pass
+
+    assert not _is_random_sampler(TorchdataRandomSampler(dataset, replacement=True), dataset)
+    assert not _is_random_sampler(TorchdataRandomSampler(dataset, num_samples=4), dataset)
+    assert not _is_random_sampler(TorchdataRandomSampler(range(4)), dataset)
+    assert not _is_random_sampler(TorchdataRandomSampler(range(4), num_samples=10), dataset)
+    assert not _is_random_sampler(CustomRandomSampler(dataset), dataset)
+    assert not _is_random_sampler(TorchdataRandomSampler(dataset), None)
