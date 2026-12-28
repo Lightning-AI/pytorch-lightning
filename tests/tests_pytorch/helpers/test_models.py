@@ -24,7 +24,6 @@ from tests_pytorch.helpers.runif import RunIf
 from tests_pytorch.helpers.simple_models import ClassificationModel, RegressionModel
 
 
-@pytest.mark.skipif(_TORCH_GREATER_EQUAL_2_16, reason="torch.jit frontend API is removed.")
 @pytest.mark.flaky(reruns=3)
 @pytest.mark.parametrize(
     ("data_class", "model_class"),
@@ -48,8 +47,9 @@ def test_models(tmp_path, data_class, model_class):
     if dm is not None:
         trainer.test(model, datamodule=dm)
 
-    with pytest.deprecated_call(match="has been deprecated in v2.7 and will be removed in v2.8"):
-        model.to_torchscript()
+    if not _TORCH_GREATER_EQUAL_2_16:
+        with pytest.deprecated_call(match="has been deprecated in v2.7 and will be removed in v2.8"):
+            model.to_torchscript()
     if data_class:
         model.to_onnx(os.path.join(tmp_path, "my-model.onnx"), input_sample=dm.sample)
 
