@@ -168,6 +168,7 @@ class ModelPruning(Callback):
         self._parameter_names = parameter_names or self.PARAMETER_NAMES
         self._global_kwargs: dict[str, Any] = {}
         self._original_layers: Optional[dict[int, _LayerRef]] = None
+        self._restored_masks: dict[str, Tensor] = {}
         self._pruning_method_name: Optional[str] = None
 
         for name in self._parameter_names:
@@ -384,8 +385,13 @@ class ModelPruning(Callback):
                     f" {curr_mask_zeros} ({curr_mask_zeros / curr_mask_size:.2%})"
                 )
 
+    def _named_parameters_to_prune(self, pl_module: LightningModule) -> list[tuple[str, nn.Module, str]]:
+        module_names = {module: module_name for module_name, module in pl_module.named_modules()}
+        return [(f"{module_names[module]}.{name}", module, name) for module, name in self._parameters_to_prune]
+
     @override
     def setup(self, trainer: "pl.Trainer", pl_module: LightningModule, stage: str) -> None:
+        self._restored_masks = {}
         parameters_to_prune = self.sanitize_parameters_to_prune(
             pl_module, self._parameters_to_prune, parameter_names=self._parameter_names
         )
@@ -413,6 +419,18 @@ class ModelPruning(Callback):
             else self._use_lottery_ticket_hypothesis
         ):
             self.apply_lottery_ticket_hypothesis()
+
+    @override
+    def on_train_start(self, trainer: "pl.Trainer", pl_module: LightningModule) -> None:
+        # Not in `on_load_checkpoint`: pruning moves the parameter to the end of `module._parameters`, so applying the
+        # masks before `configure_optimizers` would reorder the parameters and misalign the restored optimizer states.
+        if not self._restored_masks:
+            return
+        for key, module, name in self._named_parameters_to_prune(pl_module):
+            if key in self._restored_masks:
+                mask = self._restored_masks[key].to(getattr(module, name).device)
+                pytorch_prune.custom_from_mask(module, name, mask)
+        self._restored_masks = {}
 
     @override
     def on_train_epoch_end(self, trainer: "pl.Trainer", pl_module: LightningModule) -> None:
@@ -458,8 +476,22 @@ class ModelPruning(Callback):
     def on_save_checkpoint(self, trainer: "pl.Trainer", pl_module: LightningModule, checkpoint: dict[str, Any]) -> None:
         if self._make_pruning_permanent:
             rank_zero_debug("`ModelPruning.on_save_checkpoint`. Pruning is made permanent for this checkpoint")
+            # keep the masks, otherwise the pruned weights would train again after resuming from this checkpoint
+            masks = {
+                key: getattr(module, f"{name}_mask").bool().cpu()
+                for key, module, name in self._named_parameters_to_prune(pl_module)
+                if f"{name}_orig" in module._parameters
+            }
+            if masks:
+                checkpoint.setdefault("pruning_masks", {}).update(masks)
             # manually prune the weights so training can keep going with the same buffers
             checkpoint["state_dict"] = self._make_pruning_permanent_on_state_dict(pl_module)
+
+    @override
+    def on_load_checkpoint(self, trainer: "pl.Trainer", pl_module: LightningModule, checkpoint: dict[str, Any]) -> None:
+        # the tuner restores a checkpoint without masks before training starts, which must not drop the pending ones
+        if "pruning_masks" in checkpoint:
+            self._restored_masks = checkpoint["pruning_masks"]
 
     @staticmethod
     def sanitize_parameters_to_prune(
