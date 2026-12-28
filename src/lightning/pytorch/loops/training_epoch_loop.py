@@ -94,6 +94,7 @@ class _TrainingEpochLoop(loops._Loop):
         self._batches_that_stepped: int = 0
         self._restart_stage = RestartStage.NONE
         self._skip_next_val = False
+        self._skip_next_step_scheduler_update = False
 
     @property
     def total_batch_idx(self) -> int:
@@ -278,6 +279,12 @@ class _TrainingEpochLoop(loops._Loop):
             StopIteration: When the epoch is canceled by the user returning -1
 
         """
+        # reset here, before the restart early-returns below, so a restart-resume call
+        # (which never reaches the ran_optimizer_step computation further down) falls
+        # back to the old unconditional behavior in on_advance_end() instead of
+        # carrying over a stale flag value from the previous real batch.
+        self._skip_next_step_scheduler_update = False
+
         if self.restarting and self._should_check_val_fx(data_fetcher):
             if self.val_loop.restarted_mid_evaluation:
                 # Go back and finish running validation
@@ -358,7 +365,15 @@ class _TrainingEpochLoop(loops._Loop):
 
         # update non-plateau LR schedulers
         # update epoch-interval ones only when we are at the end of training epoch
-        self.update_lr_schedulers("step", update_plateau_schedulers=False)
+        # only step the step-interval schedulers when a real optimizer step ran this
+        # batch: a skipped batch (``batch is None`` or ``on_train_batch_start``
+        # returning -1) never advances ``self.global_step``, so stepping here would
+        # either fire before any optimizer step happened or fire twice for the same
+        # step.
+        ran_optimizer_step = not (batch is None and not using_dataloader_iter) and not should_skip_rest_of_epoch
+        self._skip_next_step_scheduler_update = not ran_optimizer_step
+        if ran_optimizer_step:
+            self.update_lr_schedulers("step", update_plateau_schedulers=False)
         if self._num_ready_batches_reached():
             self.update_lr_schedulers("epoch", update_plateau_schedulers=False)
 
@@ -408,8 +423,12 @@ class _TrainingEpochLoop(loops._Loop):
             self.trainer.training = True
             self.trainer._logger_connector._first_loop_iter = first_loop_iter
 
-        # update plateau LR scheduler after metrics are logged
-        self.update_lr_schedulers("step", update_plateau_schedulers=True)
+        # update plateau LR scheduler after metrics are logged, unless this batch never
+        # ran an optimizer step (skipped batch, or the epoch was cut short): self.global_step
+        # is then unchanged from the previous call, so firing again here would either
+        # double-step the scheduler for the same global_step or fire before any step ran.
+        if not self._skip_next_step_scheduler_update:
+            self.update_lr_schedulers("step", update_plateau_schedulers=True)
 
         if not self._should_accumulate():
             # this is increased once per batch disregarding multiple optimizers on purpose for loggers
@@ -480,11 +499,19 @@ class _TrainingEpochLoop(loops._Loop):
             if update_plateau_schedulers ^ config.reduce_on_plateau:
                 continue
 
-            current_idx = self.total_batch_idx if interval == "step" else trainer.current_epoch
-            current_idx += 1  # account for both batch and epoch starts from 0
+            # self.global_step (the real optimizer-step counter) rather than
+            # self.total_batch_idx: update_lr_schedulers("step", ...) already skips
+            # this call entirely while accumulating (see above), so every invocation
+            # here follows a real optimizer step that has already incremented this
+            # counter -- it's naturally 1-indexed and never resets across epochs,
+            # unlike a raw batch index.
+            current_idx = (
+                self.global_step if interval == "step" else trainer.current_epoch + 1
+            )  # account for epoch starts from 0
             # Take step if call to update_learning_rates matches the interval key and
-            # the current step modulo the schedulers frequency is zero
-            if config.interval == interval and current_idx % config.frequency == 0:
+            # the current step modulo the schedulers frequency is zero. current_idx == 0
+            # for the step interval means no optimizer step has run yet, so never fire.
+            if config.interval == interval and current_idx > 0 and current_idx % config.frequency == 0:
                 monitor_val = None
                 if config.reduce_on_plateau:
                     monitor_key = config.monitor
