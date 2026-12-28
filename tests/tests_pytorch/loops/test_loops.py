@@ -1413,3 +1413,69 @@ def test_fit_loop_resume_from_last_batch_checkpoint_without_validation(tmp_path)
     assert trainer.global_step == 12
     progress = trainer.fit_loop.epoch_progress.total
     assert progress.ready == progress.started == progress.processed == progress.completed == 3
+
+
+class ResumeOnceIterable:
+    """Applies a loaded state to the next iterator only, like torchdata's `StatefulDataLoader`."""
+
+    def __init__(self):
+        self.consumed = self.resume_at = 0
+
+    def __len__(self):
+        return 4
+
+    def __iter__(self):
+        start, self.resume_at = self.resume_at, 0
+        self.consumed = start
+        return self._iterate_from(start)
+
+    def _iterate_from(self, start):
+        for index in range(start, len(self)):
+            self.consumed = index + 1
+            yield index
+
+    def state_dict(self):
+        return {"consumed": self.consumed}
+
+    def load_state_dict(self, state_dict):
+        self.resume_at = state_dict["consumed"]
+
+
+@pytest.mark.parametrize("access_estimated_stepping_batches", [False, True])
+@pytest.mark.parametrize("limit_train_batches", [2, 4])
+def test_fit_loop_resume_from_last_batch_checkpoint_stateful_dataloader(
+    limit_train_batches, access_estimated_stepping_batches, tmp_path
+):
+    """The epoch after a checkpoint saved on the last batch must not continue the finished dataloader state."""
+
+    class Model(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.seen_data = []
+
+        def configure_optimizers(self):
+            if access_estimated_stepping_batches:
+                _ = self.trainer.estimated_stepping_batches
+            return super().configure_optimizers()
+
+        def training_step(self, batch, batch_idx):
+            self.seen_data.append((self.current_epoch, batch))
+
+    trainer_kwargs = {
+        "default_root_dir": tmp_path,
+        "accelerator": "cpu",
+        "limit_train_batches": limit_train_batches,
+        "limit_val_batches": 0,
+        "enable_model_summary": False,
+        "enable_progress_bar": False,
+        "logger": False,
+    }
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, filename="last_batch", every_n_train_steps=limit_train_batches)
+    trainer = Trainer(**trainer_kwargs, max_epochs=1, callbacks=checkpoint)
+    trainer.fit(Model(), ResumeOnceIterable())
+
+    model = Model()
+    trainer = Trainer(**trainer_kwargs, max_epochs=3, enable_checkpointing=False)
+    trainer.fit(model, ResumeOnceIterable(), ckpt_path=tmp_path / "last_batch.ckpt", weights_only=True)
+    assert model.seen_data == [(epoch, batch) for epoch in (1, 2) for batch in range(limit_train_batches)]
+    assert trainer.global_step == 3 * limit_train_batches
