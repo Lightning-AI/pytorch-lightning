@@ -35,6 +35,7 @@ class _LoggerConnector:
         self._progress_bar_metrics: _PBAR_DICT = {}
         self._logged_metrics: _OUT_DICT = {}
         self._callback_metrics: _OUT_DICT = {}
+        self._validation_callback_metrics: dict[str, tuple[Tensor, int]] = {}
         self._current_fx: Optional[str] = None
         # hooks that have logged since the current batch started
         self._batch_fxs: set[str] = set()
@@ -155,7 +156,7 @@ class _LoggerConnector:
             return {}
         metrics = self.metrics
         self._progress_bar_metrics.update(metrics["pbar"])
-        self._callback_metrics.update(metrics["callback"])
+        self._update_callback_metrics(metrics["callback"])
         self._logged_metrics.update(metrics["log"])
         return metrics["log"]
 
@@ -213,7 +214,7 @@ class _LoggerConnector:
         assert self._first_loop_iter is None
         metrics = self.metrics
         self._progress_bar_metrics.update(metrics["pbar"])
-        self._callback_metrics.update(metrics["callback"])
+        self._update_callback_metrics(metrics["callback"])
         self._logged_metrics.update(metrics["log"])
         self._current_fx = None
 
@@ -221,7 +222,7 @@ class _LoggerConnector:
         assert isinstance(self._first_loop_iter, bool)
         metrics = self.metrics
         self._progress_bar_metrics.update(metrics["pbar"])
-        self._callback_metrics.update(metrics["callback"])
+        self._update_callback_metrics(metrics["callback"])
         self._logged_metrics.update(metrics["log"])
 
         assert self.trainer._results is not None
@@ -233,10 +234,27 @@ class _LoggerConnector:
         # a hook that already logged in this batch holds current values, even if a nested hook logged in between
         return fx not in self._batch_fxs and self._current_fx != fx and self._first_loop_iter in (None, True)
 
+    def _update_callback_metrics(self, metrics: _OUT_DICT) -> None:
+        if self.trainer.validating and metrics:
+            step = self.trainer.global_step
+            self._validation_callback_metrics.update({name: (value, step) for name, value in metrics.items()})
+        elif self._validation_callback_metrics:
+            for name in metrics:
+                self._validation_callback_metrics.pop(name, None)
+        self._callback_metrics.update(metrics)
+
+    def is_stale_validation_metric(self, name: str) -> bool:
+        entry = self._validation_callback_metrics.get(name)
+        if entry is None:
+            return False
+        value, step = entry
+        return self._callback_metrics.get(name) is value and step < self.trainer.global_step
+
     def reset_metrics(self) -> None:
         self._progress_bar_metrics = {}
         self._logged_metrics = {}
         self._callback_metrics = {}
+        self._validation_callback_metrics.clear()
 
     def reset_results(self) -> None:
         results = self.trainer._results
@@ -257,7 +275,7 @@ class _LoggerConnector:
     def callback_metrics(self) -> _OUT_DICT:
         if self.trainer._results:
             metrics = self.metrics["callback"]
-            self._callback_metrics.update(metrics)
+            self._update_callback_metrics(metrics)
         return self._callback_metrics
 
     @property
@@ -275,6 +293,7 @@ class _LoggerConnector:
         return self._progress_bar_metrics
 
     def teardown(self) -> None:
+        self._validation_callback_metrics.clear()
         args = (Tensor, move_data_to_device, "cpu")
         self._logged_metrics = apply_to_collection(self._logged_metrics, *args)
         self._progress_bar_metrics = apply_to_collection(self._progress_bar_metrics, *args)

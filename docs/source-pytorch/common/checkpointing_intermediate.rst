@@ -63,6 +63,11 @@ Which
 - You can always keep a ``last.ckpt`` with the latest training state using the ``save_last`` argument, e.g. to resume training with ``ckpt_path="last"``.
 - You can save top-K and last-K checkpoints by configuring the ``monitor`` and ``save_top_k`` argument.
 
+Step- and time-triggered top-K saves with stale validation metrics are ranked once at the next fresh validation.
+If training ends while waiting for the first ranking, Lightning warns and makes the final weights available via
+``ckpt_path="best"`` with ``best_model_score=None``.
+``save_last`` keeps its schedule. A resumed fit starts with no pending ranking requests.
+
 |
 
     .. testcode::
