@@ -358,6 +358,60 @@ def test_lr_updated_on_train_batch_start_returns_minus_one(tmp_path, max_epochs,
     assert init_lr * 0.1**max_epochs == adjusted_lr[0]
 
 
+@pytest.mark.parametrize("accumulate_grad_batches", [1, 2])
+def test_step_lr_scheduler_skips_batch_when_on_train_batch_start_returns_minus_one(tmp_path, accumulate_grad_batches):
+    """Test that the batch skipped by returning -1 from `on_train_batch_start` does not advance step schedulers."""
+
+    class TestModel(BoringModel):
+        def on_train_batch_start(self, batch, batch_idx):
+            return -1 if batch_idx == 4 else None
+
+        def configure_optimizers(self):
+            optimizer = torch.optim.SGD(self.parameters(), lr=0.1)
+            scheduler = torch.optim.lr_scheduler.ExponentialLR(optimizer, gamma=0.9)
+            return [optimizer], [{"scheduler": scheduler, "interval": "step"}]
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=3,
+        limit_train_batches=10,
+        limit_val_batches=0,
+        accumulate_grad_batches=accumulate_grad_batches,
+        logger=False,
+        enable_checkpointing=False,
+    )
+    trainer.fit(TestModel())
+
+    assert trainer.global_step == 3 * 4 // accumulate_grad_batches
+    assert trainer.lr_scheduler_configs[0].scheduler.last_epoch == trainer.global_step
+
+
+def test_step_lr_scheduler_frequency_counts_only_batches_that_ran(tmp_path):
+    """Test that a due step falling on the batch skipped with -1 is delayed instead of lost."""
+
+    class TestModel(BoringModel):
+        def on_train_batch_start(self, batch, batch_idx):
+            return -1 if batch_idx == 2 else None
+
+        def configure_optimizers(self):
+            optimizer = torch.optim.SGD(self.parameters(), lr=0.1)
+            scheduler = torch.optim.lr_scheduler.ExponentialLR(optimizer, gamma=0.9)
+            return [optimizer], [{"scheduler": scheduler, "interval": "step", "frequency": 3}]
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=6,
+        limit_train_batches=10,
+        limit_val_batches=0,
+        logger=False,
+        enable_checkpointing=False,
+    )
+    trainer.fit(TestModel())
+
+    assert trainer.global_step == 6 * 2
+    assert trainer.lr_scheduler_configs[0].scheduler.last_epoch == trainer.global_step // 3
+
+
 @pytest.mark.parametrize("limit_val_batches", [0, 0.0])
 def test_val_check_interval_with_limit_val_batches_zero(tmp_path, limit_val_batches):
     """Test that val_check_interval > num training batches does not raise when limit_val_batches=0."""
