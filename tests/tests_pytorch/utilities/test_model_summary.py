@@ -22,6 +22,7 @@ from lightning_utilities.test.warning import no_warning_call
 
 from lightning.pytorch import LightningModule, Trainer
 from lightning.pytorch.demos.boring_classes import BoringModel
+from lightning.pytorch.utilities.imports import _TORCH_GREATER_EQUAL_2_16
 from lightning.pytorch.utilities.model_summary.model_summary import (
     LEFTOVER_PARAMS_NAME,
     NOT_APPLICABLE,
@@ -256,6 +257,7 @@ def test_summary_layer_types(max_depth):
     assert summary.layer_types == ["Linear", "Linear", "Linear", "ReLU", "Conv2d"]
 
 
+@pytest.mark.skipif(_TORCH_GREATER_EQUAL_2_16, reason="torch.jit frontend API is removed.")
 @pytest.mark.parametrize("max_depth", [-1, 1])
 def test_summary_with_scripted_modules(max_depth):
     model = PartialScriptModel()

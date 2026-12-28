@@ -31,6 +31,7 @@ _TORCH_EQUAL_2_8 = RequirementCache("torch>=2.8.0,<2.9.0")
 _TORCH_EQUAL_2_9 = RequirementCache("torch>=2.9.0,<2.10.0")
 _TORCH_GREATER_EQUAL_2_8 = compare_version("torch", operator.ge, "2.8.0")
 _TORCH_GREATER_EQUAL_2_11 = compare_version("torch", operator.ge, "2.11.0")
+_TORCH_GREATER_EQUAL_2_16 = compare_version("torch", operator.ge, "2.16.0")
 
 _OMEGACONF_AVAILABLE = package_available("omegaconf")
 _TORCHVISION_AVAILABLE = RequirementCache("torchvision")

@@ -26,6 +26,7 @@ from lightning.pytorch.core.module import _TrainerFabricShim
 from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.loggers import TensorBoardLogger
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
+from lightning.pytorch.utilities.imports import _TORCH_GREATER_EQUAL_2_16
 from tests_pytorch.helpers.runif import RunIf
 
 
@@ -455,6 +456,7 @@ def test_proper_refcount():
     assert sys.getrefcount(torch_module) == sys.getrefcount(lightning_module)
 
 
+@pytest.mark.skipif(_TORCH_GREATER_EQUAL_2_16, reason="torch.jit frontend API is removed.")
 def test_lightning_module_scriptable():
     """Test that the LightningModule is `torch.jit.script`-able.
 
