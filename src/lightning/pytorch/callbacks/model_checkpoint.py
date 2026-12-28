@@ -35,6 +35,7 @@ import yaml
 from fsspec import AbstractFileSystem
 from fsspec.core import url_to_fs
 from fsspec.implementations.local import LocalFileSystem
+from fsspec.registry import get_filesystem_class
 from fsspec.utils import get_protocol
 from torch import Tensor
 from typing_extensions import override
@@ -1053,14 +1054,11 @@ class ModelCheckpoint(Checkpoint):
 
         assert self.dirpath is not None
         fs, dirpath = _resolve_checkpoint_path(self.dirpath, follow_symlinks=True)
-        if not _has_protocol_of(fs, previous):
+        if not _is_on_filesystem(previous, fs):
             return False
-        previous_fs, previous_path = _resolve_checkpoint_path(previous)
-        if previous_fs != fs:  # same protocol, but for example a different host
-            return False
+        _, previous_path = _resolve_checkpoint_path(previous)
 
-        # Only parse `ckpt_path` if fsspec can, a custom `CheckpointIO` may use its own kind of path
-        if trainer.ckpt_path is not None and _has_protocol_of(fs, trainer.ckpt_path):
+        if trainer.ckpt_path is not None and _is_on_filesystem(trainer.ckpt_path, fs):
             _, resume_path = _resolve_checkpoint_path(trainer.ckpt_path)
             if previous_path == resume_path:
                 return False
@@ -1075,14 +1073,21 @@ class ModelCheckpoint(Checkpoint):
         trainer.strategy.remove_checkpoint(filepath)
 
 
-def _has_protocol_of(fs: AbstractFileSystem, path: _PATH) -> bool:
-    """Returns whether ``path`` has the protocol of ``fs``, without creating a filesystem for ``path``."""
-    protocols = (fs.protocol,) if isinstance(fs.protocol, str) else fs.protocol
-    return get_protocol(str(path)) in protocols
+def _is_on_filesystem(path: _PATH, fs: AbstractFileSystem) -> bool:
+    """Return whether ``path`` is on the filesystem ``fs``."""
+    try:
+        if get_filesystem_class(get_protocol(str(path))) is not type(fs):
+            return False
+    except (ValueError, ImportError):  # fsspec can't read the path, but a custom `CheckpointIO` may
+        return False
+    path_fs, _ = url_to_fs(str(path))
+    # For chained URLs, older fsspec versions store the path itself as the option "fo"
+    path_options, options = ({k: v for k, v in f.storage_options.items() if k != "fo"} for f in (path_fs, fs))
+    return path_options == options
 
 
 def _resolve_checkpoint_path(path: _PATH, follow_symlinks: bool = False) -> tuple[AbstractFileSystem, PurePath]:
-    """Returns the filesystem and the location of ``path``.
+    """Return the filesystem and the location of ``path``.
 
     Checkpoints get removed through fsspec, which handles protocol prefixes and ``~`` differently than ``Path``, so it
     also has to parse the paths that get compared.

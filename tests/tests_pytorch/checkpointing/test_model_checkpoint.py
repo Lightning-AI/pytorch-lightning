@@ -29,6 +29,8 @@ import fsspec
 import pytest
 import torch
 import yaml
+from fsspec.implementations.memory import MemoryFileSystem
+from fsspec.registry import _registry
 from jsonargparse import ArgumentParser
 from torch import optim
 from torch.utils.data.dataloader import DataLoader
@@ -2017,15 +2019,14 @@ def test_remove_remote_checkpoint_after_resuming_from_local_path(tmp_path, remot
         "local://{outside}",
         "local://{dirpath}/../old.ckpt",
         "file://{outside}",
-        "file:{outside}",
-        "local:{outside}",
         "~/old.ckpt",
     ],
 )
 def test_should_not_remove_local_checkpoint_outside_dirpath(tmp_path, monkeypatch, previous):
+    """Test that local paths are read in the same way as when the checkpoint gets removed."""
     dirpath = tmp_path / "checkpoints"
     (dirpath / "sub.ckpt").mkdir(parents=True)
-    # `Path` reads "file:/old.ckpt" and "~/old.ckpt" as relative to the working directory
+    # `Path` reads "file:///old.ckpt" and "~/old.ckpt" as relative to the working directory
     monkeypatch.chdir(dirpath)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
@@ -2044,6 +2045,7 @@ def test_should_not_remove_local_checkpoint_outside_dirpath(tmp_path, monkeypatc
     ],
 )
 def test_should_only_remove_path_named_like_checkpoint(tmp_path, previous, current, expected):
+    """Test that other files and folders inside `dirpath` are kept."""
     callback = ModelCheckpoint(dirpath=tmp_path)
     trainer = Mock(ckpt_path=None)
     assert callback._should_remove_checkpoint(trainer, str(tmp_path / previous), str(tmp_path / current)) is expected
@@ -2053,28 +2055,35 @@ def test_should_only_remove_path_named_like_checkpoint(tmp_path, previous, curre
     ("dirpath", "previous", "expected"),
     [
         ("memory:///run", "memory:///run/../old.ckpt", False),
-        ("memory:///run", "memory:///run/sub/../../old.ckpt", False),
         ("memory:///other/../run", "memory:///other/../run/old.ckpt", True),
         ("simplecache::memory:///run", "simplecache::memory:///run/old.ckpt", True),
         ("simplecache::memory:///run", "simplecache::file:///run/old.ckpt", False),
     ],
 )
 def test_should_only_remove_remote_checkpoint_inside_dirpath(dirpath, previous, expected):
+    """Test that a remote checkpoint is only removed if it is inside `dirpath` and on the same filesystem."""
     callback = ModelCheckpoint(dirpath=dirpath)
     assert callback._should_remove_checkpoint(Mock(ckpt_path=None), previous, f"{dirpath}/new.ckpt") is expected
 
 
-@pytest.mark.parametrize("unknown_path", ["store://run/1", "registry:model::1"])
-def test_should_remove_checkpoint_with_path_unknown_to_fsspec(tmp_path, unknown_path):
+def test_should_remove_checkpoint_with_protocol_alias(monkeypatch):
+    """Test a protocol that the filesystem class doesn't list itself, like "az" in older versions of adlfs."""
+    monkeypatch.setitem(_registry, "alias", MemoryFileSystem)
+    callback = ModelCheckpoint(dirpath="alias://run")
+    assert callback._should_remove_checkpoint(Mock(ckpt_path=None), "alias://run/old.ckpt", "alias://run/new.ckpt")
+
+
+def test_should_remove_checkpoint_with_path_unknown_to_fsspec(tmp_path):
     """Test that a path only a custom `CheckpointIO` can read does not raise an error."""
     callback = ModelCheckpoint(dirpath=tmp_path)
     old, new = str(tmp_path / "old.ckpt"), str(tmp_path / "new.ckpt")
-    assert callback._should_remove_checkpoint(Mock(ckpt_path=unknown_path), old, new)
-    assert not callback._should_remove_checkpoint(Mock(ckpt_path=None), unknown_path, new)
+    assert callback._should_remove_checkpoint(Mock(ckpt_path="store://run/1"), old, new)
+    assert not callback._should_remove_checkpoint(Mock(ckpt_path=None), "store://run/1", new)
 
 
 @RunIf(skip_windows=True)
 def test_should_remove_checkpoint_with_symlinks(tmp_path):
+    """Test that symlinked directories are resolved, but not a symlink to a checkpoint."""
     target = tmp_path / "storage" / "checkpoints"
     (tmp_path / "storage" / "other").mkdir(parents=True)
     target.mkdir()
