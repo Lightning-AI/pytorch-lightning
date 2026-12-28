@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Fixed checkpoint save filters discarding module version metadata and preventing quantized weights from loading ([#22272](https://github.com/Lightning-AI/pytorch-lightning/pull/22272))
+
 - Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, or loading into a module with `FSDPStrategy` and `ModelParallelStrategy` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
 - Fixed `_atomic_save` staging local checkpoints through `$TMPDIR`, which caused "no space left on device" on SLURM/HPC setups with a small `/tmp` ([#21744](https://github.com/Lightning-AI/pytorch-lightning/pull/21744))
