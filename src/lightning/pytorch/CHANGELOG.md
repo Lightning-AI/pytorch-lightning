@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `ModelCheckpoint` not always limiting the removal of previous checkpoints to checkpoints inside `dirpath` after resuming ([#TBD](https://github.com/Lightning-AI/pytorch-lightning/pull/TBD))
+- Fixed `ModelCheckpoint` not always limiting the removal of previous checkpoints to checkpoints inside `dirpath` after resuming ([#22451](https://github.com/Lightning-AI/pytorch-lightning/pull/22451))
 
 - Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, and when `Trainer` restores with `FSDPStrategy`, `ModelParallelStrategy`, or `DeepSpeedStrategy` with ZeRO stage 3 and `load_full_weights=True` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
