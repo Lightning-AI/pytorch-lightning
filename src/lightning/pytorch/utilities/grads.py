@@ -39,7 +39,7 @@ def grad_norm(module: Module, norm_type: Union[float, int, str], group_separator
 
     """
     norm_type = float(norm_type)
-    if norm_type <= 0:
+    if not (norm_type > 0):
         raise ValueError(f"`norm_type` must be a positive number or 'inf' (infinity norm). Got {norm_type}")
 
     norms = {

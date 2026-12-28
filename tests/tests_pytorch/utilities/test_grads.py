@@ -74,7 +74,7 @@ def test_grad_norm(norm_type, expected):
         assert norms[k] == pytest.approx(expected[k])
 
 
-@pytest.mark.parametrize("norm_type", [-1, 0])
+@pytest.mark.parametrize("norm_type", [-1, 0, float("nan"), "nan"])
 def test_grad_norm_invalid_norm_type(norm_type):
     with pytest.raises(ValueError, match="`norm_type` must be a positive number or 'inf'"):
         grad_norm(Mock(), norm_type)
