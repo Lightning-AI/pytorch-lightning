@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `LightningCLI` raising `No action for key` when a subcommand argument such as `ckpt_path` is linked in `add_arguments_to_parser` ([#18885](https://github.com/Lightning-AI/pytorch-lightning/issues/18885))
+- Fixed `LightningCLI` raising `No action for key` when a subcommand argument such as `ckpt_path` is linked in `add_arguments_to_parser` ([#22375](https://github.com/Lightning-AI/pytorch-lightning/pull/22375))
 
 - Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, and when `Trainer` restores with `FSDPStrategy`, `ModelParallelStrategy`, or `DeepSpeedStrategy` with ZeRO stage 3 and `load_full_weights=True` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
