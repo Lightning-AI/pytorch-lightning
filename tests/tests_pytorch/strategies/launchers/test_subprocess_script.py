@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from unittest import mock
@@ -101,3 +102,30 @@ def test_validate_cluster_environment_user_settings(*_):
 
     with pytest.raises(RuntimeError, match="test"):
         launcher.launch(Mock())
+
+
+@mock.patch("lightning.pytorch.strategies.launchers.subprocess_script.subprocess.Popen")
+@mock.patch("lightning.fabric.strategies.launchers.subprocess_script._ChildProcessObserver")
+def test_subprocess_script_launcher_sets_rank_and_world_size(_, popen_mock):
+    cluster_env = Mock()
+    cluster_env.creates_processes_externally = False
+    cluster_env.node_rank.return_value = 1
+    cluster_env.local_rank.return_value = 0
+    cluster_env.main_address = "10.0.0.1"
+    cluster_env.main_port = 29500
+
+    launcher = _SubprocessScriptLauncher(cluster_env, num_processes=4, num_nodes=2)
+    with mock.patch.dict("os.environ", {}, clear=True):
+        launcher.launch(Mock())
+        parent_rank = (
+            os.environ["RANK"],
+            os.environ["LOCAL_RANK"],
+            os.environ["NODE_RANK"],
+            os.environ["WORLD_SIZE"],
+        )
+
+    assert parent_rank == ("4", "0", "1", "8")
+    calls = popen_mock.call_args_list
+    assert len(calls) == 3
+    assert [calls[i][1]["env"]["RANK"] for i in range(3)] == ["5", "6", "7"]
+    assert [calls[i][1]["env"]["LOCAL_RANK"] for i in range(3)] == ["1", "2", "3"]

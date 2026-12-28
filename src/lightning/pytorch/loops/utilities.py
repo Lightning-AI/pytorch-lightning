@@ -23,7 +23,6 @@ from torch import Tensor
 import lightning.pytorch as pl
 from lightning.fabric.utilities.distributed import _distributed_is_initialized
 from lightning.fabric.utilities.warnings import PossibleUserWarning
-from lightning.pytorch.accelerators.xla import XLAAccelerator
 from lightning.pytorch.callbacks.timer import Timer
 from lightning.pytorch.loops import _Loop
 from lightning.pytorch.loops.fetchers import _DataFetcher, _DataLoaderIterDataFetcher, _PrefetchDataFetcher
@@ -165,8 +164,6 @@ def _no_grad_context(loop_run: Callable) -> Callable:
             # gloo backend does not work properly.
             # https://github.com/Lightning-AI/pytorch-lightning/pull/12715/files#r854569110
             # TODO: explore why and possibly open an issue in PyTorch repository
-            context_manager = torch.no_grad
-        elif isinstance(self.trainer.accelerator, XLAAccelerator):
             context_manager = torch.no_grad
         elif isinstance(self.trainer.strategy, FSDPStrategy):
             # https://github.com/pytorch/pytorch/issues/95957

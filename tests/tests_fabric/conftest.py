@@ -16,15 +16,58 @@ import sys
 import threading
 from concurrent.futures.process import _ExecutorManagerThread
 from pathlib import Path
+from typing import Any, Optional
 from unittest.mock import Mock
 
 import pytest
 import torch.distributed
 
-import lightning.fabric
-from lightning.fabric.accelerators import XLAAccelerator
+from lightning.fabric.accelerators import TPUAccelerator
+from lightning.fabric.accelerators.tpu import _is_tpu_current_accelerator
 from lightning.fabric.strategies.launchers.subprocess_script import _ChildProcessObserver
 from lightning.fabric.utilities.distributed import _destroy_dist_connection
+
+_REAL_TORCH_DEVICE = torch.device
+
+
+class _FakeTPUDevice:
+    def __init__(self, device: str = "tpu", index: Optional[int] = None) -> None:
+        if ":" in device:
+            _, idx = device.split(":", 1)
+            index = int(idx)
+        self.type = "tpu"
+        self.index = index
+
+    def __eq__(self, other: object) -> bool:
+        return getattr(other, "type", None) == self.type and getattr(other, "index", None) == self.index
+
+    def __hash__(self) -> int:
+        return hash((self.type, self.index))
+
+    def __repr__(self) -> str:
+        if self.index is not None:
+            return f"device(type='tpu', index={self.index})"
+        return "device(type='tpu')"
+
+    def __str__(self) -> str:
+        if self.index is not None:
+            return f"tpu:{self.index}"
+        return "tpu"
+
+
+class _TorchDeviceMeta(type):
+    def __instancecheck__(cls, instance: object) -> bool:
+        return isinstance(instance, (_REAL_TORCH_DEVICE, _FakeTPUDevice))
+
+
+class _FakeTorchDevice(metaclass=_TorchDeviceMeta):
+    def __new__(cls, device: Any = None, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(device, _FakeTPUDevice):
+            return device
+        if isinstance(device, str) and (device == "tpu" or device.startswith("tpu:")):
+            index = kwargs.get("index", args[0] if args else None)
+            return _FakeTPUDevice(device, index=index)
+        return _REAL_TORCH_DEVICE(device, *args, **kwargs)
 
 
 @pytest.fixture(autouse=True)
@@ -70,6 +113,12 @@ def restore_env_variables():
         "TRITON_CACHE_DIR",
         "TRITON_PTXAS_PATH",
         "TORCHINDUCTOR_CACHE_DIR",
+        # set by TorchTPU distributed / runtime init
+        "NNODES",
+        "TORCH_TPU_SLICEBUILDER_ADDRESSES",
+        "TORCH_TPU_TOPOLOGY",
+        "TORCH_TPU_XPROF_SESSION_ID",
+        "TPU_VISIBLE_DEVICES",
     }
     leaked_vars.difference_update(allowlist)
     assert not leaked_vars, f"test is leaking environment variable(s): {set(leaked_vars)}"
@@ -89,8 +138,8 @@ def thread_police_duuu_daaa_duuu_daaa():
     yield
     active_threads_after = set(threading.enumerate())
 
-    if XLAAccelerator.is_available():
-        # Ignore the check when running XLA tests for now
+    if TPUAccelerator.is_available():
+        # Ignore the check when running TPU tests for now
         return
 
     for thread in active_threads_after - active_threads_before:
@@ -150,34 +199,76 @@ def reset_cudnn_benchmark():
     torch.backends.cudnn.benchmark = False
 
 
-def mock_xla_available(monkeypatch: pytest.MonkeyPatch, value: bool = True) -> None:
-    monkeypatch.setattr(lightning.fabric.accelerators.xla, "_XLA_AVAILABLE", value)
-    monkeypatch.setattr(lightning.fabric.plugins.environments.xla, "_XLA_AVAILABLE", value)
-    monkeypatch.setattr(lightning.fabric.plugins.precision.xla, "_XLA_AVAILABLE", value)
-    monkeypatch.setattr(lightning.fabric.plugins.io.xla, "_XLA_AVAILABLE", value)
-    monkeypatch.setattr(lightning.fabric.strategies.single_xla, "_XLA_AVAILABLE", value)
-    monkeypatch.setattr(lightning.fabric.strategies.xla_fsdp, "_XLA_AVAILABLE", value)
-    monkeypatch.setattr(lightning.fabric.strategies.launchers.xla, "_XLA_AVAILABLE", value)
-    monkeypatch.setitem(sys.modules, "torch_xla", Mock())
-    monkeypatch.setitem(sys.modules, "torch_xla.core.xla_model", Mock())
-    monkeypatch.setitem(sys.modules, "torch_xla.experimental", Mock())
-    monkeypatch.setitem(sys.modules, "torch_xla.distributed.fsdp.wrap", Mock())
+def _internal_tpu_api_error(name: str) -> Any:
+    def _raise(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(f"torch.tpu.{name}() is internal on PyTorch >= 2.11; use torch.accelerator instead.")
 
-
-@pytest.fixture
-def xla_available(monkeypatch: pytest.MonkeyPatch) -> None:
-    mock_xla_available(monkeypatch)
+    return _raise
 
 
 def mock_tpu_available(monkeypatch: pytest.MonkeyPatch, value: bool = True) -> None:
-    mock_xla_available(monkeypatch, value)
-    monkeypatch.setattr(lightning.fabric.accelerators.xla.XLAAccelerator, "is_available", lambda: value)
-    monkeypatch.setattr(lightning.fabric.accelerators.xla.XLAAccelerator, "auto_device_count", lambda *_: 8)
+    if value:
+        mock_torch_tpu_available(monkeypatch, num_devices=8)
+    else:
+        monkeypatch.setattr(torch, "tpu", None, raising=False)
+        if _is_tpu_current_accelerator():
+            monkeypatch.setattr(torch.accelerator, "current_accelerator", lambda check_available=False: None)
+            monkeypatch.setattr(torch.accelerator, "is_available", lambda: False)
+            monkeypatch.setattr(torch.accelerator, "device_count", lambda: 0)
 
 
 @pytest.fixture
 def tpu_available(monkeypatch: pytest.MonkeyPatch) -> None:
     mock_tpu_available(monkeypatch)
+
+
+def mock_torch_tpu_available(monkeypatch: pytest.MonkeyPatch, num_devices: int = 8) -> Mock:
+    props = Mock(name="TPU v6e", bf16_flops_per_device=918e12)
+    props.name = "TPU v6e"
+    dist_mod = Mock(spec=["set_tpu_launch_env"])
+    tpu_mod = Mock(
+        spec=[
+            "get_device_properties",
+            "distributed",
+            "is_initialized",
+            "is_available",
+            "device_count",
+            "set_device",
+            "current_device",
+        ]
+    )
+    tpu_mod.get_device_properties.return_value = props
+    tpu_mod.distributed = dist_mod
+    tpu_mod.is_initialized.return_value = False
+    tpu_mod.is_available.side_effect = _internal_tpu_api_error("is_available")
+    tpu_mod.device_count.side_effect = _internal_tpu_api_error("device_count")
+    tpu_mod.set_device.side_effect = _internal_tpu_api_error("set_device")
+    tpu_mod.current_device.side_effect = _internal_tpu_api_error("current_device")
+
+    monkeypatch.setattr(torch, "tpu", tpu_mod, raising=False)
+    if getattr(torch._C, "_get_privateuse1_backend_name", lambda: "")() != "tpu":
+        monkeypatch.setattr(torch._C, "_get_privateuse1_backend_name", lambda: "tpu")
+        monkeypatch.setattr(torch, "device", _FakeTorchDevice)
+    # Pre-construct so tests that subsequently replace torch.device (e.g., DeviceMock) still see type == "tpu".
+    fake_tpu_accelerator = _FakeTPUDevice("tpu")
+    monkeypatch.setattr(
+        torch.accelerator,
+        "current_accelerator",
+        lambda check_available=False: fake_tpu_accelerator if num_devices > 0 else None,
+    )
+    monkeypatch.setattr(torch.accelerator, "is_available", lambda: num_devices > 0)
+    monkeypatch.setattr(torch.accelerator, "device_count", lambda: num_devices)
+    monkeypatch.setattr(torch.accelerator, "current_device_index", lambda: 0)
+    monkeypatch.setattr(torch.accelerator, "set_device_index", Mock())
+    # `empty_cache` and `memory_stats` do not exist on older PyTorch versions
+    monkeypatch.setattr(torch.accelerator, "empty_cache", Mock(), raising=False)
+    monkeypatch.setattr(torch.accelerator, "memory_stats", Mock(return_value={}), raising=False)
+    return tpu_mod
+
+
+@pytest.fixture
+def torch_tpu_available(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    return mock_torch_tpu_available(monkeypatch)
 
 
 @pytest.fixture

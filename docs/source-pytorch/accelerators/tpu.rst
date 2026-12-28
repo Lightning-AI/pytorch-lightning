@@ -36,7 +36,7 @@ Accelerator: TPU training
 
 .. displayitem::
    :header: Advanced
-   :description: Dive into XLA and advanced techniques to optimize TPU-powered models.
+   :description: Dive into TorchTPU and advanced techniques to optimize TPU-powered models.
    :col_css: col-md-4
    :button_link: tpu_advanced.html
    :height: 150

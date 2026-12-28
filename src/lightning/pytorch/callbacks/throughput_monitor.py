@@ -30,7 +30,6 @@ from lightning.pytorch.plugins import (
     MixedPrecision,
     Precision,
     TransformerEnginePrecision,
-    XLAPrecision,
 )
 from lightning.pytorch.trainer.states import RunningStage, TrainerFn
 from lightning.pytorch.utilities.rank_zero import rank_zero_only, rank_zero_warn
@@ -260,7 +259,7 @@ def _plugin_to_compute_dtype(plugin: Union[FabricPrecision, Precision]) -> torch
         return torch.bfloat16 if plugin.precision == "bf16-mixed" else torch.half
     if isinstance(plugin, DoublePrecision):
         return torch.double
-    if isinstance(plugin, (XLAPrecision, DeepSpeedPrecision)):
+    if isinstance(plugin, DeepSpeedPrecision):
         return plugin._desired_dtype
     if isinstance(plugin, TransformerEnginePrecision):
         return torch.int8

@@ -78,24 +78,6 @@ class DeviceStatsMonitor(Callback):
         For a full list of CUDA memory stats, see the
         `PyTorch documentation <https://docs.pytorch.org/docs/stable//generated/torch.cuda.device_memory_used.html>`_.
 
-    - TPU (via ``torch_xla``)
-
-        - *Memory Metrics* (per device, e.g., ``xla:0``):
-
-            - ``memory.free.xla:0`` — Free HBM memory (MB)
-            - ``memory.used.xla:0`` — Used HBM memory (MB)
-            - ``memory.percent.xla:0`` — Percentage of HBM memory used (%)
-
-        - *XLA Operation Counters*:
-
-            - ``CachedCompile.xla``
-            - ``CreateXlaTensor.xla``
-            - ``DeviceDataCacheMiss.xla``
-            - ``UncachedCompile.xla``
-            - ``xla::add.xla``, ``xla::addmm.xla``, etc.
-
-        These counters can be retrieved using: ``torch_xla.debug.metrics.counter_names()``
-
     Args:
         cpu_stats: if ``None``, it will log CPU stats only if the accelerator is CPU.
             If ``True``, it will log CPU stats regardless of the accelerator.

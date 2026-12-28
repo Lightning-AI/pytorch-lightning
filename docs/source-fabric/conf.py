@@ -10,7 +10,6 @@
 # add these directories to sys.path here. If the directory is relative to the
 # documentation root, use os.path.abspath to make it absolute, like shown here.
 
-import inspect
 import os
 import sys
 
@@ -86,7 +85,7 @@ extensions = [
     "sphinx_paramlinks",
     "sphinx_togglebutton",
     "lai_sphinx_theme.extensions.lightning",
-    'sphinx.ext.mathjax',
+    "sphinx.ext.mathjax",
 ]
 
 # Add any paths that contain templates here, relative to this directory.
@@ -209,9 +208,7 @@ latex_documents = [
 
 # MathJax configuration
 mathjax3_config = {
-    'tex': {
-        'packages': {'[+]': ['ams', 'newcommand', 'configMacros']}
-    },
+    "tex": {"packages": {"[+]": ["ams", "newcommand", "configMacros"]}},
 }
 
 # -- Options for manual page output ------------------------------------------
@@ -266,7 +263,6 @@ intersphinx_mapping = {
     "pytorch_lightning": ("https://lightning.ai/docs/pytorch/stable/", None),
     "tensorboardX": ("https://tensorboardx.readthedocs.io/en/stable/", None),
     "deepspeed": ("https://deepspeed.readthedocs.io/en/stable/", None),
-    "torch_xla": ("https://pytorch.org/xla/release/2.0/", None),
 }
 nitpicky = True
 
@@ -291,12 +287,11 @@ nitpick_ignore_regex = [
     ("py:class", "torch.optim.lr_scheduler.LRScheduler"),
     # Mocked optional packages
     ("py:class", "deepspeed.*"),
-    ("py:.*", "torch_xla.*"),
     ("py:class", "transformer_engine.*"),
     ("py:class", "bitsandbytes.*"),
     # loggers
-    ('py:class', 'tensorboardX.SummaryWriter'),  # todo: this is unexpected as the imports locally works
-    ('py:class', 'litlogger.Experiment'),
+    ("py:class", "tensorboardX.SummaryWriter"),  # todo: this is unexpected as the imports locally works
+    ("py:class", "litlogger.Experiment"),
 ]
 
 # -- Options for todo extension ----------------------------------------------
@@ -334,7 +329,7 @@ MOCK_PACKAGES = []
 if _SPHINX_MOCK_REQUIREMENTS:
     # mock also base packages when we are on RTD since we don't install them there
     MOCK_PACKAGES += _package_list_from_file(os.path.join(_PATH_ROOT, "requirements.txt"))
-    MOCK_PACKAGES += ["deepspeed", "torch_xla", "transformer_engine", "bitsandbytes"]
+    MOCK_PACKAGES += ["deepspeed", "transformer_engine", "bitsandbytes"]
 MOCK_PACKAGES = [PACKAGE_MAPPING.get(pkg, pkg) for pkg in MOCK_PACKAGES]
 
 autodoc_mock_imports = MOCK_PACKAGES

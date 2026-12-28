@@ -241,10 +241,18 @@ def _all_gather_ddp_if_available(
 
     from torch.distributed.nn.functional import all_gather
 
+    is_scalar = tensor.ndim == 0
+    if is_scalar and sync_grads:
+        # PyTorch's `all_gather` backward falls back to `all_to_all` on non-NCCL/XCCL backends,
+        # and backends such as TorchTPU cannot concatenate rank-0 tensors in `all_to_all`.
+        tensor = tensor.unsqueeze(0)
     tensor = tensor.contiguous()  # https://github.com/pytorch/pytorch/issues/73515
     with nullcontext() if sync_grads else torch.no_grad():
         gathered_tensors = all_gather(tensor, group)
-    return torch.stack(gathered_tensors)
+    result = torch.stack(gathered_tensors)
+    if is_scalar and sync_grads:
+        result = result.squeeze(-1)
+    return result
 
 
 def _init_dist_connection(

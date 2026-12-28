@@ -184,7 +184,7 @@ In distributed training cases where a model is running across many machines, Lig
     trainer.fit(model)
 
     # Saves only on the main process
-    # Handles strategy-specific saving logic like XLA, FSDP, DeepSpeed etc.
+    # Handles strategy-specific saving logic like DDP, FSDP, DeepSpeed, etc.
     trainer.save_checkpoint("example.ckpt")
 
 

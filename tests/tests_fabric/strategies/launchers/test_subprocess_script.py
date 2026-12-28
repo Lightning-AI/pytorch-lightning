@@ -65,6 +65,7 @@ def test_subprocess_script_launcher_external_processes(_, popen_mock):
 def test_subprocess_script_launcher_launch_processes(_, popen_mock):
     cluster_env = Mock()
     cluster_env.creates_processes_externally = False
+    cluster_env.node_rank.return_value = 0
     cluster_env.local_rank.return_value = 0
     cluster_env.main_address = "address"
     cluster_env.main_port = 1234
@@ -83,13 +84,16 @@ def test_subprocess_script_launcher_launch_processes(_, popen_mock):
     world_sizes = [int(calls[i][1]["env"]["WORLD_SIZE"]) for i in range(num_new_processes)]
     assert world_sizes == [launcher.num_processes * launcher.num_nodes] * num_new_processes
 
-    # local rank in child processes
+    # local rank and global rank in child processes
     local_ranks = [int(calls[i][1]["env"]["LOCAL_RANK"]) for i in range(num_new_processes)]
     assert local_ranks == list(range(1, num_new_processes + 1))
+    ranks = [int(calls[i][1]["env"]["RANK"]) for i in range(num_new_processes)]
+    assert ranks == list(range(1, num_new_processes + 1))
 
     # the current process
     assert int(os.environ["WORLD_SIZE"]) == launcher.num_processes * launcher.num_nodes
     assert int(os.environ["LOCAL_RANK"]) == 0
+    assert int(os.environ["RANK"]) == 0
 
 
 @pytest.mark.skipif(not _HYDRA_AVAILABLE, reason="hydra-core is required")

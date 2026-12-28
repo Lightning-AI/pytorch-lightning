@@ -15,6 +15,7 @@ from lightning.fabric.strategies import DDPStrategy, SingleDeviceStrategy
 from lightning.fabric.strategies.launchers.multiprocessing import _MultiProcessingLauncher
 from lightning.fabric.utilities.distributed import (
     DistributedSamplerWrapper,
+    _all_gather_ddp_if_available,
     _destroy_dist_connection,
     _gather_all_tensors,
     _get_default_process_group_backend_for_device,
@@ -333,3 +334,30 @@ def test_distributed_sampler_wrapper_set_epoch():
     wrapper.set_epoch(5)  # Should not raise
     assert wrapper.epoch == 5
     assert sampler_non_callable.set_epoch == "not a method"  # Should remain unchanged
+
+
+def test_all_gather_ddp_scalar_sync_grads(monkeypatch):
+    """Ensure `_all_gather_ddp_if_available` promotes 0-D scalars to 1-D when `sync_grads=True`."""
+    recorded_shapes = []
+
+    def fake_all_gather(tensor, group=None):
+        recorded_shapes.append(tuple(tensor.shape))
+        return (tensor.clone(), tensor.clone())
+
+    monkeypatch.setattr("lightning.fabric.utilities.distributed._distributed_is_initialized", lambda: True)
+    monkeypatch.setattr("torch.distributed.nn.functional.all_gather", fake_all_gather)
+
+    scalar = torch.tensor(1.0, requires_grad=True)
+    result = _all_gather_ddp_if_available(scalar, sync_grads=True)
+    assert recorded_shapes[-1] == (1,)
+    assert result.shape == (2,)
+    result.sum().backward()
+    assert scalar.grad is not None
+    assert scalar.grad.shape == ()
+    assert torch.equal(scalar.grad, torch.tensor(2.0))
+
+    scalar_no_grad = torch.tensor(1.0, requires_grad=True)
+    result_no_grad = _all_gather_ddp_if_available(scalar_no_grad, sync_grads=False)
+    assert recorded_shapes[-1] == ()
+    assert result_no_grad.shape == (2,)
+    assert not result_no_grad.requires_grad

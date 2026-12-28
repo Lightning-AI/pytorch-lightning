@@ -20,12 +20,12 @@ import torch
 from torch.utils.data import DataLoader
 
 import tests_pytorch.helpers.pipelines as tpipes
+from lightning.fabric.plugins.environments import LightningEnvironment
 from lightning.pytorch import Trainer
-from lightning.pytorch.accelerators import XLAAccelerator
+from lightning.pytorch.accelerators import TPUAccelerator
 from lightning.pytorch.callbacks import EarlyStopping
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset
-from lightning.pytorch.strategies import XLAStrategy
-from lightning.pytorch.strategies.launchers.xla import _XLALauncher
+from lightning.pytorch.strategies import DDPStrategy
 from lightning.pytorch.trainer.connectors.logger_connector.result import _Sync
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from tests_pytorch.helpers.runif import RunIf
@@ -56,25 +56,22 @@ def test_model_tpu_devices_1(tmp_path):
     tpipes.run_model_test(trainer_options, model, with_hpc=False)
 
 
-@pytest.mark.parametrize("tpu_core", [1, 3])
 @RunIf(tpu=True)
 @mock.patch.dict(os.environ, os.environ.copy(), clear=True)
-def test_model_tpu_index(tmp_path, tpu_core):
+def test_model_tpu_index(tmp_path):
     trainer_options = {
         "default_root_dir": tmp_path,
         "enable_progress_bar": False,
         "max_epochs": 2,
         "accelerator": "tpu",
-        "devices": [tpu_core],
+        "devices": [0],
         "limit_train_batches": 3,
         "limit_val_batches": 3,
     }
 
     model = BoringModel()
     tpipes.run_model_test(trainer_options, model, with_hpc=False)
-    import torch_xla
-
-    assert torch_xla._XLAC._xla_get_default_device() == f"xla:{tpu_core}"
+    assert torch.accelerator.current_device_index() == 0
 
 
 @RunIf(tpu=True, standalone=True)
@@ -113,26 +110,23 @@ def test_model_16bit_tpu_devices_1(tmp_path):
     tpipes.run_model_test(trainer_options, model)
 
 
-@pytest.mark.parametrize("tpu_core", [1, 3])
 @RunIf(tpu=True)
 @mock.patch.dict(os.environ, os.environ.copy(), clear=True)
-def test_model_16bit_tpu_index(tmp_path, tpu_core):
+def test_model_16bit_tpu_index(tmp_path):
     trainer_options = {
         "default_root_dir": tmp_path,
         "precision": "16-true",
         "enable_progress_bar": False,
         "max_epochs": 2,
         "accelerator": "tpu",
-        "devices": [tpu_core],
+        "devices": [0],
         "limit_train_batches": 3,
         "limit_val_batches": 2,
     }
 
     model = BoringModel()
     tpipes.run_model_test(trainer_options, model)
-    import torch_xla
-
-    assert torch_xla._XLAC._xla_get_default_device() == f"xla:{tpu_core}"
+    assert torch.accelerator.current_device_index() == 0
 
 
 @RunIf(tpu=True, standalone=True)
@@ -228,26 +222,37 @@ def test_dataloaders_passed_to_fit(tmp_path):
     trainer.fit(model, train_dataloaders=model.train_dataloader(), val_dataloaders=model.val_dataloader())
 
 
-@pytest.mark.parametrize("devices", [[1, 8], "9, ", [9], [-1], 2, 10])
+@pytest.mark.parametrize("devices", [[1, 8], "9, ", [9], [-1], 10])
 def test_tpu_misconfiguration(devices, tpu_available):
-    with pytest.raises(ValueError, match="`devices` can only be"):
+    with pytest.raises(MisconfigurationException):
         Trainer(accelerator="tpu", devices=devices)
 
 
-@pytest.mark.skipif(XLAAccelerator.is_available(), reason="test requires missing TPU")
-@mock.patch("lightning.fabric.accelerators.xla._using_pjrt", return_value=True)
-def test_exception_when_no_tpu_found(_, xla_available):
-    """Test if exception is thrown when xla devices are not available."""
-    with pytest.raises(MisconfigurationException, match="XLAAccelerator` can not run on your system"):
+@pytest.mark.parametrize("devices", ["invalid", -2])
+def test_tpu_invalid_devices_value(devices, tpu_available):
+    with pytest.raises(ValueError, match=r"`devices` must be positive|Could not parse"):
+        Trainer(accelerator="tpu", devices=devices)
+
+
+@pytest.mark.skipif(TPUAccelerator.is_available(), reason="test requires missing TPU")
+def test_exception_when_no_tpu_found():
+    """Test if exception is thrown when TPU devices are not available."""
+    with pytest.raises(MisconfigurationException, match="`TPUAccelerator` can not run on your system"):
         Trainer(accelerator="tpu", devices=8)
 
 
-@pytest.mark.parametrize("devices", [1, 4, [1]])
+@pytest.mark.parametrize("devices", [1, [0]])
 @RunIf(tpu=True)
 @mock.patch.dict(os.environ, os.environ.copy(), clear=True)
 def test_accelerator_set_when_using_tpu(devices):
     """Test if the accelerator is set to `tpu` when devices is not None."""
-    assert isinstance(Trainer(accelerator="tpu", devices=devices).accelerator, XLAAccelerator)
+    assert isinstance(Trainer(accelerator="tpu", devices=devices).accelerator, TPUAccelerator)
+
+
+@pytest.mark.parametrize("devices", [1, 4, [0]])
+def test_accelerator_set_when_using_tpu_mocked(devices, tpu_available):
+    """Test if the accelerator is set to `tpu` for single and multi-device counts under mocks."""
+    assert isinstance(Trainer(accelerator="tpu", devices=devices).accelerator, TPUAccelerator)
 
 
 @RunIf(tpu=True, standalone=True)
@@ -275,21 +280,23 @@ def wrap_launch_function(fn, strategy, *args, **kwargs):
     return fn(*args, **kwargs)
 
 
-def xla_launch(fn):
-    # TODO: the accelerator should be optional to just launch processes, but this requires lazy initialization
-    accelerator = XLAAccelerator()
-    strategy = XLAStrategy(
+def tpu_launch(fn):
+    accelerator = TPUAccelerator()
+    strategy = DDPStrategy(
         accelerator=accelerator,
-        parallel_devices=XLAAccelerator.get_parallel_devices(XLAAccelerator.auto_device_count()),
+        parallel_devices=TPUAccelerator.get_parallel_devices(TPUAccelerator.auto_device_count()),
+        cluster_environment=LightningEnvironment(),
+        start_method="spawn",
     )
-    launcher = _XLALauncher(strategy=strategy)
+    strategy._configure_launcher()
+    assert strategy.launcher is not None
     wrapped = partial(wrap_launch_function, fn, strategy)
-    return launcher.launch(wrapped, strategy)
+    return strategy.launcher.launch(wrapped, strategy)
 
 
 def tpu_sync_dist_fn(strategy):
     sync = _Sync(strategy.reduce, _should=True, _op=torch.distributed.ReduceOp.SUM)
-    value = torch.tensor([1.0])
+    value = torch.tensor([1.0], device=strategy.root_device)
     value = sync(value)
     assert value.item() == strategy.world_size
 
@@ -298,38 +305,11 @@ def tpu_sync_dist_fn(strategy):
 @mock.patch.dict(os.environ, os.environ.copy(), clear=True)
 def test_tpu_sync_dist():
     """Test tpu spawn sync dist operation."""
-    xla_launch(tpu_sync_dist_fn)
-
-
-class AssertXLADebugModel(BoringModel):
-    def on_train_start(self):
-        assert os.environ.get("PT_XLA_DEBUG") == "1", "PT_XLA_DEBUG was not set in environment variables"
-
-    def teardown(self, stage):
-        assert "PT_XLA_DEBUG" not in os.environ
-
-
-@RunIf(tpu=True, standalone=True)
-@mock.patch.dict(os.environ, os.environ.copy(), clear=True)
-def test_tpu_debug_mode(tmp_path):
-    """Test if debug mode works on TPU."""
-    trainer_options = {
-        "default_root_dir": tmp_path,
-        "enable_progress_bar": False,
-        "max_epochs": 4,
-        "accelerator": "tpu",
-        "devices": "auto",
-        "limit_train_batches": 0.4,
-        "limit_val_batches": 0.4,
-        "strategy": XLAStrategy(debug=True),
-    }
-
-    model = AssertXLADebugModel()
-    tpipes.run_model_test(trainer_options, model, with_hpc=False)
+    tpu_launch(tpu_sync_dist_fn)
 
 
 @RunIf(tpu=True)
 def test_device_type_when_tpu_strategy_passed(tmp_path):
-    trainer = Trainer(default_root_dir=tmp_path, strategy=XLAStrategy(), accelerator="tpu", devices="auto")
-    assert isinstance(trainer.strategy, XLAStrategy)
-    assert isinstance(trainer.accelerator, XLAAccelerator)
+    trainer = Trainer(default_root_dir=tmp_path, strategy=DDPStrategy(), accelerator="tpu", devices="auto")
+    assert isinstance(trainer.strategy, DDPStrategy)
+    assert isinstance(trainer.accelerator, TPUAccelerator)

@@ -189,3 +189,23 @@ def test_sigterm_notifier_fn():
     launcher.reset_mock()
     connector._sigterm_notifier_fn(signal.SIGTERM, Mock())
     launcher.kill.assert_not_called()
+
+
+@RunIf(skip_windows=True)
+def test_unrelated_signals_not_clobbered_on_teardown():
+    """Verify teardown only restores signals replaced by _SignalConnector (e.g. preserves libtpu SIGPROF)."""
+    original_sigalrm = signal.getsignal(signal.SIGALRM)
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    try:
+        trainer = Trainer(accelerator="cpu", plugins=SLURMEnvironment())
+        connector = _SignalConnector(trainer)
+        connector.register_signal_handlers()
+
+        # Simulate a native runtime (e.g. libtpu) modifying an unrelated signal after connector registration.
+        signal.signal(signal.SIGALRM, signal.SIG_IGN)
+        connector.teardown()
+
+        assert signal.getsignal(signal.SIGALRM) is signal.SIG_IGN
+    finally:
+        if original_sigalrm is not None:
+            signal.signal(signal.SIGALRM, original_sigalrm)

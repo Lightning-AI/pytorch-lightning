@@ -358,7 +358,6 @@ For single-device strategies, it is a no-op. Some strategies don't support this:
 
 - deepspeed
 - dp
-- xla
 
 For these, the context manager falls back to a no-op and emits a warning.
 

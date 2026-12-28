@@ -16,7 +16,6 @@ from lightning.pytorch.profilers.base import PassThroughProfiler
 from lightning.pytorch.profilers.profiler import Profiler
 from lightning.pytorch.profilers.pytorch import PyTorchProfiler
 from lightning.pytorch.profilers.simple import SimpleProfiler
-from lightning.pytorch.profilers.xla import XLAProfiler
 
 __all__ = [
     "Profiler",
@@ -24,5 +23,4 @@ __all__ = [
     "PassThroughProfiler",
     "PyTorchProfiler",
     "SimpleProfiler",
-    "XLAProfiler",
 ]

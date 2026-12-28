@@ -19,7 +19,6 @@ from lightning.pytorch.plugins.precision.fsdp import FSDPPrecision
 from lightning.pytorch.plugins.precision.half import HalfPrecision
 from lightning.pytorch.plugins.precision.precision import Precision
 from lightning.pytorch.plugins.precision.transformer_engine import TransformerEnginePrecision
-from lightning.pytorch.plugins.precision.xla import XLAPrecision
 
 __all__ = [
     "BitsandbytesPrecision",
@@ -30,5 +29,4 @@ __all__ = [
     "MixedPrecision",
     "Precision",
     "TransformerEnginePrecision",
-    "XLAPrecision",
 ]

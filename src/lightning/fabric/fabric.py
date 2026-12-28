@@ -46,9 +46,8 @@ from lightning.fabric.strategies import (
     FSDPStrategy,
     SingleDeviceStrategy,
     Strategy,
-    XLAStrategy,
 )
-from lightning.fabric.strategies.launchers import _MultiProcessingLauncher, _XLALauncher
+from lightning.fabric.strategies.launchers import _MultiProcessingLauncher
 from lightning.fabric.strategies.strategy import TBroadcast, _Sharded
 from lightning.fabric.utilities import move_data_to_device
 from lightning.fabric.utilities.apply_func import convert_tensors_to_scalars, convert_to_tensors
@@ -387,10 +386,10 @@ class Fabric:
             returns a tuple of wrapped optimizers in the same order they were passed in.
 
         Raises:
-            RuntimeError: If using DeepSpeed or XLA strategies, which require joint model-optimizer setup.
+            RuntimeError: If using DeepSpeed strategy, which requires joint model-optimizer setup.
 
         Note:
-            This method cannot be used with DeepSpeed or XLA strategies. Use :meth:`setup` instead for those strategies.
+            This method cannot be used with DeepSpeed strategies. Use :meth:`setup` instead for those strategies.
 
         Example::
 
@@ -474,7 +473,7 @@ class Fabric:
         _auto_add_worker_init_fn(dataloader, self.global_rank)
 
         dataloader = self._strategy.process_dataloader(dataloader)
-        device = self.device if move_to_device and not isinstance(self._strategy, XLAStrategy) else None
+        device = self.device if move_to_device else None
         fabric_dataloader = _FabricDataLoader(dataloader=dataloader, device=device)
         fabric_dataloader = cast(DataLoader, fabric_dataloader)
         return fabric_dataloader
@@ -786,7 +785,7 @@ class Fabric:
                 "You need to set up the model first before you can call `fabric.no_backward_sync()`:"
                 " `model = fabric.setup(model, ...)`"
             )
-        if isinstance(self._strategy, (SingleDeviceStrategy, XLAStrategy)):
+        if isinstance(self._strategy, SingleDeviceStrategy):
             return nullcontext()
         if self._strategy._backward_sync_control is None:
             rank_zero_warn(
@@ -970,9 +969,10 @@ class Fabric:
         """Launch and initialize all the processes needed for distributed execution.
 
         Args:
-            function: Optional function to launch when using a spawn/fork-based strategy, for example, when using the
-                XLA strategy (``accelerator="tpu"``). The function must accept at least one argument, to which
-                the Fabric object itself will be passed. If not provided, only process initialization will be performed.
+            function: Optional function to launch when using a spawn/fork-based strategy, for example, when running
+                distributed training on TPUs (``accelerator="tpu"``). The function must accept at least one argument,
+                to which the Fabric object itself will be passed. If not provided, only process initialization will be
+                performed.
             *args: Optional positional arguments to be passed to the function.
             **kwargs: Optional keyword arguments to be passed to the function.
 
@@ -1016,7 +1016,7 @@ class Fabric:
                     f"`Fabric.launch(function={function})` needs to take at least one argument. The launcher will"
                     " pass in the `Fabric` object so you can use it inside the function."
                 )
-        elif isinstance(self.strategy.launcher, (_MultiProcessingLauncher, _XLALauncher)):
+        elif isinstance(self.strategy.launcher, _MultiProcessingLauncher):
             raise TypeError(
                 f"To spawn processes with the `{type(self.strategy).__name__}` strategy, `.launch()` needs to be called"
                 " with a function that contains the code to launch in processes."
@@ -1163,21 +1163,7 @@ class Fabric:
                     category=PossibleUserWarning,
                 )
 
-        if isinstance(self._strategy, XLAStrategy):
-            # When the user creates the optimizer, they reference the parameters on the CPU.
-            # However, when running with TPU the parameters get copied and the reference in the optimizer
-            # remains invalid. We need to update the references to point to the parameter tensors on the device.
-            params_before_move = dict(model.named_parameters())
-            model = self.to_device(model)
-            # XLA makes a copy on the parameters, so the device is not the same before and after to_device.
-            params_on_device = dict(model.named_parameters())
-
-            mapping = {param: params_on_device[name] for name, param in params_before_move.items()}
-            for optimizer in optimizers:
-                for param_group in optimizer.param_groups:
-                    param_group["params"] = [mapping.get(p, p) for p in param_group["params"]]
-        else:
-            model = self.to_device(model)
+        model = self.to_device(model)
         return model
 
     def _requires_distributed_sampler(self, dataloader: DataLoader) -> bool:
@@ -1236,7 +1222,7 @@ class Fabric:
 
     def _validate_setup_optimizers(self, optimizers: Sequence[Optimizer]) -> None:
         self._validate_launched()
-        if isinstance(self._strategy, (DeepSpeedStrategy, XLAStrategy)):
+        if isinstance(self._strategy, DeepSpeedStrategy):
             raise RuntimeError(
                 f"The `{type(self._strategy).__name__}` requires the model and optimizer(s) to be set up jointly"
                 " through `.setup(model, optimizer, ...)`."

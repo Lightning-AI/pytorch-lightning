@@ -21,4 +21,3 @@ IO
 
     ~checkpoint_io.CheckpointIO
     ~torch_io.TorchCheckpointIO
-    ~xla.XLACheckpointIO
