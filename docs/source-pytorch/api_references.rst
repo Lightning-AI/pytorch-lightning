@@ -32,6 +32,7 @@ callbacks
     Callback
     DeviceStatsMonitor
     EarlyStopping
+    EMAWeightAveraging
     GradientAccumulationScheduler
     LambdaCallback
     LearningRateFinder
