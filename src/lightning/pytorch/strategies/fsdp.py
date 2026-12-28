@@ -687,7 +687,8 @@ class FSDPStrategy(ParallelStrategy):
             # rank0_only should be false because we need to load the optimizer state on all ranks
             with _get_full_state_dict_context(self.model, world_size=self.world_size, rank0_only=False):
                 for optimizer, opt_state in zip(self.optimizers, optimizer_states):
-                    if isinstance(list(opt_state["state"].keys())[0], int):
+                    # a stateless optimizer, such as SGD without momentum, saves an empty state
+                    if opt_state["state"] and isinstance(next(iter(opt_state["state"])), int):
                         # Handling the case where the optimizer state is saved from a normal optimizer
                         opt_state = FSDP.rekey_optim_state_dict(opt_state, OptimStateKeyType.PARAM_NAME, self.model)
 
