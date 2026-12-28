@@ -27,6 +27,7 @@ from lightning.fabric.utilities.data import (
     suggested_max_num_workers,
 )
 from lightning.fabric.utilities.exceptions import MisconfigurationException
+from lightning.fabric.wrappers import _FabricDataLoader
 from tests_fabric.helpers.datasets import RandomDataset, RandomIterableDataset
 
 
@@ -75,10 +76,15 @@ def test_has_len_litdata_streaming_dataloader(monkeypatch):
         assert has_iterable_dataset(dataloader)
         with no_warning_call(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
             assert has_len(dataloader)
+        # the loader as `Fabric.setup_dataloaders` returns it
+        with no_warning_call(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
+            assert has_len(_FabricDataLoader(dataloader))
 
     # in a plain `DataLoader` the length is torch's estimate, so the warning stays
     with pytest.warns(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
         assert has_len(DataLoader(StreamingDataset()))
+    with pytest.warns(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
+        assert has_len(_FabricDataLoader(DataLoader(StreamingDataset())))
 
 
 def test_replace_dunder_methods_multiple_loaders_without_init():

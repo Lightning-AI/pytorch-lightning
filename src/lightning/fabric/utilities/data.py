@@ -54,6 +54,11 @@ def _is_litdata_streaming_dataloader(dataloader: object) -> bool:
     ``litdata`` is looked up in ``sys.modules`` so that it is never imported here.
 
     """
+    from lightning.fabric.wrappers import _FabricDataLoader
+
+    if isinstance(dataloader, _FabricDataLoader):
+        # `Fabric.setup_dataloaders` wraps the loader
+        dataloader = dataloader._dataloader
     loader_cls = getattr(sys.modules.get("litdata.streaming"), "StreamingDataLoader", None)
     return isinstance(loader_cls, type) and isinstance(dataloader, loader_cls)
 
