@@ -45,9 +45,9 @@ jobs:
         os: [ubuntu-24.04]
         shard: [callbacks, trainer, other]
         config:
-          - { pkg-name: "lightning", python-version: "3.10", pytorch-version: "2.6" }
+          - { pkg-name: "lightning", python-version: "3.11", pytorch-version: "2.6" }
           - { pkg-name: "lightning", python-version: "3.13", pytorch-version: "2.13" }
-          - { pkg-name: "pytorch", python-version: "3.10", pytorch-version: "2.6", requires: "oldest" }
+          - { pkg-name: "pytorch", python-version: "3.11", pytorch-version: "2.6", requires: "oldest" }
           - { pkg-name: "pytorch", python-version: "3.12", pytorch-version: "2.10" }
           - { pkg-name: "pytorch", python-version: "3.13", pytorch-version: "2.13" }
         include:

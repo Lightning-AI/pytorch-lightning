@@ -717,7 +717,6 @@ def test_profile_callbacks(tmp_path):
     )
 
 
-@RunIf(min_python="3.10")
 def test_profiler_table_kwargs_summary_length(tmp_path):
     """Test if setting max_name_column_width in table_kwargs changes table width."""
 
