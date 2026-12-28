@@ -122,7 +122,7 @@ Glossary
 
 .. displayitem::
     :header: Jupyter
-    :button_link: ../launch/notebooks.html
+    :button_link: ../fundamentals/notebooks.html
     :col_css: col-md-4
 
 .. displayitem::
@@ -172,7 +172,7 @@ Glossary
 
 .. displayitem::
     :header: Notebook
-    :button_link: ../launch/notebook.html
+    :button_link: ../fundamentals/notebooks.html
     :col_css: col-md-4
 
 .. displayitem::
