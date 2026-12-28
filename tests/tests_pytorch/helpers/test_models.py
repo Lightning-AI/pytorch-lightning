@@ -17,6 +17,7 @@ import pytest
 
 from lightning.pytorch import Trainer
 from lightning.pytorch.demos.boring_classes import BoringModel
+from lightning.pytorch.utilities.imports import _TORCH_GREATER_EQUAL_2_16
 from tests_pytorch.helpers.advanced_models import BasicGAN, ParityModuleMNIST, ParityModuleRNN, TBPTTModule
 from tests_pytorch.helpers.datamodules import ClassifDataModule, RegressDataModule
 from tests_pytorch.helpers.runif import RunIf
@@ -46,8 +47,9 @@ def test_models(tmp_path, data_class, model_class):
     if dm is not None:
         trainer.test(model, datamodule=dm)
 
-    with pytest.deprecated_call(match="has been deprecated in v2.7 and will be removed in v2.8"):
-        model.to_torchscript()
+    if not _TORCH_GREATER_EQUAL_2_16:
+        with pytest.deprecated_call(match="has been deprecated in v2.7 and will be removed in v2.8"):
+            model.to_torchscript()
     if data_class:
         model.to_onnx(os.path.join(tmp_path, "my-model.onnx"), input_sample=dm.sample)
 

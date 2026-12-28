@@ -24,8 +24,11 @@ from lightning.fabric.utilities.imports import _IS_WINDOWS
 from lightning.fabric.utilities.rank_zero import LightningDeprecationWarning
 from lightning.pytorch.core.module import LightningModule
 from lightning.pytorch.demos.boring_classes import BoringModel
+from lightning.pytorch.utilities.imports import _TORCH_GREATER_EQUAL_2_16
 from tests_pytorch.helpers.advanced_models import BasicGAN, ParityModuleRNN
 from tests_pytorch.helpers.runif import RunIf
+
+pytestmark = pytest.mark.skipif(_TORCH_GREATER_EQUAL_2_16, reason="torch.jit frontend API is removed.")
 
 
 @pytest.mark.skipif(_IS_WINDOWS, reason="not close on Windows")
