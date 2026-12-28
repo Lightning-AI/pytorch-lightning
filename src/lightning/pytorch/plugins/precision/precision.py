@@ -38,6 +38,8 @@ class Precision(FabricPrecision, CheckpointHooks):
     """
 
     _optimizer_step_was_skipped: Union[bool, Tensor] = False
+    # whether the plugin has unscaled the gradients of the optimizer that is being stepped
+    _gradients_unscaled: bool = False
 
     @property
     def optimizer_step_was_skipped(self) -> bool:

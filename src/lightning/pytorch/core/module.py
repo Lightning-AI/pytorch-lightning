@@ -1291,7 +1291,15 @@ class LightningModule(
             )
 
         gradient_clip_algorithm = GradClipAlgorithmType(gradient_clip_algorithm)
-        self.trainer.precision_plugin.clip_gradients(optimizer, gradient_clip_val, gradient_clip_algorithm)
+        precision_plugin = self.trainer.precision_plugin
+        scaler = getattr(precision_plugin, "scaler", None)
+        if not self.automatic_optimization and scaler is not None and not precision_plugin._gradients_unscaled:
+            # In manual optimization the user clips before `optimizer.step()`, where the gradients are still multiplied
+            # by the scale of the `GradScaler`. Clipping them at the scaled threshold equals clipping the unscaled
+            # gradients at `gradient_clip_val`, and leaves the unscaling to the optimizer step. Inside the
+            # `on_before_optimizer_step` hook the gradients are already unscaled.
+            gradient_clip_val = gradient_clip_val * scaler.get_scale()
+        precision_plugin.clip_gradients(optimizer, gradient_clip_val, gradient_clip_algorithm)
 
     def configure_gradient_clipping(
         self,

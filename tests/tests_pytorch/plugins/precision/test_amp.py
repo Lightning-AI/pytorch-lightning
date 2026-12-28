@@ -18,6 +18,8 @@ import torch
 from torch import nn
 from torch.optim import Optimizer
 
+from lightning.pytorch import Trainer
+from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.plugins import MixedPrecision
 from lightning.pytorch.utilities import GradClipAlgorithmType
 from lightning.pytorch.utilities.imports import _TORCH_GREATER_EQUAL_2_11
@@ -62,6 +64,51 @@ def test_clip_gradients():
     precision.clip_gradients(optimizer, clip_val=1.0, gradient_clip_algorithm=GradClipAlgorithmType.NORM)
     precision.clip_grad_by_value.assert_not_called()
     precision.clip_grad_by_norm.assert_called_once()
+
+
+def test_clip_gradients_in_manual_optimization(tmp_path):
+    """Test that ``LightningModule.clip_gradients`` clips at the requested value in manual optimization, where the
+    gradients are still scaled, also when several optimizers are clipped before they are stepped."""
+
+    class Model(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+            self.layers = nn.ModuleList([self.layer, nn.Linear(32, 2)])
+            self.grad_norms = []
+
+        def training_step(self, batch, batch_idx):
+            optimizers = self.optimizers()
+            self.manual_backward(sum(layer(batch).sum() for layer in self.layers))
+            for optimizer in optimizers:
+                self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+            for optimizer in optimizers:
+                optimizer.step()
+
+        def on_before_optimizer_step(self, optimizer):
+            grads = [p.grad.flatten() for group in optimizer.param_groups for p in group["params"]]
+            self.grad_norms.append(torch.cat(grads).norm())
+
+        def configure_optimizers(self):
+            return [torch.optim.SGD(layer.parameters(), lr=0.1) for layer in self.layers]
+
+    model = Model()
+    precision = MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu", init_scale=16.0))
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        plugins=[precision],
+        limit_train_batches=1,
+        limit_val_batches=0,
+        max_epochs=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model)
+
+    assert torch.allclose(torch.stack(model.grad_norms), torch.tensor(0.5))
 
 
 @pytest.mark.parametrize(
@@ -214,3 +261,109 @@ def test_amp_forward_context_keeps_cache_enabled():
 
     with amp.forward_context():
         assert torch.is_autocast_cache_enabled()
+
+
+def test_clip_gradients_in_manual_optimization_leaves_the_scaler_state(tmp_path):
+    """Test that clipping in manual optimization does not unscale the gradients itself: a clip that is not followed by
+    a step does not affect the next step, and an overflow in one of several optimizers reduces the scale once."""
+
+    class Model(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+            self.weights = nn.ParameterList([nn.Parameter(torch.tensor(1.0)) for _ in range(2)])
+            self.scales = []
+
+        def training_step(self, batch, batch_idx):
+            optimizers = self.optimizers()
+            for optimizer in optimizers:
+                optimizer.zero_grad()
+            # the first weight has a gradient of 0.2, the second one overflows in the last batch
+            second = float("inf") if batch_idx == 2 else 0.2
+            self.manual_backward(0.2 * self.weights[0] + second * self.weights[1])
+            for optimizer in optimizers:
+                self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+            if batch_idx == 0:
+                return
+            for optimizer in optimizers:
+                optimizer.step()
+            self.scales.append(self.trainer.precision_plugin.scaler.get_scale())
+
+        def configure_optimizers(self):
+            return [torch.optim.SGD([weight], lr=0.1) for weight in self.weights]
+
+    model = Model()
+    precision = MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu", init_scale=16.0))
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        plugins=[precision],
+        limit_train_batches=3,
+        limit_val_batches=0,
+        max_epochs=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model)
+
+    # two steps with the gradient of 0.2 for the first weight, one for the second
+    assert torch.allclose(torch.stack(list(model.weights)), torch.tensor([0.96, 0.98]))
+    assert model.scales == [16.0, 8.0]
+
+
+@pytest.mark.parametrize("where", ["before_step", "closure", "hook"])
+def test_clip_gradients_in_manual_optimization_call_sites(tmp_path, where):
+    """Test that ``LightningModule.clip_gradients`` clips at the requested value in manual optimization wherever it is
+    called: before ``optimizer.step()`` and inside its closure the gradients are still scaled, inside
+    ``on_before_optimizer_step`` they are already unscaled."""
+
+    class Model(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+            self.weight = nn.Parameter(torch.tensor(1.0))
+
+        def training_step(self, batch, batch_idx):
+            optimizer = self.optimizers()
+
+            def closure():
+                optimizer.zero_grad()
+                self.manual_backward(10 * self.weight)
+                if where == "closure":
+                    self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+
+            if where == "closure":
+                optimizer.step(closure=closure)
+                return
+            closure()
+            if where == "before_step":
+                self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+            optimizer.step()
+
+        def on_before_optimizer_step(self, optimizer):
+            if where == "hook":
+                self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+
+        def configure_optimizers(self):
+            return torch.optim.SGD([self.weight], lr=0.1)
+
+    model = Model()
+    precision = MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu", init_scale=16.0))
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        plugins=[precision],
+        limit_train_batches=2,
+        limit_val_batches=0,
+        max_epochs=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model)
+
+    # two steps with the gradient of 10 clipped to 0.5
+    assert torch.allclose(model.weight, torch.tensor(0.9))

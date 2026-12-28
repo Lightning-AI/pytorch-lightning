@@ -106,8 +106,12 @@ class MixedPrecision(Precision):
             # Optimizers that perform unscaling in their `.step()` method are not supported (e.g., fused Adam).
             # Note: `unscale` happens after the closure is executed, but before the `on_before_optimizer_step` hook.
             self.scaler.unscale_(optimizer)  # type: ignore[arg-type]
+            self._gradients_unscaled = True
 
-        self._after_closure(model, optimizer)
+        try:
+            self._after_closure(model, optimizer)
+        finally:
+            self._gradients_unscaled = False
 
         # in manual optimization, the closure does not return a value
         if not skip_unscaling:
