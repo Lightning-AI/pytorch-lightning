@@ -1322,3 +1322,44 @@ def test_deepspeed_load_checkpoint_validate_path(tmp_path):
     checkpoint_path.touch()
     with pytest.raises(FileNotFoundError, match=f"Try to load using this parent directory instead: {tmp_path}"):
         strategy.load_checkpoint(checkpoint_path=checkpoint_path)
+
+
+@RunIf(min_cuda_gpus=1, standalone=True, deepspeed=True)
+@pytest.mark.parametrize("gradient_clip_val", [None, 2.0])
+def test_deepspeed_accumulate_grad_batches_loss_scaling(tmp_path, gradient_clip_val):
+    """Ensure DeepSpeedStrategy matches default strategy loss scaling under gradient accumulation."""
+
+    class ScalingTestModel(LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.zeros(4))
+
+        def training_step(self, batch, batch_idx):
+            return (batch @ self.weight).mean()
+
+        def configure_optimizers(self):
+            return torch.optim.SGD(self.parameters(), lr=1.0)
+
+    data = 4 * torch.eye(4)[:2]
+
+    def run_fit(strategy: str, root_dir):
+        model = ScalingTestModel()
+        trainer = Trainer(
+            default_root_dir=root_dir,
+            accelerator="gpu",
+            devices=1,
+            strategy=strategy,
+            max_epochs=1,
+            accumulate_grad_batches=2,
+            gradient_clip_val=gradient_clip_val,
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+        trainer.fit(model, DataLoader(data, batch_size=1))
+        return model.weight.detach().cpu()
+
+    auto_weight = run_fit("auto", tmp_path / "auto")
+    ds_weight = run_fit("deepspeed_stage_2", tmp_path / "deepspeed")
+    torch.testing.assert_close(ds_weight, auto_weight)

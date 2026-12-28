@@ -12,9 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from unittest.mock import Mock
+
 import pytest
 import torch
 
+from lightning.pytorch.demos.boring_classes import BoringModel
+from lightning.pytorch.loops.optimization.automatic import ClosureResult
 from lightning.pytorch.plugins.precision.deepspeed import DeepSpeedPrecision
 
 
@@ -73,3 +77,50 @@ def test_convert_module(precision, expected_dtype):
     assert module.weight.dtype == module.bias.dtype == torch.float32
     module = precision.convert_module(module)
     assert module.weight.dtype == module.bias.dtype == expected_dtype
+
+
+def test_backward_disables_gas_scaling_in_automatic_optimization():
+    engine = Mock()
+    model = BoringModel()
+    model.trainer = Mock(model=engine)
+    loss = torch.tensor(1.0)
+    plugin = DeepSpeedPrecision("32-true")
+
+    plugin.backward(loss, model, optimizer=None)
+    engine.backward.assert_called_once_with(loss, scale_wrt_gas=False)
+
+    engine.backward.reset_mock()
+    plugin.backward(loss, model, optimizer=None, scale_wrt_gas=True)
+    engine.backward.assert_called_once_with(loss, scale_wrt_gas=True)
+
+
+def test_backward_preserves_kwargs_in_manual_optimization():
+    engine = Mock()
+    model = BoringModel()
+    model.automatic_optimization = False
+    model.trainer = Mock(model=engine)
+    loss = torch.tensor(1.0)
+
+    DeepSpeedPrecision("32-true").backward(loss, model, optimizer=None, retain_graph=True)
+    engine.backward.assert_called_once_with(loss, retain_graph=True)
+
+
+def test_backward_automatic_optimization_no_double_loss_division():
+    class _DummyDeepSpeedEngine:
+        def __init__(self, gradient_accumulation_steps: int) -> None:
+            self.gradient_accumulation_steps = gradient_accumulation_steps
+
+        def backward(self, loss: torch.Tensor, scale_wrt_gas: bool = True) -> None:
+            if scale_wrt_gas:
+                loss = loss / self.gradient_accumulation_steps
+            loss.backward()
+
+    weight = torch.nn.Parameter(torch.zeros(4))
+    raw_loss = (torch.tensor([4.0, 0.0, 0.0, 0.0]) * weight).sum()
+    result = ClosureResult.from_training_step_output(raw_loss, normalize=2)
+
+    model = BoringModel()
+    model.trainer = Mock(model=_DummyDeepSpeedEngine(gradient_accumulation_steps=2))
+
+    DeepSpeedPrecision("32-true").backward(result.closure_loss, model, optimizer=None)
+    torch.testing.assert_close(weight.grad, torch.tensor([2.0, 0.0, 0.0, 0.0]))
