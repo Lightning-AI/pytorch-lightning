@@ -26,10 +26,12 @@ from lightning.fabric.utilities.distributed import DistributedSamplerWrapper
 from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.pytorch import Trainer
 from lightning.pytorch.demos.boring_classes import BoringDataModule, BoringModel, RandomDataset
+from lightning.pytorch.strategies import ModelParallelStrategy
 from lightning.pytorch.trainer.connectors.data_connector import (
     _check_dataloader_iterable,
     _DataHookSelector,
     _DataLoaderSource,
+    _process_dataloader,
     _worker_check,
     warning_cache,
 )
@@ -38,6 +40,17 @@ from lightning.pytorch.utilities.combined_loader import CombinedLoader
 from lightning.pytorch.utilities.data import _update_dataloader
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from tests_pytorch.helpers.runif import RunIf, _xfail_gloo_windows
+
+
+@RunIf(min_torch="2.4")
+def test_model_parallel_worker_seed(monkeypatch):
+    monkeypatch.setenv("PL_SEED_WORKERS", "1")
+    strategy = ModelParallelStrategy()
+    strategy._device_mesh = {"data_parallel": Mock(get_local_rank=Mock(return_value=1))}
+    trainer = Trainer(accelerator="cpu", devices=1, strategy=strategy, use_distributed_sampler=False)
+    loader = _process_dataloader(trainer, TrainerFn.FITTING, RunningStage.TRAINING, DataLoader(range(4)))
+
+    assert loader.worker_init_fn.keywords["rank"] == 1
 
 
 @RunIf(skip_windows=True)

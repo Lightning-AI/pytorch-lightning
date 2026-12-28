@@ -31,6 +31,7 @@ from lightning.fabric.utilities.data import (
 )
 from lightning.fabric.utilities.distributed import DistributedSamplerWrapper, _InfiniteBarrier
 from lightning.pytorch.overrides.distributed import UnrepeatedDistributedSamplerWrapper
+from lightning.pytorch.strategies import ModelParallelStrategy
 from lightning.pytorch.trainer import call
 from lightning.pytorch.trainer.states import RunningStage, TrainerFn
 from lightning.pytorch.utilities.combined_loader import CombinedLoader
@@ -504,7 +505,13 @@ def _process_dataloader(
     )
 
     # add worker_init_fn for correct seeding in worker processes
-    _auto_add_worker_init_fn(dataloader, trainer.global_rank)
+    strategy = trainer.strategy
+    rank = (
+        strategy.distributed_sampler_kwargs["rank"]
+        if isinstance(strategy, ModelParallelStrategy)
+        else trainer.global_rank
+    )
+    _auto_add_worker_init_fn(dataloader, rank)
 
     if trainer_fn != TrainerFn.FITTING:  # if we are fitting, we need to do this in the loop
         # some users want validation shuffling based on the training progress

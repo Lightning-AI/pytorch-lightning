@@ -32,6 +32,7 @@ from lightning.fabric.strategies import (
     DataParallelStrategy,
     DDPStrategy,
     DeepSpeedStrategy,
+    ModelParallelStrategy,
     ParallelStrategy,
     SingleDeviceStrategy,
     Strategy,
@@ -511,6 +512,18 @@ def test_seed_everything():
 
     assert fabric_dataloader.worker_init_fn.func is pl_worker_init_function
     assert os.environ == {"PL_GLOBAL_SEED": "3", "PL_SEED_WORKERS": "1"}
+
+
+@RunIf(min_torch="2.4")
+def test_model_parallel_worker_seed(monkeypatch):
+    monkeypatch.setenv("PL_SEED_WORKERS", "1")
+    strategy = ModelParallelStrategy(lambda model, mesh: model)
+    strategy._device_mesh = {"data_parallel": Mock(get_local_rank=Mock(return_value=1))}
+    fabric = Fabric(accelerator="cpu", devices=1, strategy=strategy)
+    fabric._launched = True
+    loader = fabric.setup_dataloaders(DataLoader(range(4)), use_distributed_sampler=False)
+
+    assert loader.worker_init_fn.keywords["rank"] == 1
 
 
 @pytest.mark.parametrize(
