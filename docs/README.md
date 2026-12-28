@@ -20,13 +20,13 @@ def my_func(param_a: int, param_b: Optional[float] = None) -> str:
         param_a: first parameter
         param_b: second parameter
 
-    Return:
-        sum of both numbers
+    Returns:
+        The sum of both numbers as a string.
 
     Example::
 
         >>> my_func(1, 2)
-        3
+        '3'
 
     Note:
         If you want to add something.
