@@ -461,6 +461,24 @@ def test_setup_dataloaders_distributed_sampler_shuffle():
         assert [t[0].item() for t in iter(dataloader)] == [5, 2, 7, 1]
 
 
+@pytest.mark.parametrize(("replacement", "count", "source_size"), [(True, 12, 12), (False, 5, 12), (False, 5, 5)])
+def test_distributed_random_sampler_draws(replacement, count, source_size):
+    """Each rank gets a slice of the same draws, including any padding, regardless of the rank's RNG state."""
+    source = range(source_size)
+    sampler = RandomSampler(source, replacement=replacement, num_samples=count)
+    loader = DataLoader(range(12), sampler=sampler)
+    shards = [Fabric._get_distributed_sampler(loader, num_replicas=2, rank=rank, seed=3) for rank in range(2)]
+    for epoch in (0, 1):
+        generator = torch.Generator().manual_seed(3 + epoch)
+        expected = list(RandomSampler(source, replacement=replacement, num_samples=count, generator=generator))
+        if count % 2:
+            expected.append(expected[0])
+        for rank, shard in enumerate(shards):
+            shard.set_epoch(epoch)
+            assert list(shard) == expected[rank::2]
+    assert sampler.generator is None
+
+
 @pytest.mark.parametrize("shuffle", [True, False])
 @pytest.mark.parametrize("batch_size", [1, 2, 3])
 def test_setup_dataloaders_distributed_sampler_parity(shuffle, batch_size):

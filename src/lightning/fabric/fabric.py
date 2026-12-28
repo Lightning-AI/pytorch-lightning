@@ -33,7 +33,7 @@ from lightning_utilities.core.apply_func import apply_to_collection
 from lightning_utilities.core.overrides import is_overridden
 from torch import Tensor
 from torch.optim import Optimizer
-from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, RandomSampler, SequentialSampler
+from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, RandomSampler
 
 import lightning.fabric
 from lightning.fabric.accelerators.accelerator import Accelerator
@@ -59,7 +59,7 @@ from lightning.fabric.utilities.data import (
     has_iterable_dataset,
 )
 from lightning.fabric.utilities.device_dtype_mixin import _update_properties
-from lightning.fabric.utilities.distributed import DistributedSamplerWrapper, _InfiniteBarrier
+from lightning.fabric.utilities.distributed import _create_distributed_sampler, _InfiniteBarrier
 from lightning.fabric.utilities.init import _has_meta_device_parameters_or_buffers
 from lightning.fabric.utilities.rank_zero import rank_zero_deprecation, rank_zero_warn
 from lightning.fabric.utilities.registry import _load_external_callbacks
@@ -1191,9 +1191,7 @@ class Fabric:
     def _get_distributed_sampler(dataloader: DataLoader, **kwargs: Any) -> DistributedSampler:
         kwargs.setdefault("shuffle", isinstance(dataloader.sampler, RandomSampler))
         kwargs.setdefault("seed", int(os.getenv("PL_GLOBAL_SEED", 0)))
-        if isinstance(dataloader.sampler, (RandomSampler, SequentialSampler)):
-            return DistributedSampler(dataloader.dataset, **kwargs)
-        return DistributedSamplerWrapper(dataloader.sampler, **kwargs)
+        return _create_distributed_sampler(dataloader, **kwargs)
 
     def _prepare_run_method(self) -> None:
         if is_overridden("run", self, Fabric) and _is_using_cli():
