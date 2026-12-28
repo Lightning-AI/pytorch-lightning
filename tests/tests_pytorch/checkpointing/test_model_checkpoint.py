@@ -647,6 +647,25 @@ def test_none_monitor_not_alternating(tmp_path):
     trainer.fit(model)
 
 
+def test_none_monitor_save_top_k_all_does_not_overwrite(tmp_path):
+    """Test that checkpoints with the same name are versioned, not overwritten, when `save_top_k=-1` and no monitor."""
+    model = BoringModel()
+    model_checkpoint = ModelCheckpoint(
+        dirpath=tmp_path, monitor=None, save_top_k=-1, filename="model", every_n_train_steps=1
+    )
+    trainer = Trainer(
+        callbacks=model_checkpoint,
+        limit_train_batches=3,
+        limit_val_batches=0,
+        max_epochs=1,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        logger=False,
+    )
+    trainer.fit(model)
+    assert sorted(os.listdir(tmp_path)) == ["model-v1.ckpt", "model-v2.ckpt", "model.ckpt"]
+
+
 def test_invalid_every_n_epochs(tmp_path):
     """Make sure that a MisconfigurationException is raised for a negative every_n_epochs argument."""
     with pytest.raises(MisconfigurationException, match=r".*Must be >= 0"):

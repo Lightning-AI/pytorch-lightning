@@ -122,11 +122,11 @@ class ModelCheckpoint(Checkpoint):
             If ``save_top_k == 0``, no models are saved.
             If ``save_top_k == -1``, all models are saved.
             Please note that the monitors are checked every ``every_n_epochs`` epochs.
-            If ``save_top_k >= 2`` and the callback is called multiple times inside an epoch, and the filename remains
-            unchanged, the name of the saved file will be appended with a version count starting with ``v1`` to avoid
-            collisions unless ``enable_version_counter`` is set to False. The version counter is unrelated to the top-k
-            ranking of the checkpoint, and we recommend formatting the filename to include the monitored metric to avoid
-            collisions.
+            If ``save_top_k >= 2`` or ``save_top_k == -1``, and the callback is called multiple times inside an epoch,
+            and the filename remains unchanged, the name of the saved file will be appended with a version count
+            starting with ``v1`` to avoid collisions unless ``enable_version_counter`` is set to False. The version
+            counter is unrelated to the top-k ranking of the checkpoint, and we recommend formatting the filename to
+            include the monitored metric to avoid collisions.
         save_on_exception: Whether to save a checkpoint when an exception is raised. Default: ``False``.
         mode: one of {min, max}.
             If ``save_top_k != 0``, the decision to overwrite the current save file is made
@@ -967,7 +967,9 @@ class ModelCheckpoint(Checkpoint):
             rank_zero_info(f"Epoch {epoch:d}, global step {step:d}: {self.monitor!r} was not in top {self.save_top_k}")
 
     def _save_none_monitor_checkpoint(self, trainer: "pl.Trainer", monitor_candidates: dict[str, Tensor]) -> None:
-        filepath = self._get_metric_interpolated_filepath_name(monitor_candidates, trainer, self.best_model_path)
+        # the previous checkpoint is only deleted when `save_top_k == 1`, so only then is it safe to reuse its name
+        del_filepath = self.best_model_path if self.save_top_k == 1 else None
+        filepath = self._get_metric_interpolated_filepath_name(monitor_candidates, trainer, del_filepath)
         # set the best model path before saving because it will be part of the state.
         previous, self.best_model_path = self.best_model_path, filepath
         self._save_checkpoint(trainer, filepath)
