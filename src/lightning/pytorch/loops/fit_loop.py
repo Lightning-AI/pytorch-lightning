@@ -537,9 +537,10 @@ class _FitLoop(_Loop):
 
     def teardown(self) -> None:
         if self._data_fetcher is not None:
-            if self._combined_loader is not None:
+            if self._combined_loader is not None and not self.epoch_loop._num_ready_batches_reached():
                 # tearing down the fetcher resets the dataloader iterators, which discards the position of stateful
-                # dataloaders. keep their states so a checkpoint saved after `fit` resumes where training stopped
+                # dataloaders. keep their states so a checkpoint saved after `fit` resumes where training stopped.
+                # not needed when the epoch is finished: the next one has to start from reset dataloaders
                 self._combined_loader_states_at_teardown = self._combined_loader._state_dicts()
             self._data_fetcher.teardown()
             self._data_fetcher = None

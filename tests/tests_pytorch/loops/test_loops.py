@@ -1416,6 +1416,45 @@ def test_fit_loop_save_and_restore_dataloaders(
     assert model.seen_data == batches_after
 
 
+def test_fit_loop_save_after_finished_epoch_resets_dataloader_state(tmp_path):
+    """A checkpoint saved after `fit` stopped on the last batch of an epoch must not resume from a used-up loader."""
+
+    class RecordingModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.seen = []
+
+        def training_step(self, batch, batch_idx):
+            self.seen.append((self.trainer.current_epoch, batch))
+
+        def train_dataloader(self):
+            return IteratorStatefulIterable()
+
+    trainer_kwargs = {
+        "default_root_dir": tmp_path,
+        "accelerator": "cpu",
+        "limit_val_batches": 0,
+        "enable_checkpointing": False,
+        "enable_model_summary": False,
+        "enable_progress_bar": False,
+        "logger": False,
+    }
+    epoch_steps = len(IteratorStatefulIterable())
+    ckpt_path = tmp_path / "checkpoint.ckpt"
+
+    trainer = Trainer(**trainer_kwargs, max_steps=epoch_steps)
+    trainer.fit(RecordingModel())
+    trainer.save_checkpoint(ckpt_path)
+    checkpoint = torch.load(ckpt_path, weights_only=True)
+    assert checkpoint["loops"]["fit_loop"]["state_dict"]["combined_loader"] == [{"start": 0}]
+
+    # the next epoch starts from the first batch, without an empty epoch in between
+    model = RecordingModel()
+    trainer = Trainer(**trainer_kwargs, max_steps=epoch_steps + 1)
+    trainer.fit(model, ckpt_path=ckpt_path)
+    assert model.seen == [(1, 0)]
+
+
 def test_fit_loop_resume_from_last_batch_checkpoint_without_validation(tmp_path):
     """Resuming twice from step checkpoints saved on an epoch's last batch must not repeat or double-count epochs."""
 
