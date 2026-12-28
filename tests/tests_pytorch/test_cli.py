@@ -726,6 +726,31 @@ def test_lightning_cli_link_arguments_subcommands_nested_target(cleandir):
     assert hparams["optimizer"]["init_args"]["num_classes"] == 5
 
 
+class CkptPathCallback(Callback):
+    def __init__(self, ckpt_path: Optional[str] = None):
+        self.ckpt_path = ckpt_path
+
+
+@pytest.mark.parametrize("subcommand", ["fit", "validate", "test", "predict"])
+def test_lightning_cli_link_arguments_subcommand_method_argument(cleandir, subcommand):
+    class MyLightningCLI(LightningCLI):
+        def add_arguments_to_parser(self, parser):
+            parser.add_lightning_class_args(CkptPathCallback, "ckpt_path_callback")
+            parser.link_arguments("ckpt_path", "ckpt_path_callback.ckpt_path")
+
+    cli_args = [subcommand, "--ckpt_path=foobar.ckpt"]
+    with (
+        mock.patch("sys.argv", ["any.py"] + cli_args),
+        mock.patch(f"lightning.pytorch.Trainer.{subcommand}", autospec=True) as subcommand_mock,
+    ):
+        cli = MyLightningCLI(BoringModel)
+
+    callback = next(c for c in cli.trainer.callbacks if isinstance(c, CkptPathCallback))
+    assert callback.ckpt_path == "foobar.ckpt"
+    subcommand_mock.assert_called_once()
+    assert subcommand_mock.call_args.kwargs["ckpt_path"] == "foobar.ckpt"
+
+
 class EarlyExitTestModel(BoringModel):
     def on_fit_start(self):
         raise MisconfigurationException("Error on fit start")

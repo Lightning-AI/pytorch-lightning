@@ -496,6 +496,9 @@ class LightningCLI:
         # default + core + custom arguments
         self.add_default_arguments_to_parser(parser)
         self.add_core_arguments_to_parser(parser)
+        self._add_custom_arguments(parser)
+
+    def _add_custom_arguments(self, parser: LightningArgumentParser) -> None:
         self.add_arguments_to_parser(parser)
         # add default optimizer args if necessary
         if self.auto_configure_optimizers:
@@ -544,12 +547,14 @@ class LightningCLI:
 
     def _prepare_subcommand_parser(self, klass: type, subcommand: str, **kwargs: Any) -> LightningArgumentParser:
         parser = self.init_parser(**kwargs)
-        self._add_arguments(parser)
-        # subcommand arguments
+        self.add_default_arguments_to_parser(parser)
+        self.add_core_arguments_to_parser(parser)
+        # subcommand arguments, added before the custom ones so that they can be linked in `add_arguments_to_parser`
         skip: set[Union[str, int]] = set(self.subcommands()[subcommand])
         added = parser.add_method_arguments(klass, subcommand, skip=skip)
         # need to save which arguments were added to pass them to the method later
         self._subcommand_method_arguments[subcommand] = added
+        self._add_custom_arguments(parser)
         return parser
 
     @staticmethod
