@@ -15,7 +15,7 @@
 
 from abc import ABC
 from functools import partial
-from typing import TYPE_CHECKING, Any, Callable, Union
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
 import torch
 from lightning_utilities.core.apply_func import apply_to_collection
@@ -41,10 +41,24 @@ CONVERSION_DTYPES: list[tuple[Any, Callable[[Any, Any], Tensor]]] = [
     (float, partial(torch.tensor, dtype=torch.float)),
 ]
 
+_EXACT_SCALAR_DTYPES: dict[type, torch.dtype] = {
+    bool: torch.uint8,
+    int: torch.int,
+    float: torch.float,
+}
+_NON_CONVERTIBLE_LEAF_TYPES: frozenset[type] = frozenset((str, type(None), complex))
+_NON_COLLECTION_LEAF_TYPES: frozenset[type] = frozenset((int, float, str, bool, type(None), complex))
+_NUMPY_ARRAY_TYPE: Optional[type] = None
+
 if _NUMPY_AVAILABLE:
     import numpy as np
 
     CONVERSION_DTYPES.append((np.ndarray, _from_numpy))
+    _NUMPY_ARRAY_TYPE = np.ndarray
+    _NON_COLLECTION_LEAF_TYPES = _NON_COLLECTION_LEAF_TYPES | frozenset((np.ndarray,))
+
+_DEFAULT_CONVERSION_DTYPES: list[tuple[Any, Callable[[Any, Any], Tensor]]] = list(CONVERSION_DTYPES)
+_SCALAR_CONVERSION_DTYPES: tuple[Any, ...] = tuple(src_dtype for src_dtype, _ in CONVERSION_DTYPES)
 
 
 class _TransferableDataType(ABC):
@@ -75,6 +89,34 @@ class _TransferableDataType(ABC):
         return NotImplemented
 
 
+def _transfer_object(data: Any, device: _DEVICE, non_blocking: bool) -> Any:
+    # Don't issue non-blocking transfers to CPU
+    # Same with MPS due to a race condition bug: https://github.com/pytorch/pytorch/issues/83015
+    data_output = data.to(device, non_blocking=True) if non_blocking and isinstance(data, Tensor) else data.to(device)
+    if data_output is not None:
+        return data_output
+    # user wrongly implemented the `_TransferableDataType` and forgot to return `self`.
+    return data
+
+
+def _move_data_to_device(batch: Any, device: _DEVICE, non_blocking: bool) -> Any:
+    data_type = type(batch)
+    if data_type is Tensor:
+        data_output = batch.to(device, non_blocking=True) if non_blocking else batch.to(device)
+        return data_output if data_output is not None else batch
+    if data_type in _NON_COLLECTION_LEAF_TYPES:
+        return batch
+    if data_type is dict:
+        return {k: _move_data_to_device(v, device, non_blocking) for k, v in batch.items()}
+    if data_type is list:
+        return [_move_data_to_device(v, device, non_blocking) for v in batch]
+    if data_type is tuple:
+        return tuple([_move_data_to_device(v, device, non_blocking) for v in batch])
+    return apply_to_collection(
+        batch, dtype=_TransferableDataType, function=_transfer_object, device=device, non_blocking=non_blocking
+    )
+
+
 def move_data_to_device(batch: Any, device: _DEVICE) -> Any:
     """Transfers a collection of data to the given device. Any object that defines a method ``to(device)`` will be
     moved and all other objects in the collection will be left untouched.
@@ -94,27 +136,64 @@ def move_data_to_device(batch: Any, device: _DEVICE) -> Any:
     """
     if isinstance(device, str):
         device = torch.device(device)
+    non_blocking = isinstance(device, torch.device) and device.type not in _BLOCKING_DEVICE_TYPES
+    return _move_data_to_device(batch, device, non_blocking)
 
-    def batch_to(data: Any) -> Any:
-        kwargs = {}
-        # Don't issue non-blocking transfers to CPU
-        # Same with MPS due to a race condition bug: https://github.com/pytorch/pytorch/issues/83015
-        if isinstance(data, Tensor) and isinstance(device, torch.device) and device.type not in _BLOCKING_DEVICE_TYPES:
-            kwargs["non_blocking"] = True
-        data_output = data.to(device, **kwargs)
-        if data_output is not None:
-            return data_output
-        # user wrongly implemented the `_TransferableDataType` and forgot to return `self`.
+
+def _convert_leaf_to_tensor(value: Any, device: _DEVICE) -> Tensor:
+    if isinstance(value, bool):
+        return torch.tensor(value, dtype=torch.uint8, device=device)
+    if isinstance(value, int):
+        return torch.tensor(value, dtype=torch.int, device=device)
+    if isinstance(value, float):
+        return torch.tensor(value, dtype=torch.float, device=device)
+    return _from_numpy(value, device)
+
+
+def _convert_to_tensors(data: Any, device: _DEVICE, non_blocking: bool) -> Any:
+    data_type = type(data)
+    if data_type is Tensor:
+        data_output = data.to(device, non_blocking=True) if non_blocking else data.to(device)
+        return data_output if data_output is not None else data
+    scalar_dtype = _EXACT_SCALAR_DTYPES.get(data_type)
+    if scalar_dtype is not None:
+        return torch.tensor(data, dtype=scalar_dtype, device=device)
+    if data_type in _NON_CONVERTIBLE_LEAF_TYPES:
         return data
-
-    return apply_to_collection(batch, dtype=_TransferableDataType, function=batch_to)
+    if data_type is dict:
+        return {k: _convert_to_tensors(v, device, non_blocking) for k, v in data.items()}
+    if data_type is list:
+        return [_convert_to_tensors(v, device, non_blocking) for v in data]
+    if data_type is tuple:
+        return tuple([_convert_to_tensors(v, device, non_blocking) for v in data])
+    if data_type is _NUMPY_ARRAY_TYPE:
+        return _from_numpy(data, device)
+    converted = apply_to_collection(data, _SCALAR_CONVERSION_DTYPES, _convert_leaf_to_tensor, device=device)
+    return apply_to_collection(
+        converted, dtype=_TransferableDataType, function=_transfer_object, device=device, non_blocking=non_blocking
+    )
 
 
 def convert_to_tensors(data: Any, device: _DEVICE) -> Any:
-    # convert non-tensors
-    for src_dtype, conversion_func in CONVERSION_DTYPES:
-        data = apply_to_collection(data, src_dtype, conversion_func, device=device)
-    return move_data_to_device(data, device)
+    if CONVERSION_DTYPES != _DEFAULT_CONVERSION_DTYPES:
+        for src_dtype, conversion_func in CONVERSION_DTYPES:
+            data = apply_to_collection(data, src_dtype, conversion_func, device=device)
+        return move_data_to_device(data, device)
+    if isinstance(device, str):
+        device = torch.device(device)
+    non_blocking = isinstance(device, torch.device) and device.type not in _BLOCKING_DEVICE_TYPES
+    return _convert_to_tensors(data, device, non_blocking)
+
+
+def _tensor_to_scalar(value: Tensor) -> Union[int, float, bool]:
+    try:
+        return value.item()
+    except RuntimeError:
+        if value.numel() != 1:
+            raise ValueError(
+                f"The metric `{value}` does not contain a single element, thus it cannot be converted to a scalar."
+            ) from None
+        raise
 
 
 def convert_tensors_to_scalars(data: Any) -> Any:
@@ -125,12 +204,15 @@ def convert_tensors_to_scalars(data: Any) -> Any:
             If tensors inside ``metrics`` contains multiple elements, hence preventing conversion to a scalar.
 
     """
-
-    def to_item(value: Tensor) -> Union[int, float, bool]:
-        if value.numel() != 1:
-            raise ValueError(
-                f"The metric `{value}` does not contain a single element, thus it cannot be converted to a scalar."
-            )
-        return value.item()
-
-    return apply_to_collection(data, Tensor, to_item)
+    data_type = type(data)
+    if data_type is Tensor:
+        return _tensor_to_scalar(data)
+    if data_type in _NON_COLLECTION_LEAF_TYPES:
+        return data
+    if data_type is dict:
+        return {k: convert_tensors_to_scalars(v) for k, v in data.items()}
+    if data_type is list:
+        return [convert_tensors_to_scalars(v) for v in data]
+    if data_type is tuple:
+        return tuple([convert_tensors_to_scalars(v) for v in data])
+    return apply_to_collection(data, Tensor, _tensor_to_scalar)
