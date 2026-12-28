@@ -15,6 +15,7 @@
 import numpy as np
 import pytest
 import torch
+from torch.utils.data import DataLoader
 
 from lightning.pytorch import Trainer
 from lightning.pytorch.demos.boring_classes import BoringModel
@@ -66,6 +67,7 @@ def test_all_gather_collection(tmp_path):
                 "losses_bool": [True, False],
                 "losses_float": [0.0, 1.0, 2.0],
                 "losses_int": [0, 1, 2],
+                "sample_id": 2**40 + self.global_rank,
             })
             assert gathered_loss["losses_tensor_int"][0].dtype == torch.int32
             assert gathered_loss["losses_tensor_float"][0].dtype == torch.float
@@ -73,7 +75,9 @@ def test_all_gather_collection(tmp_path):
             # torch.bool can't be all_gathered
             assert gathered_loss["losses_bool"][0].dtype == torch.uint8
             assert gathered_loss["losses_float"][0].dtype == torch.float
-            assert gathered_loss["losses_int"][0].dtype == torch.int
+            assert gathered_loss["losses_int"][0].dtype == torch.int64
+            assert gathered_loss["sample_id"].dtype == torch.int64
+            assert gathered_loss["sample_id"].tolist() == [2**40, 2**40 + 1]
 
             losses_numel = losses.numel()
             assert gathered_loss["losses_tensor_int"].numel() == 2 * losses_numel
@@ -102,6 +106,27 @@ def test_all_gather_collection(tmp_path):
     )
     trainer.fit(model)
     assert model.on_train_epoch_end_called
+
+
+def test_all_gather_python_sample_ids_during_prediction(tmp_path):
+    class SampleIdModel(BoringModel):
+        def predict_step(self, batch, batch_idx):
+            return self.all_gather({"sample_ids": batch.tolist()})
+
+    sample_ids = [-(2**63), 2**31, 1_800_000_000_000_000_001, 2**63 - 1]
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        devices=1,
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        enable_checkpointing=False,
+    )
+    predictions = trainer.predict(SampleIdModel(), DataLoader(sample_ids, batch_size=2))
+    gathered_ids = [value for batch in predictions for value in batch["sample_ids"]]
+    assert all(value.dtype == torch.int64 for value in gathered_ids)
+    assert [value.item() for value in gathered_ids] == sample_ids
 
 
 @RunIf(min_cuda_gpus=2, skip_windows=True, standalone=True)

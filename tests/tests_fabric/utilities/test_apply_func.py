@@ -15,7 +15,14 @@ import pytest
 import torch
 from torch import Tensor
 
-from lightning.fabric.utilities.apply_func import convert_tensors_to_scalars, move_data_to_device
+from lightning.fabric.utilities.apply_func import convert_tensors_to_scalars, convert_to_tensors, move_data_to_device
+
+
+@pytest.mark.parametrize("value", [-(2**63), -(2**31) - 1, -1, 0, 2**31 - 1, 2**31, 2**63 - 1])
+def test_convert_python_integers_preserves_int64_range(value):
+    result = convert_to_tensors(value, device=torch.device("cpu"))
+    assert result.dtype == torch.int64
+    assert result.item() == value
 
 
 @pytest.mark.parametrize("should_return", [False, True])
