@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed the `IterableDataset` `__len__` warning being shown for a LitData `StreamingDataLoader`, whose length is exact ([#PRNUM](https://github.com/Lightning-AI/pytorch-lightning/pull/PRNUM))
+- Fixed the `IterableDataset` `__len__` warning being shown for a LitData `StreamingDataLoader`, whose length is exact ([#22452](https://github.com/Lightning-AI/pytorch-lightning/pull/22452))
 
 - Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, and when `Trainer` restores with `FSDPStrategy`, `ModelParallelStrategy`, or `DeepSpeedStrategy` with ZeRO stage 3 and `load_full_weights=True` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
