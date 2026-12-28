@@ -26,6 +26,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Fixed `FSDPStrategy(state_dict_type="sharded")` and `ModelParallelStrategy` leaving a sharded checkpoint that loads as a mix of two saves when the process dies while an existing checkpoint is being re-saved; such a checkpoint now fails to load instead ([#22355](https://github.com/Lightning-AI/pytorch-lightning/pull/22355))
+
 - Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, or loading into a module with `FSDPStrategy` and `ModelParallelStrategy` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
 - Fixed `_atomic_save` staging local checkpoints through `$TMPDIR`, which caused "no space left on device" on SLURM/HPC setups with a small `/tmp` ([#21744](https://github.com/Lightning-AI/pytorch-lightning/pull/21744))

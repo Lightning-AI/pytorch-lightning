@@ -38,6 +38,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Fixed `FSDPStrategy(state_dict_type="sharded")` and `ModelParallelStrategy` leaving a sharded checkpoint that loads as a mix of two saves (e.g. `last.ckpt` resuming the weights of one step with the trainer state of another) when the process dies while an existing checkpoint is being re-saved; such a checkpoint is now detected as incomplete, and `ckpt_path="last"` resumes from the newest complete checkpoint instead ([#22355](https://github.com/Lightning-AI/pytorch-lightning/pull/22355))
+
 - Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, and when `Trainer` restores with `FSDPStrategy`, `ModelParallelStrategy`, or `DeepSpeedStrategy` with ZeRO stage 3 and `load_full_weights=True` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))

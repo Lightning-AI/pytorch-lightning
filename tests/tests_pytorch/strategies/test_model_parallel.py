@@ -334,7 +334,7 @@ def test_model_parallel_pytorch_save_checkpoint_remote_path(monkeypatch):
 
     captured = {}
     monkeypatch.setattr(mp, "_distributed_checkpoint_save", lambda state, path: captured.update(path=path))
-    monkeypatch.setattr(mp, "_prepare_directory_checkpoint", lambda p: None)
+    monkeypatch.setattr(mp, "_prepare_sharded_checkpoint_dir", lambda *_: None)
     monkeypatch.setattr(mp, "_is_checkpoint_dir", lambda p: False)
     monkeypatch.setattr(mp, "_atomic_save", lambda obj, path: captured.update(meta=str(path)))
 
@@ -342,3 +342,31 @@ def test_model_parallel_pytorch_save_checkpoint_remote_path(monkeypatch):
     strategy.save_checkpoint(checkpoint, "gs://bucket/run/ckpt")
     assert captured["path"] == "gs://bucket/run/ckpt"
     assert captured["meta"] == "gs://bucket/run/ckpt/meta.pt"
+
+
+@RunIf(min_torch="2.4")
+def test_sharded_resave_crash_does_not_leave_loadable_checkpoint(tmp_path, monkeypatch):
+    """A crash after the shards of a re-save (e.g. of ``last.ckpt``) are written must not leave a checkpoint that loads
+    as a mix of the shards of the new save and the trainer state of the previous one."""
+    from lightning.pytorch.strategies import model_parallel as mp
+
+    path = tmp_path / "last.ckpt"
+    path.mkdir()
+    torch.save({"global_step": 2}, path / "meta.pt")
+    strategy = ModelParallelStrategy()
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    monkeypatch.setattr(type(strategy), "global_rank", property(lambda self: 0))
+
+    def crash(state, dest):
+        (path / "__0_0.distcp").write_text("4")
+        raise RuntimeError("killed")
+
+    monkeypatch.setattr(mp, "_distributed_checkpoint_save", crash)
+    with pytest.raises(RuntimeError, match="killed"):
+        strategy.save_checkpoint({"state_dict": {}, "optimizer_states": [], "global_step": 4}, path)
+    assert not _is_sharded_checkpoint(path)
+
+    monkeypatch.setattr(mp, "_distributed_checkpoint_save", lambda state, dest: None)
+    strategy.save_checkpoint({"state_dict": {}, "optimizer_states": [], "global_step": 4}, path)
+    assert _is_sharded_checkpoint(path)
+    assert torch.load(path / "meta.pt")["global_step"] == 4

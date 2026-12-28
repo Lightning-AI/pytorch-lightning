@@ -28,13 +28,13 @@ from lightning.fabric.strategies.model_parallel import (
     _distributed_checkpoint_save,
     _is_sharded_checkpoint,
     _load_checkpoint,
+    _prepare_sharded_checkpoint_dir,
     _setup_device_mesh,
 )
 from lightning.fabric.utilities.cloud_io import (
     _atomic_save,
     _checkpoint_join,
     _is_checkpoint_dir,
-    _prepare_directory_checkpoint,
     _remove_checkpoint,
     _resolve_path,
 )
@@ -313,7 +313,7 @@ class ModelParallelStrategy(ParallelStrategy):
             raise IsADirectoryError(f"The checkpoint path exists and is a directory: {path}")
 
         if self._save_distributed_checkpoint:
-            _prepare_directory_checkpoint(path)
+            _prepare_sharded_checkpoint_dir(path, self.global_rank, self.barrier)
 
             converted_state = {"state_dict": checkpoint.pop("state_dict")}
             converted_state.update({
