@@ -1081,8 +1081,9 @@ def _is_on_filesystem(path: _PATH, fs: AbstractFileSystem) -> bool:
     except (ValueError, ImportError):  # fsspec can't read the path, but a custom `CheckpointIO` may
         return False
     path_fs, _ = url_to_fs(str(path))
-    # For chained URLs, older fsspec versions store the path itself as the option "fo"
-    path_options, options = ({k: v for k, v in f.storage_options.items() if k != "fo"} for f in (path_fs, fs))
+    # Older fsspec versions store the path of a chained URL as an option, which differs for every checkpoint
+    path_option = "fo"  # codespell:ignore fo
+    path_options, options = ({k: v for k, v in f.storage_options.items() if k != path_option} for f in (path_fs, fs))
     return path_options == options
 
 
