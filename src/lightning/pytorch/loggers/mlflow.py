@@ -85,6 +85,9 @@ class MLFlowLogger(Logger):
         tracking_uri: Address of local or remote tracking server.
             If not provided, defaults to `MLFLOW_TRACKING_URI` environment variable if set, otherwise it falls
             back to `file:<save_dir>`.
+            Since mlflow 3.13, the local ``file:`` backend raises an error unless the environment variable
+            ``MLFLOW_ALLOW_FILE_STORE=true`` is set. Alternatively, pass a database URI such as
+            ``sqlite:///mlflow.db`` (requires the full ``mlflow`` package) or the address of a tracking server.
         tags: A dictionary tags for the experiment.
         save_dir: A path to a local directory where the MLflow runs get saved.
             Defaults to `./mlruns` if `tracking_uri` is not provided.

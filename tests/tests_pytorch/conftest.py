@@ -80,6 +80,7 @@ def restore_env_variables():
         "WANDB_MODE",
         "WANDB_REQUIRE_SERVICE",
         "WANDB_SERVICE",
+        "MLFLOW_TRACKING_URI",  # set by `mlflow.set_tracking_uri`
         "RANK",  # set by DeepSpeed
         "CUDA_MODULE_LOADING",  # leaked by PyTorch
         "KMP_INIT_AT_FORK",  # leaked by PyTorch
