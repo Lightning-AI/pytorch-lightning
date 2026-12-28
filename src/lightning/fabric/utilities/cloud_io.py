@@ -22,7 +22,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import IO, Any, Optional, Union
+from typing import IO, Any
 
 import fsspec
 import fsspec.utils
@@ -37,9 +37,9 @@ log = logging.getLogger(__name__)
 
 
 def _load(
-    path_or_url: Union[IO, _PATH],
+    path_or_url: IO | _PATH,
     map_location: _MAP_LOCATION_TYPE = None,
-    weights_only: Optional[bool] = None,
+    weights_only: bool | None = None,
 ) -> Any:
     """Loads a checkpoint.
 
@@ -190,7 +190,7 @@ def _is_object_storage(fs: AbstractFileSystem) -> bool:
     return False
 
 
-def _is_dir(fs: AbstractFileSystem, path: Union[str, Path], strict: bool = False) -> bool:
+def _is_dir(fs: AbstractFileSystem, path: str | Path, strict: bool = False) -> bool:
     """Check if a path is directory-like.
 
     This function determines if a given path is considered directory-like, taking into account the behavior
@@ -224,7 +224,7 @@ def _is_local_file_protocol(path: _PATH) -> bool:
     return fsspec.utils.get_protocol(str(path)) == "file"
 
 
-def _resolve_path(path: _PATH) -> Union[str, Path]:
+def _resolve_path(path: _PATH) -> str | Path:
     """Return a ``Path`` for local file paths and a plain ``str`` for remote fsspec URLs.
 
     ``Path()`` collapses the double slash in a URL (e.g. ``gs://bucket`` -> ``gs:/bucket``),
@@ -237,7 +237,7 @@ def _resolve_path(path: _PATH) -> Union[str, Path]:
     return str(path)
 
 
-def _checkpoint_join(path: Union[str, Path], name: str) -> Union[str, Path]:
+def _checkpoint_join(path: str | Path, name: str) -> str | Path:
     """Join ``name`` onto a checkpoint ``path`` without corrupting remote URLs."""
     if isinstance(path, Path):
         return path / name
@@ -247,14 +247,14 @@ def _checkpoint_join(path: Union[str, Path], name: str) -> Union[str, Path]:
     return str(path).rstrip("/") + "/" + name
 
 
-def _is_checkpoint_dir(path: Union[str, Path]) -> bool:
+def _is_checkpoint_dir(path: str | Path) -> bool:
     """Return whether ``path`` points to an existing directory, supporting fsspec paths."""
     if isinstance(path, Path):
         return path.is_dir()
     return get_filesystem(path).isdir(str(path))
 
 
-def _prepare_directory_checkpoint(path: Union[str, Path]) -> None:
+def _prepare_directory_checkpoint(path: str | Path) -> None:
     """Ensure ``path`` is a directory for a sharded checkpoint.
 
     Removes a conflicting file sitting at ``path`` and creates the directory. Creating a
@@ -273,7 +273,7 @@ def _prepare_directory_checkpoint(path: Union[str, Path]) -> None:
         fs.makedirs(str(path), exist_ok=True)
 
 
-def _remove_checkpoint(path: Union[str, Path]) -> None:
+def _remove_checkpoint(path: str | Path) -> None:
     """Remove a checkpoint file or directory (recursively), supporting fsspec paths."""
     if isinstance(path, Path):
         if path.is_dir():

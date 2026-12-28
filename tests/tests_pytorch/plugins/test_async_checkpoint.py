@@ -1,6 +1,6 @@
 import time
 from threading import Event
-from typing import Any, Optional
+from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
@@ -15,15 +15,15 @@ from tests_pytorch.helpers.runif import RunIf
 
 class _CaptureCheckpointIO(CheckpointIO):
     def __init__(self) -> None:
-        self.saved: Optional[dict[str, Any]] = None
+        self.saved: dict[str, Any] | None = None
 
-    def save_checkpoint(self, checkpoint: dict[str, Any], path: str, storage_options: Optional[Any] = None) -> None:
+    def save_checkpoint(self, checkpoint: dict[str, Any], path: str, storage_options: Any | None = None) -> None:
         # Simulate some delay to increase race window
         time.sleep(0.05)
         # Store the received checkpoint object (not a deep copy) to inspect tensor values
         self.saved = checkpoint
 
-    def load_checkpoint(self, path: str, map_location: Optional[Any] = None) -> dict[str, Any]:
+    def load_checkpoint(self, path: str, map_location: Any | None = None) -> dict[str, Any]:
         raise NotImplementedError
 
     def remove_checkpoint(self, path: str) -> None:

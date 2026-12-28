@@ -17,8 +17,7 @@ import os
 import pickle
 from argparse import Namespace
 from dataclasses import dataclass, field
-from enum import Enum
-from typing import Optional
+from enum import Enum, StrEnum
 from unittest import mock
 
 import cloudpickle
@@ -94,7 +93,7 @@ class SaveHparamsDecoratedDataModule(BoringDataModule):
 # STANDARD TESTS
 # -------------------------
 def _run_standard_hparams_test(
-    tmp_path, model, cls, datamodule=None, try_overwrite=False, weights_only: Optional[bool] = None
+    tmp_path, model, cls, datamodule=None, try_overwrite=False, weights_only: bool | None = None
 ):
     """Tests for the existence of an arg 'test_arg=14'."""
     obj = datamodule if issubclass(cls, LightningDataModule) else model
@@ -624,7 +623,7 @@ def test_hparams_pickle_warning(tmp_path):
 
 
 def test_save_hparams_to_yaml(tmp_path):
-    class Options(str, Enum):
+    class Options(StrEnum):
         option1name = "option1val"
         option2name = "option2val"
         option3name = "option3val"
