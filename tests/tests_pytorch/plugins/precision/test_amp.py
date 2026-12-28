@@ -311,3 +311,59 @@ def test_clip_gradients_in_manual_optimization_leaves_the_scaler_state(tmp_path)
     # two steps with the gradient of 0.2 for the first weight, one for the second
     assert torch.allclose(torch.stack(list(model.weights)), torch.tensor([0.96, 0.98]))
     assert model.scales == [16.0, 8.0]
+
+
+@pytest.mark.parametrize("where", ["before_step", "closure", "hook"])
+def test_clip_gradients_in_manual_optimization_call_sites(tmp_path, where):
+    """Test that ``LightningModule.clip_gradients`` clips at the requested value in manual optimization wherever it is
+    called: before ``optimizer.step()`` and inside its closure the gradients are still scaled, inside
+    ``on_before_optimizer_step`` they are already unscaled."""
+
+    class Model(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+            self.weight = nn.Parameter(torch.tensor(1.0))
+
+        def training_step(self, batch, batch_idx):
+            optimizer = self.optimizers()
+
+            def closure():
+                optimizer.zero_grad()
+                self.manual_backward(10 * self.weight)
+                if where == "closure":
+                    self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+
+            if where == "closure":
+                optimizer.step(closure=closure)
+                return
+            closure()
+            if where == "before_step":
+                self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+            optimizer.step()
+
+        def on_before_optimizer_step(self, optimizer):
+            if where == "hook":
+                self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+
+        def configure_optimizers(self):
+            return torch.optim.SGD([self.weight], lr=0.1)
+
+    model = Model()
+    precision = MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu", init_scale=16.0))
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        plugins=[precision],
+        limit_train_batches=2,
+        limit_val_batches=0,
+        max_epochs=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model)
+
+    # two steps with the gradient of 10 clipped to 0.5
+    assert torch.allclose(model.weight, torch.tensor(0.9))
