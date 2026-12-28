@@ -15,6 +15,7 @@ import inspect
 import os
 import warnings
 from contextlib import nullcontext
+from pathlib import Path
 from re import escape
 from unittest import mock
 from unittest.mock import ANY, MagicMock, Mock, PropertyMock, call
@@ -1150,6 +1151,17 @@ def test_load_raw():
     fabric.strategy.load_checkpoint.assert_called_with(path="path1", state=model, strict=False, weights_only=None)
     fabric.load_raw(path="path2", obj=wrapped_optimizer)
     fabric.strategy.load_checkpoint.assert_called_with(path="path2", state=optimizer, strict=True, weights_only=None)
+
+
+def test_load_raw_module_without_children(tmp_path: Path) -> None:
+    model = torch.nn.Sequential()
+    model.register_buffer("counter", torch.tensor(0))
+    checkpoint_path = tmp_path / "model.pt"
+    torch.save({"counter": torch.tensor(7)}, checkpoint_path)
+
+    Fabric(accelerator="cpu", devices=1).load_raw(checkpoint_path, model)
+
+    assert model.get_buffer("counter").item() == 7
 
 
 def test_barrier():
