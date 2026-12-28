@@ -50,7 +50,8 @@ class WeightAveraging(Callback):
     given step or epoch. The default is to update after every step.
 
     During validation and after the training finishes, the current model parameters will be replaced with the averaged
-    values.
+    values. If the average model was never updated, for example because the training ended before a delayed start, the
+    model keeps its training weights and a warning is issued.
 
     See also the documentation on the :ref:`weight averaging callbacks <advanced/training_tricks:Weight Averaging>`
     provided by Lightning.
@@ -219,9 +220,16 @@ class WeightAveraging(Callback):
         """
         assert self._average_model is not None
         # Before the first update, the average model is still the copy of the initial weights that setup() made.
-        if not self._weights_finalized and self._average_model.n_averaged > 0:
+        if self._weights_finalized:
+            return
+        if self._average_model.n_averaged > 0:
             self._swap_models(pl_module)
             self._weights_finalized = True
+        else:
+            rank_zero_warn(
+                "The average model of the WeightAveraging callback was never updated during the training, so the model"
+                " keeps its training weights. Check when `should_update()` starts to return `True`."
+            )
 
     @override
     def on_validation_epoch_start(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:

@@ -629,7 +629,8 @@ def test_weight_averaging_never_updated_keeps_trained_weights(tmp_path):
         enable_model_summary=False,
         num_sanity_val_steps=0,
     )
-    trainer.fit(model, DataLoader(RandomDataset(32, 32), batch_size=4))
+    with pytest.warns(UserWarning, match="was never updated during the training"):
+        trainer.fit(model, DataLoader(RandomDataset(32, 32), batch_size=4))
 
     assert callback._average_model.n_averaged == 0
     trained_weight = model.layer[0].weight.detach().clone()
