@@ -51,17 +51,21 @@ Once the **.fit()** function has completed, you'll see an output like this:
 
 In this report we can see that the slowest function is **prepare_data**. Now you can figure out why data preparation is slowing down your training.
 
-To distinguish startup costs from time spent waiting for data, look for two actions:
+To see how much time goes into data loading, look for two actions:
 
-- ``setup_train_dataloader`` measures iterator setup, which can include starting worker processes.
+- ``setup_train_dataloader`` measures creating the dataloader iterator, which includes launching worker processes.
+  It is recorded when the dataloader is set up (once per ``fit``, or once per reload), not once per epoch.
 - ``[_TrainingEpochLoop].train_dataloader_next`` measures how long the training loop waits for the next batch.
   Workers can prefetch batches while the model runs, so this time can be short even when preprocessing is expensive.
+  The first wait of an epoch also includes the time the workers need to start.
 
 With automatic optimization, compare the **Mean duration** of the following actions to see where the training time goes:
 
-- ``[Strategy]SingleDeviceStrategy.batch_to_device`` measures transferring the batch to the device.
+- ``[Strategy]SingleDeviceStrategy.batch_to_device`` measures transferring the batch to the device, including the
+  ``transfer_batch_to_device`` and ``on_after_batch_transfer`` hooks. It is also recorded for validation batches.
 - ``[Strategy]SingleDeviceStrategy.training_step`` includes the forward pass, loss calculation, and any other work in ``training_step``.
-- ``[Strategy]SingleDeviceStrategy.backward`` measures the backward pass, including the strategy's backward hooks.
+- ``[Strategy]SingleDeviceStrategy.backward`` measures the backward pass, including the ``on_before_backward`` and
+  ``on_after_backward`` hooks.
 
 The strategy name in the report depends on your Trainer configuration.
 To time just the forward pass, add a named action inside your ``LightningModule``:
