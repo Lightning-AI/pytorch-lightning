@@ -33,6 +33,7 @@ from lightning.pytorch.callbacks import (
 from lightning.pytorch.callbacks.batch_size_finder import BatchSizeFinder
 from lightning.pytorch.demos.boring_classes import BoringModel
 from lightning.pytorch.trainer.connectors.callback_connector import _CallbackConnector, _validate_callbacks_list
+from lightning.pytorch.utilities.exceptions import MisconfigurationException
 
 
 @patch("lightning.pytorch.trainer.connectors.callback_connector._RICH_AVAILABLE", False)
@@ -234,10 +235,32 @@ def test_attach_model_callbacks():
     trainer = _attach_callbacks(trainer_callbacks=[progress_bar], model_callbacks=[custom_progress_bar])
     assert trainer.callbacks == [custom_progress_bar]
 
+    class SiblingProgressBar(ProgressBar):
+        def disable(self):
+            pass
+
+        def enable(self):
+            pass
+
+    sibling_progress_bar = SiblingProgressBar()
+    trainer = _attach_callbacks(trainer_callbacks=[progress_bar], model_callbacks=[sibling_progress_bar])
+    assert trainer.callbacks == [sibling_progress_bar]
+
     # edge case
     bare_callback = Callback()
     trainer = _attach_callbacks(trainer_callbacks=[bare_callback], model_callbacks=[custom_progress_bar])
     assert trainer.callbacks == [bare_callback, custom_progress_bar]
+
+
+@patch("lightning.pytorch.trainer.connectors.callback_connector._RICH_AVAILABLE", False)
+def test_model_configure_callbacks_rejects_multiple_progress_bars():
+    model = LightningModule()
+    model.configure_callbacks = lambda: [TQDMProgressBar(), TQDMProgressBar()]
+    trainer = Trainer(enable_checkpointing=False, enable_progress_bar=True, enable_model_summary=False)
+    trainer.strategy._lightning_module = model
+
+    with pytest.raises(MisconfigurationException, match="multiple progress bar callbacks"):
+        _CallbackConnector(trainer)._attach_model_callbacks()
 
 
 def test_attach_model_callbacks_override_info(caplog):
