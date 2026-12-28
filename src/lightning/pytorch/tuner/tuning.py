@@ -154,9 +154,9 @@ class Tuner:
                 - ``'exponential'``: Increases the learning rate exponentially.
                 - ``'linear'``: Increases the learning rate linearly.
 
-            early_stop_threshold: Threshold for stopping the search. If the
-                loss at any point is larger than early_stop_threshold*best_loss
-                then the search is stopped. To disable, set to None.
+            early_stop_threshold: Stop if the smoothed loss exceeds the best loss by more than
+                ``(early_stop_threshold - 1) * abs(best_loss)``. For nonnegative best losses, this is equivalent to
+                stopping above ``early_stop_threshold * best_loss``. To disable, set to ``None``.
             update_attr: Whether to update the learning rate attribute or not.
             attr_name: Name of the attribute which stores the learning rate. The names 'learning_rate' or 'lr' get
                 automatically detected. Otherwise, set the name here.
