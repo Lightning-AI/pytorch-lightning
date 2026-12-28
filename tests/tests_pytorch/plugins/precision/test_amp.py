@@ -67,9 +67,8 @@ def test_clip_gradients():
 
 
 def test_clip_gradients_in_manual_optimization(tmp_path):
-    """Test that ``LightningModule.clip_gradients`` clips the unscaled gradients in manual optimization, also when
-    several optimizers are clipped before they are stepped, and that the optimizer step does not unscale them a second
-    time."""
+    """Test that ``LightningModule.clip_gradients`` clips at the requested value in manual optimization, where the
+    gradients are still scaled, also when several optimizers are clipped before they are stepped."""
 
     class Model(BoringModel):
         def __init__(self):
@@ -262,3 +261,53 @@ def test_amp_forward_context_keeps_cache_enabled():
 
     with amp.forward_context():
         assert torch.is_autocast_cache_enabled()
+
+
+def test_clip_gradients_in_manual_optimization_leaves_the_scaler_state(tmp_path):
+    """Test that clipping in manual optimization does not unscale the gradients itself: a clip that is not followed by
+    a step does not affect the next step, and an overflow in one of several optimizers reduces the scale once."""
+
+    class Model(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+            self.weights = nn.ParameterList([nn.Parameter(torch.tensor(1.0)) for _ in range(2)])
+            self.scales = []
+
+        def training_step(self, batch, batch_idx):
+            optimizers = self.optimizers()
+            for optimizer in optimizers:
+                optimizer.zero_grad()
+            # the first weight has a gradient of 0.2, the second one overflows in the last batch
+            second = float("inf") if batch_idx == 2 else 0.2
+            self.manual_backward(0.2 * self.weights[0] + second * self.weights[1])
+            for optimizer in optimizers:
+                self.clip_gradients(optimizer, gradient_clip_val=0.5, gradient_clip_algorithm="norm")
+            if batch_idx == 0:
+                return
+            for optimizer in optimizers:
+                optimizer.step()
+            self.scales.append(self.trainer.precision_plugin.scaler.get_scale())
+
+        def configure_optimizers(self):
+            return [torch.optim.SGD([weight], lr=0.1) for weight in self.weights]
+
+    model = Model()
+    precision = MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu", init_scale=16.0))
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        plugins=[precision],
+        limit_train_batches=3,
+        limit_val_batches=0,
+        max_epochs=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(model)
+
+    # two steps with the gradient of 0.2 for the first weight, one for the second
+    assert torch.allclose(torch.stack(list(model.weights)), torch.tensor([0.96, 0.98]))
+    assert model.scales == [16.0, 8.0]

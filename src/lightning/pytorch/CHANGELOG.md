@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
-- Fixed `LightningModule.clip_gradients` clipping the scaled gradients in manual optimization with `precision="16-mixed"`; they are now unscaled first ([#22306](https://github.com/Lightning-AI/pytorch-lightning/pull/22306))
+- Fixed `LightningModule.clip_gradients` in manual optimization with `precision="16-mixed"` clipping the gradients while they are still scaled by the `GradScaler`, which divided the clip value by the scale ([#22306](https://github.com/Lightning-AI/pytorch-lightning/pull/22306))
 
 - Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, and when `Trainer` restores with `FSDPStrategy`, `ModelParallelStrategy`, or `DeepSpeedStrategy` with ZeRO stage 3 and `load_full_weights=True` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
 
