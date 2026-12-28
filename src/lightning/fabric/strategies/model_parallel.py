@@ -282,7 +282,13 @@ class ModelParallelStrategy(ParallelStrategy):
         strict: bool = True,
         weights_only: Optional[bool] = None,
     ) -> dict[str, Any]:
-        """Load the contents from a checkpoint and restore the state of the given objects."""
+        """Load the contents from a checkpoint and restore the state of the given objects.
+
+        Note:
+            ``strict=False`` applies to module and metadata state loading. Loading sharded optimizer state
+            remains strict and requires the model parameters to match the checkpoint.
+
+        """
         if not state:
             raise ValueError(
                 f"Got {type(self).__name__}.load_checkpoint(..., state={state!r}) but a state with at least "
@@ -293,7 +299,9 @@ class ModelParallelStrategy(ParallelStrategy):
         path = _resolve_path(self.broadcast(path))
 
         if isinstance(state, Module):
-            _load_raw_module_state_from_path(path, module=state, world_size=self.world_size, strict=strict)
+            _load_raw_module_state_from_path(
+                path, module=state, world_size=self.world_size, strict=strict, weights_only=weights_only
+            )
             return {}
 
         if isinstance(state, Optimizer):
@@ -446,7 +454,7 @@ def _load_checkpoint(
         state_dict_options = StateDictOptions(cpu_offload=True)
 
         module_state = {module_key: get_model_state_dict(module)}
-        _distributed_checkpoint_load(module_state, path)
+        _distributed_checkpoint_load(module_state, path, strict=strict)
         module.load_state_dict(module_state[module_key], strict=strict)
 
         # the optimizer states must be loaded separately
@@ -541,7 +549,9 @@ def _has_dtensor_modules(module: object) -> TypeGuard[Module]:
     return isinstance(module, Module) and any(isinstance(t, DTensor) for t in module.parameters())
 
 
-def _load_raw_module_state_from_path(path: _PATH, module: Module, world_size: int, strict: bool = True) -> None:
+def _load_raw_module_state_from_path(
+    path: _PATH, module: Module, world_size: int, strict: bool = True, weights_only: Optional[bool] = None
+) -> None:
     """Loads the state dict from a file path into the FSDP module."""
     if not _is_full_checkpoint(path):
         raise ValueError(
@@ -550,9 +560,9 @@ def _load_raw_module_state_from_path(path: _PATH, module: Module, world_size: in
         )
     if _is_local_file_protocol(str(path)):
         # Use `mmap` to avoid storing a copy of the full checkpoint per rank
-        state_dict = torch.load(path, mmap=True, map_location="cpu")
+        state_dict = torch.load(path, mmap=True, map_location="cpu", weights_only=weights_only)
     else:
-        state_dict = _load(path, map_location="cpu")
+        state_dict = _load(path, map_location="cpu", weights_only=weights_only)
     _load_raw_module_state(state_dict=state_dict, module=module, world_size=world_size, strict=strict)
 
 
