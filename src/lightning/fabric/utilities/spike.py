@@ -88,7 +88,8 @@ class SpikeDetection:
         if is_spike_global:
             self._handle_spike(fabric, batch_idx)
         else:
-            is_finite_all = self.finite_only or fabric.strategy.reduce_boolean_decision(
+            # During warmup, _is_spike has not screened non-finite losses.
+            is_finite_all = (self.finite_only and batch_idx >= self.warmup) or fabric.strategy.reduce_boolean_decision(
                 bool(torch.isfinite(loss).all()), all=True
             )
             if is_finite_all:
