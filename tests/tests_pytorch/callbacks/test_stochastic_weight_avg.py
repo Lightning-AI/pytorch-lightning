@@ -422,9 +422,9 @@ def _backward_patch(trainer: Trainer) -> AbstractContextManager:
     return mock.patch.object(Strategy, "backward", wraps=trainer.strategy.backward)
 
 
-@pytest.mark.parametrize("strategy", ["cos", "linear"])
-def test_swa_checkpoint_default_load(tmp_path, strategy):
-    def make_trainer():
+@pytest.mark.parametrize(("strategy", "resume_strategy"), [("cos", "linear"), ("linear", "cos")])
+def test_swa_checkpoint_default_load(tmp_path, strategy, resume_strategy):
+    def make_trainer(annealing_strategy):
         return Trainer(
             default_root_dir=tmp_path,
             accelerator="cpu",
@@ -436,15 +436,15 @@ def test_swa_checkpoint_default_load(tmp_path, strategy):
             enable_progress_bar=False,
             callbacks=[
                 StochasticWeightAveraging(
-                    swa_lrs=0.01, swa_epoch_start=1, annealing_epochs=8, annealing_strategy=strategy
+                    swa_lrs=0.01, swa_epoch_start=1, annealing_epochs=8, annealing_strategy=annealing_strategy
                 ),
                 ModelCheckpoint(dirpath=tmp_path, save_top_k=-1, filename="{epoch}"),
             ],
         )
 
-    trainer = make_trainer()
+    trainer = make_trainer(strategy)
     trainer.fit(BoringModel())
-    resumed = make_trainer()
+    resumed = make_trainer(resume_strategy)
     resumed.fit(BoringModel(), ckpt_path=tmp_path / "epoch=1.ckpt")
     assert resumed.global_step == trainer.global_step
     assert resumed.optimizers[0].param_groups[0]["lr"] == trainer.optimizers[0].param_groups[0]["lr"]
