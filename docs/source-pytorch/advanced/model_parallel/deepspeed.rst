@@ -340,11 +340,14 @@ any layers. Disable the key-value cache used for generation:
     from transformers import AutoModelForCausalLM
 
     model = AutoModelForCausalLM.from_pretrained("openai-community/gpt2", use_cache=False)
+    # `from_pretrained` returns the model in eval mode and the Trainer keeps that mode,
+    # but Transformers only checkpoints in training mode
+    model.train()
     model.activation_checkpointing_enable()
 
-If your version of Transformers lacks this method, use ``model.gradient_checkpointing_enable()``.
+On Transformers older than 5.23, use ``model.gradient_checkpointing_enable()`` instead.
 Transformers uses PyTorch's checkpointing. To use DeepSpeed features such as activation partitioning,
-call `deepspeed.checkpointing.checkpoint <https://github.com/deepspeedai/DeepSpeed/blob/v0.20.3/deepspeed/runtime/activation_checkpointing/checkpointing.py#L1047>`__
+call `deepspeed.checkpointing.checkpoint <https://github.com/deepspeedai/DeepSpeed/blob/v0.16.9/deepspeed/runtime/activation_checkpointing/checkpointing.py#L948>`__
 on individual blocks you control, as shown below.
 
 .. warning::
