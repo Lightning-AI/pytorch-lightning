@@ -1,6 +1,8 @@
 import contextlib
 import os
 import random
+import sys
+import types
 from unittest import mock
 from unittest.mock import Mock
 
@@ -9,7 +11,7 @@ import pytest
 import torch
 from lightning_utilities.test.warning import no_warning_call
 from torch import Tensor
-from torch.utils.data import BatchSampler, DataLoader, RandomSampler
+from torch.utils.data import BatchSampler, DataLoader, IterableDataset, RandomSampler
 
 import lightning.fabric
 from lightning.fabric.utilities.data import (
@@ -48,6 +50,35 @@ def test_has_len():
         assert has_len(DataLoader(RandomDataset(0, 0)))
 
     assert not has_len(DataLoader(RandomIterableDataset(1, 1)))
+
+
+def test_has_len_litdata_streaming_dataloader(monkeypatch):
+    class StreamingDataset(IterableDataset):
+        def __iter__(self):
+            yield 1
+
+        def __len__(self):
+            return 1
+
+    class StreamingDataLoader(DataLoader):
+        pass
+
+    class CustomStreamingDataLoader(StreamingDataLoader):
+        pass
+
+    fake_litdata_streaming = types.ModuleType("litdata.streaming")
+    fake_litdata_streaming.StreamingDataLoader = StreamingDataLoader
+    monkeypatch.setitem(sys.modules, "litdata.streaming", fake_litdata_streaming)
+
+    for dataloader_cls in (StreamingDataLoader, CustomStreamingDataLoader):
+        dataloader = dataloader_cls(StreamingDataset())
+        assert has_iterable_dataset(dataloader)
+        with no_warning_call(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
+            assert has_len(dataloader)
+
+    # in a plain `DataLoader` the length is torch's estimate, so the warning stays
+    with pytest.warns(UserWarning, match="Your `IterableDataset` has `__len__` defined."):
+        assert has_len(DataLoader(StreamingDataset()))
 
 
 def test_replace_dunder_methods_multiple_loaders_without_init():

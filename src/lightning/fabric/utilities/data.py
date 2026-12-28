@@ -15,6 +15,7 @@
 import functools
 import inspect
 import os
+import sys
 from collections import OrderedDict
 from collections.abc import Generator, Iterable, Sized
 from contextlib import contextmanager
@@ -45,6 +46,18 @@ def has_iterable_dataset(dataloader: object) -> bool:
     return hasattr(dataloader, "dataset") and isinstance(dataloader.dataset, IterableDataset)
 
 
+def _is_litdata_streaming_dataloader(dataloader: object) -> bool:
+    """Whether ``dataloader`` is a LitData ``StreamingDataLoader``.
+
+    That loader counts the batches of every worker, so its length is exact. A LitData dataset in a plain
+    ``DataLoader`` only gets torch's estimate, which can be off with several workers, so the warning stays there.
+    ``litdata`` is looked up in ``sys.modules`` so that it is never imported here.
+
+    """
+    loader_cls = getattr(sys.modules.get("litdata.streaming"), "StreamingDataLoader", None)
+    return isinstance(loader_cls, type) and isinstance(dataloader, loader_cls)
+
+
 def sized_len(dataloader: object) -> Optional[int]:
     """Try to get the length of an object, return ``None`` otherwise."""
     try:
@@ -62,7 +75,7 @@ def has_len(dataloader: object) -> TypeGuard[Sized]:
         rank_zero_warn(
             f"`{dataloader.__class__.__name__}` returned 0 length. Please make sure this was your intention."
         )
-    if length is not None and has_iterable_dataset(dataloader):
+    if length is not None and has_iterable_dataset(dataloader) and not _is_litdata_streaming_dataloader(dataloader):
         rank_zero_warn(
             "Your `IterableDataset` has `__len__` defined."
             " In combination with multi-process data loading (when num_workers > 1),"
