@@ -133,6 +133,7 @@ jobs:
     runs-on: ubuntu-22.04
     needs: [build-packages]
     if: startsWith(github.event.ref, 'refs/tags') || github.event_name == 'release'
+    environment: release
     permissions:
       id-token: write
     strategy:
