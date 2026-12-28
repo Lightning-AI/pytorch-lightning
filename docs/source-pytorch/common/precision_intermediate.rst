@@ -89,6 +89,9 @@ True Half Precision
 As mentioned before, for numerical stability mixed precision keeps the model weights in full float32 precision while casting only supported operations to lower bit precision.
 However, in some cases it is indeed possible to train completely in half precision. Similarly, for inference the model weights can often be cast to half precision without a loss in accuracy (even when trained with mixed precision).
 
+True half precision casts floating-point parameters and registered floating-point buffers to the selected dtype during model setup, even if you initialized a buffer in float64.
+Integer buffers, such as batch counters, keep their dtype.
+
 .. code-block:: python
 
     # Select FP16 precision
