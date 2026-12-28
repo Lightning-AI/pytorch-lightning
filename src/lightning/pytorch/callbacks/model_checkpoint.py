@@ -122,11 +122,11 @@ class ModelCheckpoint(Checkpoint):
             If ``save_top_k == 0``, no models are saved.
             If ``save_top_k == -1``, all models are saved.
             Please note that the monitors are checked every ``every_n_epochs`` epochs.
-            If ``save_top_k >= 2`` and the callback is called multiple times inside an epoch, and the filename remains
-            unchanged, the name of the saved file will be appended with a version count starting with ``v1`` to avoid
-            collisions unless ``enable_version_counter`` is set to False. The version counter is unrelated to the top-k
-            ranking of the checkpoint, and we recommend formatting the filename to include the monitored metric to avoid
-            collisions.
+            If ``save_top_k >= 2`` or ``save_top_k == -1``, and the callback is called multiple times inside an epoch,
+            and the filename remains unchanged, the name of the saved file will be appended with a version count
+            starting with ``v1`` to avoid collisions unless ``enable_version_counter`` is set to False. The version
+            counter is unrelated to the top-k ranking of the checkpoint, and we recommend formatting the filename to
+            include the monitored metric to avoid collisions.
         save_on_exception: Whether to save a checkpoint when an exception is raised. Default: ``False``.
         mode: one of {min, max}.
             If ``save_top_k != 0``, the decision to overwrite the current save file is made
