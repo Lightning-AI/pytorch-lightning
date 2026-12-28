@@ -49,6 +49,19 @@ Access to methods and attributes gets redirected to the original model automatic
     # You can access attributes and methods normally
     print(fabric_model.weight is model.weight)  # True
 
+After setup, you can still index a ``torch.nn.Sequential`` or ``torch.nn.ModuleList`` by position, or a ``torch.nn.ModuleDict`` by key.
+These containers also support iteration, membership tests, and ``len()``:
+
+.. code-block:: python
+
+    model = torch.nn.Sequential(torch.nn.Linear(10, 2), torch.nn.ReLU())
+    fabric_model = fabric.setup(model)
+    print(fabric_model[0] is model[0])  # True
+
+Indexing returns the original layer. Slicing a ``Sequential`` or ``ModuleList`` creates a new container that shares the original layers.
+Fabric does not wrap either result.
+Calling a layer directly bypasses the strategy and precision handling of the wrapped model's forward pass.
+
 
 ----
 
