@@ -2008,6 +2008,138 @@ def test_remove_remote_checkpoint_after_resuming_from_local_path(tmp_path, remot
     assert callback._should_remove_checkpoint(trainer, "memory:///run/old.ckpt", "memory:///run/new.ckpt") is remote_dir
 
 
+@pytest.mark.parametrize(
+    "previous",
+    [
+        "{dirpath}/../old.ckpt",
+        "{dirpath}/sub.ckpt/..",
+        "../old.ckpt",
+        "local://{outside}",
+        "local://{dirpath}/../old.ckpt",
+        "file://{outside}",
+        "file:{outside}",
+        "local:{outside}",
+        "~/old.ckpt",
+    ],
+)
+def test_should_not_remove_local_checkpoint_outside_dirpath(tmp_path, monkeypatch, previous):
+    dirpath = tmp_path / "checkpoints"
+    (dirpath / "sub.ckpt").mkdir(parents=True)
+    # `Path` reads "file:/old.ckpt" and "~/old.ckpt" as relative to the working directory
+    monkeypatch.chdir(dirpath)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    previous = previous.format(dirpath=dirpath.as_posix(), outside=(tmp_path / "old.ckpt").as_posix())
+
+    callback = ModelCheckpoint(dirpath=dirpath)
+    assert not callback._should_remove_checkpoint(Mock(ckpt_path=None), previous, str(dirpath / "new.ckpt"))
+
+
+@pytest.mark.parametrize(
+    ("previous", "current", "expected"),
+    [
+        ("old.ckpt", "new.ckpt", True),
+        ("data", "new.ckpt", False),
+        ("old", "new", True),  # `format_checkpoint_name` overridden to drop the extension
+    ],
+)
+def test_should_only_remove_path_named_like_checkpoint(tmp_path, previous, current, expected):
+    callback = ModelCheckpoint(dirpath=tmp_path)
+    trainer = Mock(ckpt_path=None)
+    assert callback._should_remove_checkpoint(trainer, str(tmp_path / previous), str(tmp_path / current)) is expected
+
+
+@pytest.mark.parametrize(
+    ("dirpath", "previous", "expected"),
+    [
+        ("memory:///run", "memory:///run/../old.ckpt", False),
+        ("memory:///run", "memory:///run/sub/../../old.ckpt", False),
+        ("memory:///other/../run", "memory:///other/../run/old.ckpt", True),
+        ("simplecache::memory:///run", "simplecache::memory:///run/old.ckpt", True),
+        ("simplecache::memory:///run", "simplecache::file:///run/old.ckpt", False),
+    ],
+)
+def test_should_only_remove_remote_checkpoint_inside_dirpath(dirpath, previous, expected):
+    callback = ModelCheckpoint(dirpath=dirpath)
+    assert callback._should_remove_checkpoint(Mock(ckpt_path=None), previous, f"{dirpath}/new.ckpt") is expected
+
+
+@pytest.mark.parametrize("unknown_path", ["store://run/1", "registry:model::1"])
+def test_should_remove_checkpoint_with_path_unknown_to_fsspec(tmp_path, unknown_path):
+    """Test that a path only a custom `CheckpointIO` can read does not raise an error."""
+    callback = ModelCheckpoint(dirpath=tmp_path)
+    old, new = str(tmp_path / "old.ckpt"), str(tmp_path / "new.ckpt")
+    assert callback._should_remove_checkpoint(Mock(ckpt_path=unknown_path), old, new)
+    assert not callback._should_remove_checkpoint(Mock(ckpt_path=None), unknown_path, new)
+
+
+@RunIf(skip_windows=True)
+def test_should_remove_checkpoint_with_symlinks(tmp_path):
+    target = tmp_path / "storage" / "checkpoints"
+    (tmp_path / "storage" / "other").mkdir(parents=True)
+    target.mkdir()
+    (target / "link").symlink_to(tmp_path / "storage" / "other", target_is_directory=True)
+    (tmp_path / "outside.ckpt").symlink_to(target / "old.ckpt")
+    linked_dirpath = tmp_path / "checkpoints"
+    linked_dirpath.symlink_to(target, target_is_directory=True)
+
+    callback = ModelCheckpoint()
+    callback.dirpath = str(linked_dirpath)  # a default `dirpath` is not resolved
+    trainer = Mock(ckpt_path=None)
+    current = str(linked_dirpath / "new.ckpt")
+    assert callback._should_remove_checkpoint(trainer, str(linked_dirpath / "old.ckpt"), current)
+    assert not callback._should_remove_checkpoint(trainer, str(linked_dirpath / "link" / ".." / "old.ckpt"), current)
+    assert not callback._should_remove_checkpoint(trainer, str(tmp_path / "outside.ckpt"), current)
+
+    # The checkpoint resumed from is recognized through a symlinked directory
+    trainer.ckpt_path = target / "old.ckpt"
+    assert not callback._should_remove_checkpoint(trainer, str(linked_dirpath / "old.ckpt"), current)
+
+
+@RunIf(skip_windows=True)
+def test_save_top_k_after_resuming_from_last_link(tmp_path):
+    """Test that `last.ckpt` pointing to the newest checkpoint does not protect every checkpoint from removal."""
+    trainer_kwargs = {
+        "accelerator": "cpu",
+        "limit_val_batches": 0,
+        "enable_progress_bar": False,
+        "enable_model_summary": False,
+        "logger": False,
+    }
+    checkpoint_kwargs = {"dirpath": tmp_path, "every_n_train_steps": 1, "save_top_k": 1, "save_last": "link"}
+
+    Trainer(max_steps=2, callbacks=ModelCheckpoint(**checkpoint_kwargs), **trainer_kwargs).fit(BoringModel())
+    trainer = Trainer(max_steps=6, callbacks=ModelCheckpoint(**checkpoint_kwargs), **trainer_kwargs)
+    trainer.fit(BoringModel(), ckpt_path=str(tmp_path / "last.ckpt"))
+
+    assert {p.name for p in tmp_path.glob("epoch=*")} == {"epoch=0-step=6.ckpt"}
+
+
+@pytest.mark.parametrize("key", ["best_model_path", "last_model_path"])
+def test_resume_keeps_checkpoint_outside_dirpath(tmp_path, key):
+    """Test that a previous checkpoint outside `dirpath` is kept after resuming."""
+    trainer_kwargs = {
+        "accelerator": "cpu",
+        "limit_val_batches": 0,
+        "enable_progress_bar": False,
+        "enable_model_summary": False,
+        "logger": False,
+    }
+    dirpath = tmp_path / "checkpoints"
+    outside = tmp_path / "outside.ckpt"
+    outside.mkdir()
+
+    callback = ModelCheckpoint(dirpath=dirpath, save_last=True)
+    Trainer(max_steps=1, callbacks=callback, **trainer_kwargs).fit(BoringModel())
+    checkpoint = torch.load(callback.best_model_path, weights_only=True)
+    checkpoint["callbacks"][callback.state_key][key] = str(dirpath / ".." / "outside.ckpt")
+    torch.save(checkpoint, tmp_path / "resume.ckpt")
+
+    trainer = Trainer(max_steps=2, callbacks=ModelCheckpoint(dirpath=dirpath, save_last=True), **trainer_kwargs)
+    trainer.fit(BoringModel(), ckpt_path=str(tmp_path / "resume.ckpt"), weights_only=True)
+    assert outside.is_dir()
+
+
 @pytest.mark.parametrize("same_resume_folder", [True, False])
 def test_resume_training_preserves_old_remote_checkpoint(same_resume_folder, tmp_path):
     root = f"memory:///{tmp_path.as_posix().lstrip('/')}"

@@ -32,7 +32,10 @@ from weakref import proxy
 
 import torch
 import yaml
+from fsspec import AbstractFileSystem
 from fsspec.core import url_to_fs
+from fsspec.implementations.local import LocalFileSystem
+from fsspec.utils import get_protocol
 from torch import Tensor
 from typing_extensions import override
 
@@ -1041,39 +1044,55 @@ class ModelCheckpoint(Checkpoint):
         A checkpoint won't be deleted if any of the cases apply:
         - The previous checkpoint is the same as the current checkpoint (means the old was already overwritten by new)
         - The previous checkpoint is not in the current checkpoint directory
+        - The previous checkpoint doesn't have the file extension of a checkpoint, unlike the current checkpoint
         - The previous checkpoint is the checkpoint the Trainer resumed from
 
         """
         if previous == current:
             return False
 
-        previous_path: PurePath
-        resume_path: Optional[PurePath]
-        dirpath: PurePath
-        if _is_local_file_protocol(previous):
-            previous_path = Path(previous).absolute()
-            resume_path = Path(trainer.ckpt_path).absolute() if trainer.ckpt_path is not None else None
-            assert self.dirpath is not None
-            dirpath = Path(self.dirpath).absolute()
-        else:
-            previous_fs, previous_path_str = url_to_fs(previous)
-            previous_path = PurePosixPath(previous_path_str)
-            resume_path = None
-            if trainer.ckpt_path is not None:
-                resume_fs, resume_path_str = url_to_fs(str(trainer.ckpt_path))
-                if previous_fs.protocol == resume_fs.protocol:
-                    resume_path = PurePosixPath(resume_path_str)
-
-            assert self.dirpath is not None
-            dirpath_fs, dirpath_str = url_to_fs(str(self.dirpath))
-            if previous_fs.protocol != dirpath_fs.protocol:
-                return False
-            dirpath = PurePosixPath(dirpath_str)
-
-        if resume_path is not None and previous_path == resume_path:
+        assert self.dirpath is not None
+        fs, dirpath = _resolve_checkpoint_path(self.dirpath, follow_symlinks=True)
+        if not _has_protocol_of(fs, previous):
             return False
-        return dirpath in previous_path.parents
+        previous_fs, previous_path = _resolve_checkpoint_path(previous)
+        if previous_fs != fs:  # same protocol, but for example a different host
+            return False
+
+        # Only parse `ckpt_path` if fsspec can, a custom `CheckpointIO` may use its own kind of path
+        if trainer.ckpt_path is not None and _has_protocol_of(fs, trainer.ckpt_path):
+            _, resume_path = _resolve_checkpoint_path(trainer.ckpt_path)
+            if previous_path == resume_path:
+                return False
+
+        # `format_checkpoint_name` can be overridden to drop the extension, so only expect it if `current` has it
+        if current.endswith(self.FILE_EXTENSION) and not previous_path.name.endswith(self.FILE_EXTENSION):
+            return False
+        return dirpath in previous_path.parents and ".." not in previous_path.relative_to(dirpath).parts
 
     def _remove_checkpoint(self, trainer: "pl.Trainer", filepath: str) -> None:
         """Calls the strategy to remove the checkpoint file."""
         trainer.strategy.remove_checkpoint(filepath)
+
+
+def _has_protocol_of(fs: AbstractFileSystem, path: _PATH) -> bool:
+    """Returns whether ``path`` has the protocol of ``fs``, without creating a filesystem for ``path``."""
+    protocols = (fs.protocol,) if isinstance(fs.protocol, str) else fs.protocol
+    return get_protocol(str(path)) in protocols
+
+
+def _resolve_checkpoint_path(path: _PATH, follow_symlinks: bool = False) -> tuple[AbstractFileSystem, PurePath]:
+    """Returns the filesystem and the location of ``path``.
+
+    Checkpoints get removed through fsspec, which handles protocol prefixes and ``~`` differently than ``Path``, so it
+    also has to parse the paths that get compared.
+
+    """
+    fs, fs_path = url_to_fs(str(path))
+    if not isinstance(fs, LocalFileSystem):
+        return fs, PurePosixPath(fs_path)
+    if follow_symlinks:
+        return fs, Path(os.path.realpath(fs_path))
+    # Removing a symlink such as `last.ckpt` removes the link and not its target, so only resolve the parent
+    parent, name = os.path.split(fs_path)
+    return fs, Path(os.path.realpath(parent), name)
