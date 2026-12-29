@@ -1297,6 +1297,44 @@ class EagerStatefulIterable(StatefulIterable):
             yield index
 
 
+class _RangeIterator:
+    def __init__(self, start, stop):
+        self.next_index = start
+        self.stop = stop
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.next_index >= self.stop:
+            raise StopIteration
+        self.next_index += 1
+        return self.next_index - 1
+
+
+class IteratorStatefulIterable:
+    """Keeps its position in the active iterator, like ``torchdata``'s ``StatefulDataLoader``."""
+
+    def __init__(self):
+        self._iterator = None
+        self._start = 0
+
+    def __iter__(self):
+        self._iterator = _RangeIterator(self._start, len(self))
+        self._start = 0
+        return self._iterator
+
+    def __len__(self):
+        return 10
+
+    def state_dict(self):
+        # once the iterator is reset (`_iterator = None`), the position is lost, as in `StatefulDataLoader`
+        return {"start": self._start if self._iterator is None else self._iterator.next_index}
+
+    def load_state_dict(self, state_dict):
+        self._start = state_dict["start"]
+
+
 @pytest.mark.parametrize(
     ("train_dataloader_factory", "has_state", "batches_before", "batches_after"),
     [
@@ -1305,6 +1343,8 @@ class EagerStatefulIterable(StatefulIterable):
         # Single stateful DataLoader
         (lambda: StatefulIterable(), True, [0, 1], [2, 3]),
         pytest.param(EagerStatefulIterable, True, [0, 1], [2, 3], id="eager"),
+        # Stateful DataLoader that loses its position when its iterator is reset after `fit`
+        pytest.param(IteratorStatefulIterable, True, [0, 1], [2, 3], id="state-in-iterator"),
         # Single, not stateful DataLoader
         (lambda: CombinedLoader(NotStatefulIterable()), False, [0, 1], [0, 1]),
         # Single stateful DataLoader
@@ -1374,6 +1414,45 @@ def test_fit_loop_save_and_restore_dataloaders(
     trainer = Trainer(**trainer_kwargs, max_steps=4, max_epochs=10)
     trainer.fit(model, ckpt_path=(tmp_path / "checkpoint.ckpt"))
     assert model.seen_data == batches_after
+
+
+def test_fit_loop_save_after_finished_epoch_resets_dataloader_state(tmp_path):
+    """A checkpoint saved after `fit` stopped on the last batch of an epoch must not resume from a used-up loader."""
+
+    class RecordingModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.seen = []
+
+        def training_step(self, batch, batch_idx):
+            self.seen.append((self.trainer.current_epoch, batch))
+
+        def train_dataloader(self):
+            return IteratorStatefulIterable()
+
+    trainer_kwargs = {
+        "default_root_dir": tmp_path,
+        "accelerator": "cpu",
+        "limit_val_batches": 0,
+        "enable_checkpointing": False,
+        "enable_model_summary": False,
+        "enable_progress_bar": False,
+        "logger": False,
+    }
+    epoch_steps = len(IteratorStatefulIterable())
+    ckpt_path = tmp_path / "checkpoint.ckpt"
+
+    trainer = Trainer(**trainer_kwargs, max_steps=epoch_steps)
+    trainer.fit(RecordingModel())
+    trainer.save_checkpoint(ckpt_path)
+    checkpoint = torch.load(ckpt_path, weights_only=True)
+    assert checkpoint["loops"]["fit_loop"]["state_dict"]["combined_loader"] == [{"start": 0}]
+
+    # the next epoch starts from the first batch, without an empty epoch in between
+    model = RecordingModel()
+    trainer = Trainer(**trainer_kwargs, max_steps=epoch_steps + 1)
+    trainer.fit(model, ckpt_path=ckpt_path)
+    assert model.seen == [(1, 0)]
 
 
 def test_fit_loop_resume_from_last_batch_checkpoint_without_validation(tmp_path):
