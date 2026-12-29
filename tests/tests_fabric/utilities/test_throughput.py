@@ -117,6 +117,36 @@ def test_get_available_flops_cuda_mapping_exists(_, device_name):
         assert get_available_flops(device=torch.device("cuda"), dtype=torch.float32) is not None
 
 
+@pytest.mark.parametrize(
+    ("device_name", "dtype", "expected_flops"),
+    [
+        ("NVIDIA L40", torch.float32, int(9.05e13)),
+        ("NVIDIA L40", torch.bfloat16, int(1.81e14)),
+        ("Tesla L40", torch.float32, int(9.05e13)),
+        ("NVIDIA L4", torch.float32, int(3.03e13)),
+        ("GeForce RTX 3090", torch.float32, int(3.56e13)),
+        ("GeForce RTX 2080 Ti", torch.float32, int(1.42e13)),
+        ("GeForce RTX 2080 SUPER", torch.float32, int(1.12e13)),
+    ],
+)
+@mock.patch("lightning.fabric.accelerators.cuda._is_ampere_or_later", return_value=False)
+def test_get_available_flops_cuda_values(_, device_name, dtype, expected_flops):
+    """Ensure L40 vs L4 and unprefixed GeForce RTX names resolve to the right peak FLOPs."""
+    with mock.patch("lightning.fabric.utilities.throughput.torch.cuda.get_device_name", return_value=device_name):
+        assert get_available_flops(device=torch.device("cuda"), dtype=dtype) == expected_flops
+
+
+@pytest.mark.parametrize("device_name", ["NVIDIA L40S", "GeForce RTX"])
+@mock.patch("lightning.fabric.accelerators.cuda._is_ampere_or_later", return_value=False)
+def test_get_available_flops_cuda_unknown_variants(_, device_name):
+    """Unknown L40S and malformed GeForce RTX strings warn and return None instead of misclassifying or crashing."""
+    with (
+        pytest.warns(UserWarning, match="FLOPs not found"),
+        mock.patch("lightning.fabric.utilities.throughput.torch.cuda.get_device_name", return_value=device_name),
+    ):
+        assert get_available_flops(device=torch.device("cuda"), dtype=torch.float32) is None
+
+
 def test_throughput():
     # required args only
     throughput = Throughput()

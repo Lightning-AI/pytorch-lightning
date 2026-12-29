@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # Adapted from https://github.com/mosaicml/composer/blob/f2a2dc820/composer/callbacks/speed_monitor.py
+import re
 from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union
 
@@ -585,10 +586,18 @@ def get_available_flops(device: torch.device, dtype: Union[torch.dtype, str]) ->
                 chip = "h100 nvl"
             elif "pcie" in chip or "hbm2e" in chip:
                 chip = "h100 pcie"
+        elif "l40s" in chip:
+            chip = "l40s"
+        elif "l40" in chip:
+            chip = "l40"
         elif "l4" in chip:
-            chip = "l40" if "tesla" in chip else "l4"
+            chip = "l4"
         elif "geforce rtx" in chip:
-            number = chip.split(" ")[3]
+            match = re.search(r"\bgeforce\s+rtx\s+(\d+)\b", chip)
+            if match is None:
+                rank_zero_warn(f"FLOPs not found for {device_name!r}")
+                return None
+            number = match.group(1)
             extra = ""
             if "super" in chip:
                 extra = " super"
