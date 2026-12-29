@@ -78,12 +78,14 @@ def train_dataloader(model, data_loader, optimizer, fabric, epoch, hparams, fold
 
 def validate_dataloader(model, data_loader, fabric, hparams, fold, acc_metric):
     model.eval()
-    loss = 0
+    loss = 0.0
+    num_samples = 0
     with torch.no_grad():
         for data, target in data_loader:
             # NOTE: no need to call `.to(device)` on the data, target
             output = model(data)
             loss += F.nll_loss(output, target, reduction="sum").item()
+            num_samples += len(target)
 
             # Accuracy with torchmetrics
             acc_metric.update(output, target)
@@ -91,8 +93,9 @@ def validate_dataloader(model, data_loader, fabric, hparams, fold, acc_metric):
             if hparams.dry_run:
                 break
 
-    # all_gather is used to aggregate the value across processes
-    loss = fabric.all_gather(loss).sum() / len(data_loader.dataset)
+    # all_gather is used to aggregate the values across processes; the sampler only yields one fold of the dataset
+    losses, counts = fabric.all_gather((loss, num_samples))
+    loss = losses.sum() / counts.sum()
 
     # compute acc
     acc = acc_metric.compute() * 100
