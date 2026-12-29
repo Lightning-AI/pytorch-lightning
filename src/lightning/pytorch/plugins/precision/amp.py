@@ -107,6 +107,9 @@ class MixedPrecision(Precision):
 
         # If backward was skipped in automatic optimization (return None), unscaling is not needed
         skip_unscaling = closure_result is None and model.automatic_optimization
+        # ``clip_gradients`` unscales for the manual path. A skipped automatic step
+        # must not unscale, or the next ``GradScaler.step`` has no inf check.
+        self._clip_may_unscale = not skip_unscaling
 
         if (not _optimizer_handles_unscaling(optimizer) or _builtin_fused_amp_optimizer(optimizer)) and not skip_unscaling:
             # Unscaling needs to be performed here in case we are going to apply gradient clipping.
@@ -144,8 +147,9 @@ class MixedPrecision(Precision):
                 " because it performs unscaling of gradients internally. HINT: Are you using a 'fused' optimizer?"
             )
         # Manual optimization clips before ``opt.step``. Unscale first, or the clip
-        # sees gradients that are still multiplied by the AMP scale.
-        if clip_val > 0 and self.scaler is not None:
+        # sees gradients that are still multiplied by the AMP scale. A skipped
+        # automatic step leaves ``_clip_may_unscale`` false.
+        if clip_val > 0 and self.scaler is not None and getattr(self, "_clip_may_unscale", True):
             self.unscale_gradients(optimizer)
         super().clip_gradients(optimizer=optimizer, clip_val=clip_val, gradient_clip_algorithm=gradient_clip_algorithm)
 

@@ -161,6 +161,36 @@ def test_manual_fused_sgd_clips_after_unscale():
     torch.testing.assert_close(weight.grad, torch.tensor(0.5))
 
 
+def test_skipped_step_does_not_break_the_next_scaler_step():
+    """``training_step`` returning ``None`` must not unscale.
+
+    Otherwise the next ``GradScaler.step`` fails, including for a non-fused optimizer.
+    """
+
+    class ClipOnStep(MixedPrecision):
+        def _after_closure(self, model, optimizer):
+            self.clip_gradients(optimizer, clip_val=0.5, gradient_clip_algorithm=GradClipAlgorithmType.NORM)
+
+    weight = nn.Parameter(torch.tensor(1.0))
+    optimizer = torch.optim.SGD([weight], lr=0.1)
+    plugin = ClipOnStep(
+        precision="16-mixed",
+        device="cpu",
+        scaler=torch.amp.GradScaler(device="cpu", init_scale=16.0),
+    )
+
+    def backward():
+        optimizer.zero_grad(set_to_none=True)
+        loss = plugin.scaler.scale(weight * 10)
+        loss.backward()
+        return loss
+
+    plugin.optimizer_step(optimizer, model=Mock(automatic_optimization=True), closure=backward)
+    plugin.optimizer_step(optimizer, model=Mock(automatic_optimization=True), closure=lambda: None)
+    plugin.optimizer_step(optimizer, model=Mock(automatic_optimization=True), closure=backward)
+    assert torch.isfinite(weight.detach())
+
+
 def test_amp_with_no_grad():
     """Test that asserts using `no_grad` context wrapper with a persistent AMP context wrapper does not break gradient
     tracking."""
