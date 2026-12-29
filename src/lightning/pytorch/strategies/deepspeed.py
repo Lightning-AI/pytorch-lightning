@@ -324,6 +324,7 @@ class DeepSpeedStrategy(DDPStrategy):
         import deepspeed
 
         self._config_initialized = False
+        self._batch_size_deferred = False
         deepspeed.utils.logging.logger.setLevel(logging_level)
 
         self.remote_device = remote_device
@@ -827,6 +828,15 @@ class DeepSpeedStrategy(DDPStrategy):
         if not self._config_initialized:
             self._format_config()
             self._config_initialized = True
+        elif (
+            self._batch_size_deferred
+            and self.lightning_module is not None
+            and self.lightning_module.trainer.state.fn == TrainerFn.FITTING
+        ):
+            # A standalone evaluation may have initialized the config before fit.
+            assert self.config is not None
+            self.config["train_micro_batch_size_per_gpu"] = self._auto_select_batch_size()
+            self._batch_size_deferred = False
 
     def _format_config(self) -> None:
         if self.config is None:
@@ -927,8 +937,11 @@ class DeepSpeedStrategy(DDPStrategy):
             )
         self.config["gradient_accumulation_steps"] = self.lightning_module.trainer.accumulate_grad_batches
         if "train_micro_batch_size_per_gpu" not in self.config:
-            batch_size = self._auto_select_batch_size()
-            self.config["train_micro_batch_size_per_gpu"] = batch_size
+            # Training data may only be available after setup("fit"). Use the inference timer default until then.
+            self._batch_size_deferred = self.lightning_module.trainer.state.fn != TrainerFn.FITTING
+            self.config["train_micro_batch_size_per_gpu"] = (
+                1 if self._batch_size_deferred else self._auto_select_batch_size()
+            )
         if "gradient_clipping" not in self.config:
             self.config["gradient_clipping"] = self.lightning_module.trainer.gradient_clip_val or 0.0
 
