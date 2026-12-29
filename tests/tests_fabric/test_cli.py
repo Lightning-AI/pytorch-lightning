@@ -101,7 +101,8 @@ def test_run_env_vars_devices_cuda(_, devices, monkeypatch, fake_script):
 @pytest.mark.parametrize("accelerator", ["cuda", "gpu"])
 @mock.patch.dict(os.environ, os.environ.copy(), clear=True)
 @mock.patch("lightning.fabric.accelerators.cuda.num_cuda_devices", return_value=2)
-def test_run_devices_auto_gpu(_, accelerator, monkeypatch, fake_script):
+@mock.patch("lightning.fabric.accelerators.mps.MPSAccelerator.is_available", return_value=False)
+def test_run_devices_auto_gpu(_, __, accelerator, monkeypatch, fake_script):
     """Test that `--devices=auto` is supported for all GPU accelerator choices, not just `--accelerator=cuda`, and that
     it launches one process per GPU, like `Fabric(devices="auto")`."""
     torchrun_mock = Mock()
