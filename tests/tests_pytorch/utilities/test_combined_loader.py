@@ -12,7 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import math
+import multiprocessing
 import pickle
+import signal
+import subprocess
+import sys
 from collections.abc import Sequence
 from typing import Any, NamedTuple, get_args
 from unittest.mock import Mock
@@ -687,3 +691,114 @@ def test_combined_loader_reset_uses_del_not_shutdown_workers():
 
     iterator_ref._shutdown_workers.assert_not_called()
     assert dataloader._iterator is None
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="requires fork")
+def test_keyboard_interrupt_during_worker_fork():
+    # Fork hooks cannot be unregistered. Isolate the hook and signal from the pytest process.
+    code = """
+import os
+import signal
+from torch.utils.data import DataLoader
+from lightning.pytorch.utilities.combined_loader import CombinedLoader
+
+loader = CombinedLoader(DataLoader(range(4), num_workers=1, multiprocessing_context="fork"))
+signal.signal(signal.SIGINT, signal.default_int_handler)
+os.register_at_fork(after_in_parent=lambda: signal.raise_signal(signal.SIGINT))
+try:
+    iter(loader)
+except KeyboardInterrupt:
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+else:
+    raise AssertionError("SIGINT lost during worker startup")
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="requires fork")
+def test_keyboard_interrupt_during_iterator_replacement():
+    class InterruptOnDelete:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            raise StopIteration
+
+        def __del__(self):
+            signal.raise_signal(signal.SIGINT)
+
+    class Loader(DataLoader):
+        def __iter__(self):
+            return iterators.pop()
+
+    iterators = [iter(()), InterruptOnDelete()]
+    loader = CombinedLoader(Loader(range(4), num_workers=1, multiprocessing_context="fork"))
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        iter(loader)
+        with pytest.raises(KeyboardInterrupt):
+            iter(loader)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="requires fork")
+def test_worker_startup_error_restores_sigint():
+    class BrokenLoader(DataLoader):
+        def __iter__(self):
+            raise RuntimeError("worker startup failed")
+
+    loader = CombinedLoader(BrokenLoader(range(4), num_workers=1, multiprocessing_context="fork"))
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(RuntimeError, match="worker startup failed"):
+            iter(loader)
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="requires fork")
+def test_worker_startup_respects_custom_sigint():
+    calls = []
+
+    def handler(signum, frame):
+        calls.append(signum)
+
+    class InterruptingLoader(DataLoader):
+        def __iter__(self):
+            signal.raise_signal(signal.SIGINT)
+            return iter(())
+
+    loader = CombinedLoader(InterruptingLoader(range(4), num_workers=1, multiprocessing_context="fork"))
+    previous = signal.signal(signal.SIGINT, handler)
+    try:
+        iter(loader)
+        assert calls == [signal.SIGINT]
+        assert signal.getsignal(signal.SIGINT) is handler
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="requires fork")
+@pytest.mark.parametrize("second_interrupt", [False, True])
+def test_deferred_interrupt_during_worker_failure(second_interrupt):
+    class InterruptedLoader(DataLoader):
+        def __iter__(self):
+            signal.raise_signal(signal.SIGINT)
+            if second_interrupt:
+                signal.raise_signal(signal.SIGINT)
+            raise BrokenPipeError("worker pipe closed")
+
+    loader = CombinedLoader(InterruptedLoader(range(4), num_workers=1, multiprocessing_context="fork"))
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt) as exc:
+            iter(loader)
+        if second_interrupt:
+            assert exc.value.__cause__ is None
+        else:
+            assert isinstance(exc.value.__cause__, BrokenPipeError)
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    finally:
+        signal.signal(signal.SIGINT, previous)
