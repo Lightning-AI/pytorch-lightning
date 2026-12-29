@@ -211,3 +211,21 @@ def test_overfit_batches_same_batch_for_train_and_val(tmp_path):
     assert torch.equal(train_batch, val_batch), (
         "Training and validation batches should be identical when overfit_batches=1"
     )
+
+
+def test_overfit_batches_whole_float_limits_number_of_batches(tmp_path):
+    """Test that a whole-number float ``overfit_batches`` above 1 is used as a batch count."""
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        max_epochs=1,
+        overfit_batches=2.0,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(BoringModel())
+
+    assert trainer.num_training_batches == 2
+    assert trainer.num_val_batches == [2]
