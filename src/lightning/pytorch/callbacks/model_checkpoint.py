@@ -532,8 +532,15 @@ class ModelCheckpoint(Checkpoint):
         if not self._should_save_on_exception(trainer):
             return
         monitor_candidates = self._monitor_candidates(trainer)
-        # don't overwrite an existing checkpoint, e.g. a top-k one, that resolves to the same filename
-        filepath = self._get_metric_interpolated_filepath_name(monitor_candidates, trainer)
+        # don't overwrite an existing checkpoint, e.g. a top-k one, that resolves to the same filename.
+        # No collective call (`file_exists` reduces over all ranks): the other ranks may not have raised.
+        # Only rank 0 writes the file, so only rank 0 needs the versioned name.
+        filepath = self.format_checkpoint_name(monitor_candidates)
+        if self._enable_version_counter and trainer.is_global_zero:
+            version_cnt = self.STARTING_VERSION
+            while self._fs.exists(filepath):
+                filepath = self.format_checkpoint_name(monitor_candidates, ver=version_cnt)
+                version_cnt += 1
         self._save_checkpoint(trainer, filepath)
         self._save_last_checkpoint(trainer, monitor_candidates)
         rank_zero_info(
