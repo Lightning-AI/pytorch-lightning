@@ -127,7 +127,8 @@ class ModelCheckpoint(Checkpoint):
             collisions unless ``enable_version_counter`` is set to False. The version counter is unrelated to the top-k
             ranking of the checkpoint, and we recommend formatting the filename to include the monitored metric to avoid
             collisions.
-        save_on_exception: Whether to save a checkpoint when an exception is raised. Default: ``False``.
+        save_on_exception: Whether to save a checkpoint when an exception is raised during ``fit`` after at least
+            one optimizer step. Default: ``False``.
         mode: one of {min, max}.
             If ``save_top_k != 0``, the decision to overwrite the current save file is made
             based on either the maximization or the minimization of the monitored quantity.
@@ -657,12 +658,8 @@ class ModelCheckpoint(Checkpoint):
         )
 
     def _should_save_on_exception(self, trainer: "pl.Trainer") -> bool:
-        return (
-            self.save_on_exception
-            and not bool(trainer.fast_dev_run)  # disable checkpointing with fast_dev_run
-            and not trainer.sanity_checking  # don't save anything during sanity check
-            and self._last_global_step_saved != trainer.global_step  # already saved at the last step
-        )
+        # On restart, callback state can be restored before the trainer's global step.
+        return self.save_on_exception and trainer.global_step > 0 and not self._should_skip_saving_checkpoint(trainer)
 
     def _should_save_on_train_epoch_end(self, trainer: "pl.Trainer") -> bool:
         if self._save_on_train_epoch_end is not None:

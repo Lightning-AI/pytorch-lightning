@@ -9,6 +9,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from lightning.pytorch import LightningModule, Trainer, seed_everything
 from lightning.pytorch.callbacks import ModelCheckpoint
+from lightning.pytorch.demos.boring_classes import BoringModel
 
 
 class TinyDataset(Dataset):
@@ -357,3 +358,49 @@ def test_exception_checkpoint_is_saved_after_failed_save(tmp_path):
         _fit(Model(), limit_train_batches=4, limit_val_batches=0, callbacks=[checkpoint])
     assert checkpoint._last_global_step_saved == 1
     assert [p.name for p in tmp_path.iterdir()] == ["epoch=0-step=1.ckpt"]
+
+
+@pytest.mark.parametrize(
+    ("fn", "reuse_trainer"), [("validate", False), ("test", False), ("predict", False), ("test", True), ("fit", False)]
+)
+def test_exception_preserves_checkpoint_during_evaluation_or_resume(tmp_path, fn, reuse_trainer):
+    """A failed evaluation or an exception before training state is restored must not replace the last checkpoint."""
+
+    class FailingModel(BoringModel):
+        def on_fit_start(self):
+            raise RuntimeError("failed to resume")
+
+        def forward(self, x):
+            raise RuntimeError("failed to evaluate")
+
+    def make_trainer():
+        checkpoint = ModelCheckpoint(dirpath=tmp_path, every_n_train_steps=2, save_last=True, save_on_exception=True)
+        return Trainer(
+            accelerator="cpu",
+            max_epochs=1,
+            limit_train_batches=3,
+            limit_val_batches=1,
+            logger=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            callbacks=[checkpoint],
+        )
+
+    # Finish one step past the saved checkpoint so a reused trainer would otherwise save again.
+    trainer = make_trainer()
+    trainer.fit(BoringModel())
+    assert trainer.global_step == 3
+    last = tmp_path / "last.ckpt"
+    before = last.read_bytes()
+    files = set(tmp_path.iterdir())
+
+    if not reuse_trainer:
+        trainer = make_trainer()
+    with pytest.raises(RuntimeError, match="failed to resume" if fn == "fit" else "failed to evaluate"):
+        getattr(trainer, fn)(FailingModel(), ckpt_path="best" if reuse_trainer else last)
+
+    saved = torch.load(last, weights_only=False)
+    assert saved["global_step"] == 2
+    assert len(saved["optimizer_states"]) == 1
+    assert last.read_bytes() == before
+    assert set(tmp_path.iterdir()) == files
