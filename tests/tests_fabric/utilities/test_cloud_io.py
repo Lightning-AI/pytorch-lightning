@@ -206,7 +206,7 @@ def test_atomic_save_local_stages_next_to_destination(tmp_path, monkeypatch):
 @RunIf(skip_windows=True)
 @pytest.mark.parametrize("umask", [0o022, 0o027])
 def test_atomic_save_local_respects_umask(tmp_path, umask):
-    """Regression for #20243: a checkpoint gets the permissions of a regular new file, not owner-only ones."""
+    """Test that a checkpoint gets the permissions of a regular new file, not owner-only ones."""
     filepath = tmp_path / "checkpoint.ckpt"
 
     previous_umask = os.umask(umask)
