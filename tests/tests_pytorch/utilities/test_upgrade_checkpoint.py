@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 from unittest.mock import ANY
@@ -19,7 +20,30 @@ from unittest.mock import ANY
 import pytest
 import torch
 
+import lightning.pytorch as pl
 from lightning.pytorch.utilities.upgrade_checkpoint import main as upgrade_main
+
+
+def test_upgrade_checkpoint_with_python_objects(tmp_path):
+    """Legacy checkpoints can contain objects that `torch.load(weights_only=True)` refuses to unpickle."""
+    file = tmp_path / "checkpoint.ckpt"
+    torch.save(
+        {
+            "epoch": 1,
+            "global_step": 1,
+            "pytorch-lightning_version": "1.9.0",
+            "state_dict": {},
+            "hyper_parameters": Namespace(batch_size=4),
+        },
+        file,
+    )
+
+    with mock.patch("sys.argv", ["upgrade_checkpoint.py", str(file)]):
+        upgrade_main()
+
+    checkpoint = torch.load(file, weights_only=False)
+    assert checkpoint["hyper_parameters"] == Namespace(batch_size=4)
+    assert checkpoint["pytorch-lightning_version"] == pl.__version__
 
 
 def test_upgrade_checkpoint_file_missing(tmp_path, caplog):
@@ -52,7 +76,7 @@ def test_upgrade_checkpoint_single_file(migrate_mock, load_mock, save_mock, tmp_
     with mock.patch("sys.argv", ["upgrade_checkpoint.py", str(file)]):
         upgrade_main()
 
-    load_mock.assert_called_once_with(Path(file), map_location=None)
+    load_mock.assert_called_once_with(Path(file), map_location=None, weights_only=False)
     migrate_mock.assert_called_once()
     save_mock.assert_called_once_with(ANY, Path(file))
 
