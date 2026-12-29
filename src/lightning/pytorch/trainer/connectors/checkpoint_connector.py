@@ -49,6 +49,7 @@ class _CheckpointConnector:
         self._ckpt_path: Optional[_PATH] = None
         # flag to know if the user is changing the checkpoint path statefully. See `trainer.ckpt_path.setter`
         self._user_managed: bool = False
+        self._last_checkpoint_requested = False
         self._loaded_checkpoint: dict[str, Any] = {}
 
     @property
@@ -89,6 +90,7 @@ class _CheckpointConnector:
         self, state_fn: TrainerFn, ckpt_path: Optional[_PATH], model_provided: bool, model_connected: bool
     ) -> Optional[_PATH]:
         """Called by the ``Trainer`` to select the checkpoint path source."""
+        self._last_checkpoint_requested = False
         if self._user_managed:
             if ckpt_path:
                 rank_zero_warn(
@@ -181,6 +183,8 @@ class _CheckpointConnector:
             ckpt_path = getattr(self.trainer.checkpoint_callback, "best_model_path", None)
 
         elif ckpt_path == "last":
+            # set here and not from the argument: `ckpt_path=None` also becomes "last" with an `OnExceptionCheckpoint`
+            self._last_checkpoint_requested = True
             candidates = {getattr(ft, "ckpt_path", None) for ft in ft_checkpoints}
             for callback in self.trainer.checkpoint_callbacks:
                 if isinstance(callback, ModelCheckpoint):
