@@ -62,6 +62,9 @@ else:
         return None
 
 
+_TORCH_COMPILE = torch.compile
+
+
 @contextmanager
 def mock_subclasses(baseclass, *subclasses):
     """Mocks baseclass so that it only has the given child subclasses."""
@@ -1910,6 +1913,96 @@ def test_pytorch_profiler_init_args():
     init["record_shapes"] = unresolved.pop("record_shapes")  # Test move to init_args
     assert {k: cli.config.trainer.profiler.init_args[k] for k in init} == init
     assert cli.config.trainer.profiler.dict_kwargs == unresolved
+
+
+@RunIf(dynamo=True)
+@pytest.mark.parametrize("run", [False, True])
+@pytest.mark.parametrize(
+    ("compile_args", "expected"),
+    [
+        ([], None),
+        (["--compile=false"], None),
+        (["--compile=true"], {}),
+        (["--compile.mode=reduce-overhead", "--compile.dynamic=true"], {"mode": "reduce-overhead", "dynamic": True}),
+    ],
+)
+def test_lightning_cli_compile(cleandir, run, compile_args, expected):
+    cli_args = ["any.py", *(["fit", "--trainer.fast_dev_run=1"] if run else []), *compile_args]
+    # the eager backend doesn't need a C++ compiler
+    with (
+        mock.patch("sys.argv", cli_args),
+        mock.patch("torch.compile", side_effect=lambda model, **_: _TORCH_COMPILE(model, backend="eager")) as compile_,
+    ):
+        cli = LightningCLI(BoringModel, run=run)
+
+    assert isinstance(cli.model, BoringModel)
+    if expected is None:
+        compile_.assert_not_called()
+        assert cli.model._compiler_ctx is None
+    else:
+        compile_.assert_called_once_with(cli.model, **expected)
+        assert cli.model._compiler_ctx["compiler"] == "dynamo"
+
+
+@RunIf(dynamo=True)
+def test_lightning_cli_compile_is_saved_and_reloaded(cleandir):
+    cli_args = ["fit", "--trainer.max_steps=1", "--trainer.logger=false", "--compile.backend=eager"]
+    cli_args += ["--optimizer=Adam"]
+    with mock.patch("sys.argv", ["any.py", *cli_args]):
+        cli = LightningCLI(BoringModel)
+    assert yaml.safe_load(Path("config.yaml").read_text())["compile"] == {"backend": "eager"}
+    assert isinstance(cli.trainer.optimizers[0], torch.optim.Adam)
+
+    cli_args = ["fit", "--config=config.yaml", "--trainer.fast_dev_run=1"]
+    with mock.patch("sys.argv", ["any.py", *cli_args]):
+        cli = LightningCLI(BoringModel)
+    assert cli.config.fit.compile == {"backend": "eager"}
+    assert cli.model._compiler_ctx is not None
+
+    # an empty value in the config file means no compiling
+    Path("empty.yaml").write_text("compile: null")
+    with mock.patch("sys.argv", ["any.py", "fit", "--config=empty.yaml", "--trainer.fast_dev_run=1"]):
+        cli = LightningCLI(BoringModel)
+    assert cli.model._compiler_ctx is None
+
+
+@pytest.mark.parametrize("run", [False, True])
+@pytest.mark.parametrize(
+    ("options", "key"),
+    [
+        (["--compile"], "compile"),
+        (["--compile.enabled"], "compile.enabled"),
+        (["--torch_compile", "--compile"], "torch_compile"),
+        # `--compile` is a valid short form of this one
+        (["--compile_model"], "compile_model"),
+    ],
+)
+def test_lightning_cli_compile_argument_added_by_user(cleandir, run, options, key):
+    class CompileCLI(LightningCLI):
+        def add_arguments_to_parser(self, parser):
+            parser.add_argument(*options, type=bool, default=False)
+
+    option = options[-1] if key != "compile_model" else "--compile"
+    cli_args = ["any.py", *(["fit", "--trainer.fast_dev_run=1"] if run else []), f"{option}=true"]
+    with mock.patch("sys.argv", cli_args), mock.patch("torch.compile") as compile_:
+        cli = CompileCLI(BoringModel, run=run)
+
+    config = cli.config.fit if run else cli.config
+    assert config[key] is True
+    compile_.assert_not_called()
+
+
+def test_lightning_cli_compile_callback_without_arguments_added_by_user():
+    class CompileCallback(Callback):
+        pass
+
+    class CompileCLI(LightningCLI):
+        def add_arguments_to_parser(self, parser):
+            parser.add_lightning_class_args(CompileCallback, "compile")
+
+    with mock.patch("sys.argv", ["any.py"]):
+        cli = CompileCLI(BoringModel, run=False)
+    assert any(isinstance(c, CompileCallback) for c in cli.trainer.callbacks)
 
 
 @pytest.mark.parametrize(

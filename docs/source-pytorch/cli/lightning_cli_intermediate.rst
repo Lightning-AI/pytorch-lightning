@@ -154,3 +154,17 @@ With the Lightning CLI enabled, you can now change the parameters without touchi
     ``__init__``. It is highly recommended that these parameters are described in the docstring so that the CLI shows
     them in the help. Also, the parameters should have accurate type hints so that the CLI can fail early and give
     understandable error messages when incorrect values are given.
+
+To compile your model with :func:`torch.compile`, add ``--compile=true``. You can also pass arguments to
+:func:`torch.compile`:
+
+.. code:: bash
+
+    # compile the model
+    python main.py fit --compile=true
+
+    # compile the model and choose a compilation mode
+    python main.py fit --compile.mode=reduce-overhead
+
+If your script already has an option that starts with ``--compile``, the CLI doesn't add this one and leaves compiling to
+your script. See :doc:`the compile guide <../advanced/compile>` to learn when compiling helps.
