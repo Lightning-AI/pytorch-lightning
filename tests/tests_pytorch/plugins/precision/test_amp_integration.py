@@ -59,6 +59,36 @@ def test_amp_fused_optimizer_parity(tmp_path):
         torch.testing.assert_close(p, q)
 
 
+def test_grad_scaler_skips_only_empty_accumulation_windows():
+    class TestModel(BoringModel):
+        def training_step(self, batch, batch_idx):
+            # Skip the last batch, an entire window, then the first batch.
+            if batch_idx in (1, 2, 3, 4):
+                return None
+            return self.layer.bias.sum()
+
+        def configure_optimizers(self):
+            # Only the second parameter group receives gradients.
+            return torch.optim.SGD([{"params": [self.layer.weight]}, {"params": [self.layer.bias]}], lr=1.0)
+
+    precision = MixedPrecision("16-mixed", device="cpu")
+    trainer = Trainer(
+        accelerator="cpu",
+        plugins=precision,
+        barebones=True,
+        max_epochs=1,
+        limit_train_batches=6,
+        limit_val_batches=0,
+        accumulate_grad_batches=2,
+    )
+    model = TestModel()
+    initial_bias = model.layer.bias.detach().clone()
+    trainer.fit(model)
+
+    # Each non-empty window contributes one gradient divided by two.
+    torch.testing.assert_close(model.layer.bias, initial_bias - 1.0)
+
+
 @RunIf(min_cuda_gpus=1)
 def test_skip_training_step_with_grad_scaler():
     """Test that the grad scaler gets skipped when skipping a training step."""
