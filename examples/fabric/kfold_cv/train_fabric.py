@@ -78,7 +78,7 @@ def train_dataloader(model, data_loader, optimizer, fabric, epoch, hparams, fold
 
 def validate_dataloader(model, data_loader, fabric, hparams, fold, acc_metric):
     model.eval()
-    loss = 0
+    loss = 0.0
     num_samples = 0
     with torch.no_grad():
         for data, target in data_loader:
