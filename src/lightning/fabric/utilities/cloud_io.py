@@ -110,8 +110,11 @@ def _atomic_save(checkpoint: dict[str, Any], filepath: _PATH) -> None:
         # Create it with `open` and not `tempfile.mkstemp`: the latter makes the file readable by its owner only, and
         # these permissions would carry over to the checkpoint. `open` applies the umask like for any new file.
         staging = f"{target}.{secrets.token_hex(4)}.tmp"
+        # Opened before the `try`: if the name is already taken, the file belongs to somebody else and the
+        # cleanup below must not unlink it.
+        f = open(staging, "xb")  # noqa: SIM115
         try:
-            with open(staging, "xb") as f:
+            with f:
                 torch.save(checkpoint, f)
                 # Flush contents to disk before rename so a crash can't leave a renamed-but-empty file.
                 f.flush()
