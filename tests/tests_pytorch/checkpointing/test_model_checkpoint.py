@@ -1963,6 +1963,38 @@ def test_train_epoch_end_ckpt_with_no_validation():
     assert not trainer.checkpoint_callback._should_save_on_train_epoch_end(trainer)
 
 
+@pytest.mark.parametrize("has_validation_step", [True, False])
+@pytest.mark.parametrize(
+    "trainer_kwargs",
+    [
+        {"check_val_every_n_epoch": 2},
+        {"check_val_every_n_epoch": None, "val_check_interval": 3},
+        {"val_check_interval": timedelta(hours=1)},
+    ],
+)
+def test_checkpoint_saved_with_validation_interval_and_no_validation(tmp_path, trainer_kwargs, has_validation_step):
+    """Test that checkpoints are saved at the end of the training epoch if validation is disabled, even if the Trainer
+    is configured to not validate after every epoch."""
+    model = BoringModel()
+    if not has_validation_step:
+        model.validation_step = None
+        model.val_dataloader = None
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        callbacks=ModelCheckpoint(dirpath=tmp_path),
+        limit_train_batches=2,
+        limit_val_batches=0 if has_validation_step else None,
+        max_epochs=3,
+        logger=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        **trainer_kwargs,
+    )
+    trainer.fit(model)
+    assert os.listdir(tmp_path) == ["epoch=2-step=6.ckpt"]
+
+
 @pytest.mark.parametrize("same_resume_folder", [True, False])
 def test_resume_and_old_checkpoint_files_remain(same_resume_folder, tmp_path):
     """Test that checkpoints saved in the resume-folder won't be deleted under the save-top-k mechanism."""
