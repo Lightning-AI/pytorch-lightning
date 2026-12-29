@@ -24,6 +24,7 @@ import re
 import shutil
 import time
 import warnings
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path, PurePath, PurePosixPath
@@ -297,6 +298,7 @@ class ModelCheckpoint(Checkpoint):
         self.best_model_path = ""
         self.last_model_path = ""
         self._last_checkpoint_saved = ""
+        self._wait_for_checkpoint: Optional[Callable[[], None]] = None
         # When using step/time-based checkpointing with a validation-only monitored metric,
         # defer the save until validation has produced the metric
         self._defer_save_until_validation: bool = False
@@ -626,10 +628,18 @@ class ModelCheckpoint(Checkpoint):
             raise
         self._last_checkpoint_saved = filepath
 
-        # notify loggers
-        if trainer.is_global_zero:
-            for logger in trainer.loggers:
-                logger.after_save_checkpoint(proxy(self))
+        # Only artifact scans need to wait for an asynchronous write.
+        if trainer.is_global_zero and trainer.loggers:
+            from lightning.pytorch.plugins.io.async_plugin import AsyncCheckpointIO
+
+            checkpoint_io = trainer.strategy.checkpoint_io
+            if isinstance(checkpoint_io, AsyncCheckpointIO):
+                self._wait_for_checkpoint = checkpoint_io._wait_for_pending
+            try:
+                for logger in trainer.loggers:
+                    logger.after_save_checkpoint(proxy(self))
+            finally:
+                self._wait_for_checkpoint = None
 
     @staticmethod
     def _link_checkpoint(trainer: "pl.Trainer", filepath: str, linkpath: str) -> None:

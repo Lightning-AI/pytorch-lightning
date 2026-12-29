@@ -37,6 +37,10 @@ def _scan_checkpoints(checkpoint_callback: Checkpoint, logged_model_time: dict) 
         logged_model_time: dictionary containing the logged model times.
 
     """
+    # Only block loggers that read files during the save hook.
+    if isinstance(checkpoint_callback, pl.callbacks.ModelCheckpoint) and checkpoint_callback._wait_for_checkpoint:
+        checkpoint_callback._wait_for_checkpoint()
+
     # get checkpoints to be saved with associated score
     checkpoints = {}
     if hasattr(checkpoint_callback, "last_model_path") and hasattr(checkpoint_callback, "current_score"):
