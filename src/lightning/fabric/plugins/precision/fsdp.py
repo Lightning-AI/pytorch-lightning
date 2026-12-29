@@ -21,7 +21,7 @@ from torch.nn import Module
 from torch.optim import Optimizer
 from typing_extensions import get_args, override
 
-from lightning.fabric.plugins.precision.amp import _optimizer_handles_unscaling
+from lightning.fabric.plugins.precision.amp import _builtin_fused_amp_optimizer, _optimizer_handles_unscaling
 from lightning.fabric.plugins.precision.precision import Precision
 from lightning.fabric.plugins.precision.utils import _convert_fp_tensor, _DtypeContextManager
 from lightning.fabric.utilities import rank_zero_warn
@@ -152,7 +152,7 @@ class FSDPPrecision(Precision):
     def unscale_gradients(self, optimizer: Optimizer) -> None:
         scaler = self.scaler
         if scaler is not None:
-            if _optimizer_handles_unscaling(optimizer):
+            if _optimizer_handles_unscaling(optimizer) and not _builtin_fused_amp_optimizer(optimizer):
                 raise NotImplementedError("Gradient clipping is not implemented for optimizers handling the unscaling.")
             scaler.unscale_(optimizer)
 
