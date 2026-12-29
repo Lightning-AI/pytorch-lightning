@@ -1343,7 +1343,7 @@ class IteratorStatefulIterable:
         # Single stateful DataLoader
         (lambda: StatefulIterable(), True, [0, 1], [2, 3]),
         pytest.param(EagerStatefulIterable, True, [0, 1], [2, 3], id="eager"),
-        # Stateful DataLoader that loses its position when its iterator is reset after `fit` (#22365)
+        # Stateful DataLoader that loses its position when its iterator is reset after `fit`
         pytest.param(IteratorStatefulIterable, True, [0, 1], [2, 3], id="state-in-iterator"),
         # Single, not stateful DataLoader
         (lambda: CombinedLoader(NotStatefulIterable()), False, [0, 1], [0, 1]),
