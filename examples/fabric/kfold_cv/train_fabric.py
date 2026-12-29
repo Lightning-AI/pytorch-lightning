@@ -19,7 +19,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.optim as optim
+import torchvision.transforms as T
+from sklearn import model_selection
 from torch.utils.data import DataLoader, SubsetRandomSampler
+from torchmetrics.classification import Accuracy
+from torchvision.datasets import MNIST
+
+from lightning.fabric import Fabric, seed_everything
 
 DATASETS_PATH = path.join(path.dirname(__file__), "..", "..", "..", "Datasets")
 
@@ -72,7 +78,7 @@ def train_dataloader(model, data_loader, optimizer, fabric, epoch, hparams, fold
 
 def validate_dataloader(model, data_loader, fabric, hparams, fold, acc_metric):
     model.eval()
-    loss = 0.0
+    loss = 0
     num_samples = 0
     with torch.no_grad():
         for data, target in data_loader:
@@ -87,7 +93,7 @@ def validate_dataloader(model, data_loader, fabric, hparams, fold, acc_metric):
             if hparams.dry_run:
                 break
 
-    # The sampler selects a single fold, and a dry run only evaluates the first batch.
+    # all_gather is used to aggregate the values across processes; the sampler only yields one fold of the dataset
     losses, counts = fabric.all_gather((loss, num_samples))
     loss = losses.sum() / counts.sum()
 
@@ -99,13 +105,6 @@ def validate_dataloader(model, data_loader, fabric, hparams, fold, acc_metric):
 
 
 def run(hparams):
-    import torchvision.transforms as T
-    from sklearn import model_selection
-    from torchmetrics.classification import Accuracy
-    from torchvision.datasets import MNIST
-
-    from lightning.fabric import Fabric, seed_everything
-
     # Create the Lightning Fabric object. The parameters like accelerator, strategy, devices etc. will be provided
     # by the command line. See all options: `fabric run --help`
     fabric = Fabric()
