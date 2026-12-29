@@ -608,8 +608,8 @@ def test_model_checkpoint_link_checkpoint_relative_path(tmp_path, monkeypatch):
 
 
 def test_model_checkpoint_link_checkpoint_never_removes_existing_link(tmp_path):
-    """Test that relinking replaces the existing link in one step, so that it exists while the new link is created
-    and no temporary file is left behind."""
+    """Test that relinking replaces the existing link in one step, so that it exists while the new link is created and
+    no temporary file is left behind."""
     trainer = Mock()
     old_file = tmp_path / "old_file"
     old_file.touch()
@@ -647,8 +647,7 @@ def test_model_checkpoint_link_checkpoint_removes_stale_temporary_link(tmp_path)
 
 
 def test_model_checkpoint_link_checkpoint_copy_fallback_keeps_old_target(tmp_path):
-    """Test that the copy fallback replaces an existing link instead of writing through it into the old
-    checkpoint."""
+    """Test that the copy fallback replaces an existing link instead of writing through it into the old checkpoint."""
     trainer = Mock()
     old_file = tmp_path / "old_file"
     old_file.write_text("old")
@@ -702,8 +701,8 @@ def test_model_checkpoint_link_checkpoint_ignores_failed_directory_sync(tmp_path
 
 
 def test_save_last_link_resume_after_crash_while_relinking(tmp_path):
-    """Test that `ckpt_path="last"` resumes from a saved checkpoint when the process dies while `last.ckpt` is
-    being relinked, instead of training from scratch (#22179)."""
+    """Test that `ckpt_path="last"` resumes from a saved checkpoint when the process dies while `last.ckpt` is being
+    relinked, instead of training from scratch."""
 
     class _Crash(BaseException):
         pass
