@@ -74,6 +74,10 @@ class EarlyStopping(Callback):
         divergence_threshold: Stop training as soon as the monitored quantity becomes worse than this threshold.
         check_on_train_epoch_end: whether to run early stopping at the end of the training epoch.
             If this is ``False``, then the check runs at the end of the validation.
+            With integer ``val_check_interval=1``, each validation without improvement counts toward
+            patience and ``ModelCheckpoint`` checks whether to save after each validation by default.
+            To monitor a training metric logged only at epoch end, set ``check_on_train_epoch_end=True``
+            on ``EarlyStopping`` and ``save_on_train_epoch_end=True`` on ``ModelCheckpoint``.
         log_rank_zero_only: When set ``True``, logs the status of the early stopping callback only for rank 0 process.
 
     Attributes:
