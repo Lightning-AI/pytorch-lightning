@@ -40,6 +40,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed DDP workers resuming from different epochs with `ckpt_path="last"` when only rank zero has the logger version ([#22395](https://github.com/Lightning-AI/pytorch-lightning/pull/22395))
 
+- Fixed `weights_only` being ignored when loading full checkpoints with `FSDPStrategy`, and when `Trainer` restores with `FSDPStrategy`, `ModelParallelStrategy`, or `DeepSpeedStrategy` with ZeRO stage 3 and `load_full_weights=True` ([#22377](https://github.com/Lightning-AI/pytorch-lightning/pull/22377))
+
 - Fixed metrics logged in `training_step` being dropped on the first batch of each epoch under manual optimization when a hook such as `on_before_optimizer_step` also logs, which left the epoch value computed without that batch ([#22245](https://github.com/Lightning-AI/pytorch-lightning/pull/22245))
 
 - Fixed `WeightAveraging` losing the non-averaged training weights in checkpoints saved at or after normal training completion ([#22156](https://github.com/Lightning-AI/pytorch-lightning/pull/22156))
@@ -99,6 +101,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 - Fixed `EarlyStopping` raising `AttributeError` when the `Trainer` uses a time-based `val_check_interval` ([#22233](https://github.com/Lightning-AI/pytorch-lightning/pull/22233))
 
 - Fixed `FSDPPrecision` rejecting a user-provided gradient scaler with `16-mixed` precision, and dropping it instead of keeping it ([#21831](https://github.com/Lightning-AI/pytorch-lightning/pull/21831))
+
+- Fixed the SLURM auto-requeue checkpoint path crashing or picking the wrong version when other files in the root dir contain `ckpt_` in their name ([#22070](https://github.com/Lightning-AI/pytorch-lightning/pull/22070))
 
 - Fixed `GradientAccumulationScheduler` mutating the input `scheduling` dict in place and accepting boolean keys or values ([#22078](https://github.com/Lightning-AI/pytorch-lightning/pull/22078))
 
