@@ -209,6 +209,12 @@ class _LazyLoadingUnpickler(pickle.Unpickler):
 
 
 def _lazy_load(filename: _PATH) -> Any:
+    """Loads a checkpoint with tensor data read from disk only on first use.
+
+    The unpickler resolves every global by import and does not apply the ``torch.load(weights_only=True)`` allowlist,
+    so only use it on trusted files. Use ``torch.load(..., mmap=True, weights_only=True)`` otherwise.
+
+    """
     if not os.path.isfile(filename):
         raise FileNotFoundError(f"Path {str(filename)!r} does not exist or is not a file.")
     file_reader = torch.PyTorchFileReader(str(filename))
