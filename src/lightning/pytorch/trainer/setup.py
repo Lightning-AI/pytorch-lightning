@@ -93,8 +93,9 @@ def _init_debugging_flags(
             trainer.val_check_interval = _determine_batch_limits(val_check_interval, "val_check_interval")
 
     if overfit_batches_enabled:
-        trainer.limit_train_batches = overfit_batches
-        trainer.limit_val_batches = overfit_batches
+        # use the parsed value so that a whole-number float such as 2.0 is treated as a batch count
+        trainer.limit_train_batches = trainer.overfit_batches
+        trainer.limit_val_batches = trainer.overfit_batches
 
 
 def _determine_batch_limits(batches: Optional[Union[int, float]], name: str) -> Union[int, float]:
