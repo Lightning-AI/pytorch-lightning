@@ -19,8 +19,8 @@ import importlib
 import io
 import logging
 import os
+import secrets
 import shutil
-import tempfile
 from pathlib import Path
 from typing import IO, Any, Optional, Union
 
@@ -107,9 +107,14 @@ def _atomic_save(checkpoint: dict[str, Any], filepath: _PATH) -> None:
         # partition (e.g. SLURM clusters). See https://github.com/Lightning-AI/pytorch-lightning/issues/21253.
         _, target = fsspec.core.url_to_fs(str(filepath))
         parent = os.path.dirname(target) or "."
-        fd, staging = tempfile.mkstemp(dir=parent, prefix=os.path.basename(target) + ".", suffix=".tmp")
+        # Create it with `open` and not `tempfile.mkstemp`: the latter makes the file readable by its owner only, and
+        # these permissions would carry over to the checkpoint. `open` applies the umask like for any new file.
+        staging = f"{target}.{secrets.token_hex(4)}.tmp"
+        # Opened before the `try`: if the name is already taken, the file belongs to somebody else and the
+        # cleanup below must not unlink it.
+        f = open(staging, "xb")  # noqa: SIM115
         try:
-            with os.fdopen(fd, "wb") as f:
+            with f:
                 torch.save(checkpoint, f)
                 # Flush contents to disk before rename so a crash can't leave a renamed-but-empty file.
                 f.flush()
