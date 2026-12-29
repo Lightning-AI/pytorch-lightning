@@ -31,6 +31,9 @@ Compiling a LightningModule is as simple as adding one line of code, calling :fu
     trainer.fit(model)
 
 
+With the :class:`~lightning.pytorch.cli.LightningCLI`, you can do the same without changing your code by adding
+``--compile=true`` to the command.
+
 .. important::
 
     You should compile the model **before** calling ``trainer.fit()`` as shown above for an optimal integration with features in Trainer.

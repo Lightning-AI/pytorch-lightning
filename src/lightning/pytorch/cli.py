@@ -33,6 +33,7 @@ import lightning.pytorch as pl
 from lightning.fabric.utilities.cloud_io import get_filesystem
 from lightning.pytorch import Callback, LightningDataModule, LightningModule, Trainer, seed_everything
 from lightning.pytorch.core.mixins.hparams_mixin import _given_hyperparameters_context
+from lightning.pytorch.utilities.compile import _maybe_unwrap_optimized
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.model_helpers import is_overridden
 from lightning.pytorch.utilities.rank_zero import rank_zero_warn
@@ -133,6 +134,8 @@ class LightningArgumentParser(ArgumentParser):
         # separate optimizers and lr schedulers to know which were added
         self._optimizers: dict[str, tuple[Union[type, tuple[type, ...]], str]] = {}
         self._lr_schedulers: dict[str, tuple[Union[type, tuple[type, ...]], str]] = {}
+        # whether `--compile` is ours and not one that the user added
+        self._compile_added = False
 
     def add_lightning_class_args(
         self,
@@ -463,6 +466,7 @@ class LightningCLI:
             self._add_subcommands(self.parser, **subparser_kwargs)
         else:
             self._add_arguments(self.parser)
+            self._add_compile_argument_to_parser(self.parser)
 
     def add_default_arguments_to_parser(self, parser: LightningArgumentParser) -> None:
         """Adds default arguments to the parser."""
@@ -475,6 +479,26 @@ class LightningCLI:
                 "Set to True to use a random seed."
             ),
         )
+
+    def _add_compile_argument_to_parser(self, parser: LightningArgumentParser) -> None:
+        # scripts that add their own `compile` argument or group already handle it themselves. Longer names count too,
+        # because argparse accepts `--compile` as a short form of `--compile_model`
+        if (
+            "compile" in (parser.groups or {})
+            or any(action.dest.split(".")[0] == "compile" for action in parser._actions)
+            or any(option.startswith("--compile") for option in parser._option_string_actions)
+        ):
+            return
+        parser.add_argument(
+            "--compile",
+            type=Union[bool, dict[str, Any]],
+            default=False,
+            help=(
+                "Set to True to compile the model with torch.compile. "
+                "Set to a dict to also pass arguments to torch.compile, for example --compile.mode=reduce-overhead."
+            ),
+        )
+        parser._compile_added = True
 
     def add_core_arguments_to_parser(self, parser: LightningArgumentParser) -> None:
         """Adds arguments from the core classes to the parser."""
@@ -548,6 +572,8 @@ class LightningCLI:
         # subcommand arguments
         skip: set[Union[str, int]] = set(self.subcommands()[subcommand])
         added = parser.add_method_arguments(klass, subcommand, skip=skip)
+        # comes last because the method of a custom trainer can have a `compile` argument
+        self._add_compile_argument_to_parser(parser)
         # need to save which arguments were added to pass them to the method later
         self._subcommand_method_arguments[subcommand] = added
         return parser
@@ -637,7 +663,19 @@ class LightningCLI:
         self.datamodule = self._get(self.config_init, "data")
         self.model = self._get(self.config_init, "model")
         self._add_configure_optimizers_method_to_model(self.subcommand)
+        self._apply_compile_option()
         self.trainer = self.instantiate_trainer()
+
+    def _apply_compile_option(self) -> None:
+        """Compiles the model if the user asked for it with ``--compile``."""
+        if not self._parser(self.subcommand)._compile_added:
+            return
+        compile_config = self._get(self.config_init, "compile")
+        if compile_config is None or compile_config is False:
+            return
+        kwargs = {} if compile_config is True else compile_config
+        # keep a `LightningModule` and not the wrapper, so that `self.model` behaves the same in hooks
+        self.model = _maybe_unwrap_optimized(torch.compile(self.model, **kwargs))
 
     def after_instantiate_classes(self) -> None:
         """Implement to run some code after instantiating the classes."""
