@@ -85,6 +85,8 @@ class TorchSyncBatchNorm(LayerSync):
             converted_module.num_batches_tracked = model.num_batches_tracked
             if hasattr(model, "qconfig"):
                 converted_module.qconfig = model.qconfig
+            # a new module defaults to training mode, keep the mode of the layer it replaces
+            converted_module.training = model.training
         for name, child in model.named_children():
             converted_module.add_module(name, self.revert(child))
         del model
