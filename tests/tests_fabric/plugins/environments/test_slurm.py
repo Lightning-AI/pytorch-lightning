@@ -152,14 +152,15 @@ def test_srun_available_and_not_used(monkeypatch):
 
 
 def test_srun_variable_validation():
-    """Test that we raise useful errors when `srun` variables are misconfigured."""
+    """`--ntasks` is valid for heterogeneous jobs that cannot use a single `--ntasks-per-node`."""
     with mock.patch.dict(os.environ, {"SLURM_NTASKS": "1"}):
         SLURMEnvironment()
-    with (
-        mock.patch.dict(os.environ, {"SLURM_NTASKS": "2"}),
-        pytest.raises(RuntimeError, match="You set `--ntasks=2` in your SLURM"),
-    ):
-        SLURMEnvironment()
+    with mock.patch.dict(os.environ, {"SLURM_NTASKS": "3", "SLURM_NNODES": "2"}):
+        env = SLURMEnvironment()
+        assert env.world_size() == 3
+        # No uniform tasks-per-node is set, so a per-node device count is not enforced.
+        env.validate_settings(num_devices=2, num_nodes=2)
+        env.validate_settings(num_devices=1, num_nodes=2)
 
 
 @mock.patch.dict(os.environ, {"SLURM_NTASKS_PER_NODE": "4", "SLURM_NNODES": "2"})
