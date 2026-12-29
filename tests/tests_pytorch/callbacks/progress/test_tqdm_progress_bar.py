@@ -338,7 +338,8 @@ def test_tqdm_progress_bar_value_on_colab(tmp_path):
 @pytest.mark.parametrize(
     ("refresh_rate", "env_value", "expected"),
     [
-        (0, 1, 1),
+        (0, 1, 0),
+        (0, 5, 0),
         (1, 0, 1),
         (1, 1, 1),
         (2, 1, 2),
@@ -349,6 +350,17 @@ def test_tqdm_progress_bar_refresh_rate_via_env_variable(refresh_rate, env_value
     with mock.patch.dict(os.environ, {"TQDM_MINITERS": str(env_value)}):
         bar = TQDMProgressBar(refresh_rate=refresh_rate)
     assert bar.refresh_rate == expected
+
+
+@pytest.mark.parametrize("env", [{"TQDM_MINITERS": "5"}, {"COLAB_GPU": "1"}])
+def test_tqdm_progress_bar_refresh_rate_zero_stays_disabled(env):
+    """Test that ``refresh_rate=0`` keeps the progress bar disabled, even if an environment variable overrides the
+    refresh rate."""
+    with mock.patch.dict(os.environ, env):
+        bar = TQDMProgressBar(refresh_rate=0)
+    assert bar.refresh_rate == 0
+    assert not bar.is_enabled
+    assert bar.is_disabled
 
 
 @pytest.mark.parametrize(
