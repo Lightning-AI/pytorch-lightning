@@ -13,10 +13,25 @@
 # limitations under the License.
 """Utilities to describe gradients."""
 
-from typing import Union
+import math
+from typing import Optional, Union
 
 import torch
 from torch.nn import Module
+
+from lightning.pytorch.utilities.exceptions import MisconfigurationException
+
+
+def _validate_gradient_clip_val(gradient_clip_val: Optional[Union[int, float]]) -> None:
+    """Validate that ``gradient_clip_val`` is ``None`` or a non-negative ``int``/``float`` (not ``bool``/``NaN``)."""
+    if gradient_clip_val is None:
+        return
+    if isinstance(gradient_clip_val, bool) or not isinstance(gradient_clip_val, (int, float)):
+        raise TypeError(f"`gradient_clip_val` should be an int or a float. Got {gradient_clip_val}.")
+    if math.isnan(gradient_clip_val) or gradient_clip_val < 0:
+        raise MisconfigurationException(
+            f"`gradient_clip_val` should be greater than or equal to 0. Got {gradient_clip_val}."
+        )
 
 
 def grad_norm(module: Module, norm_type: Union[float, int, str], group_separator: str = "/") -> dict[str, float]:

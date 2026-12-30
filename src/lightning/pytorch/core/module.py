@@ -61,6 +61,7 @@ from lightning.pytorch.trainer.connectors.logger_connector.fx_validator import _
 from lightning.pytorch.trainer.connectors.logger_connector.result import _get_default_dtype
 from lightning.pytorch.utilities import GradClipAlgorithmType
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
+from lightning.pytorch.utilities.grads import _validate_gradient_clip_val
 from lightning.pytorch.utilities.imports import _TORCHMETRICS_GREATER_EQUAL_0_9_1
 from lightning.pytorch.utilities.model_helpers import _restricted_classmethod
 from lightning.pytorch.utilities.rank_zero import WarningCache, rank_zero_deprecation, rank_zero_warn
@@ -1260,12 +1261,14 @@ class LightningModule(
 
         if gradient_clip_val is None:
             gradient_clip_val = self.trainer.gradient_clip_val or 0.0
-        elif self.trainer.gradient_clip_val is not None and self.trainer.gradient_clip_val != gradient_clip_val:
-            raise MisconfigurationException(
-                f"You have set `Trainer(gradient_clip_val={self.trainer.gradient_clip_val!r})`"
-                f" and have passed `clip_gradients(gradient_clip_val={gradient_clip_val!r})`."
-                " Please use only one of them."
-            )
+        else:
+            _validate_gradient_clip_val(gradient_clip_val)
+            if self.trainer.gradient_clip_val is not None and self.trainer.gradient_clip_val != gradient_clip_val:
+                raise MisconfigurationException(
+                    f"You have set `Trainer(gradient_clip_val={self.trainer.gradient_clip_val!r})`"
+                    f" and have passed `clip_gradients(gradient_clip_val={gradient_clip_val!r})`."
+                    " Please use only one of them."
+                )
 
         if gradient_clip_algorithm is None:
             gradient_clip_algorithm = self.trainer.gradient_clip_algorithm or "norm"
@@ -1280,9 +1283,6 @@ class LightningModule(
                     f" and have passed `clip_gradients(gradient_clip_algorithm={gradient_clip_algorithm!r})"
                     " Please use only one of them."
                 )
-
-        if not isinstance(gradient_clip_val, (int, float)):
-            raise TypeError(f"`gradient_clip_val` should be an int or a float. Got {gradient_clip_val}.")
 
         if not GradClipAlgorithmType.supported_type(gradient_clip_algorithm.lower()):
             raise MisconfigurationException(
