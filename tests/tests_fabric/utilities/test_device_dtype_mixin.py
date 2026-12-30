@@ -169,3 +169,6 @@ def test_dtype_conversions():
     module.half()
     assert module.weight.dtype is torch.float16
     assert module.dtype is torch.float16
+    module.bfloat16()
+    assert module.weight.dtype is torch.bfloat16
+    assert module.dtype is torch.bfloat16
