@@ -11,7 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import pickle
 import warnings
+from argparse import Namespace
 from datetime import timedelta
 from re import escape
 from unittest import mock
@@ -25,7 +27,7 @@ from torch.distributed.fsdp.wrap import ModuleWrapPolicy
 from torch.optim import Adam
 
 from lightning.fabric.plugins import HalfPrecision
-from lightning.fabric.plugins.environments import LightningEnvironment
+from lightning.fabric.plugins.environments import LightningEnvironment, TorchElasticEnvironment
 from lightning.fabric.strategies import FSDPStrategy
 from lightning.fabric.strategies.fsdp import (
     _FSDPBackwardSyncControl,
@@ -238,6 +240,31 @@ def test_grad_clipping_norm_error():
         match="only possible if the module.*is wrapped in `FullyShardedDataParallel`",
     ):
         strategy.clip_gradients_norm(Mock(), Mock(), Mock())
+
+
+@pytest.mark.parametrize("total_norm", [float("nan"), float("inf"), float("-inf")])
+def test_grad_clipping_norm_error_if_nonfinite(total_norm):
+    strategy = FSDPStrategy()
+    module = MagicMock(spec=FullyShardedDataParallel)
+    module.clip_grad_norm_.return_value = torch.tensor(total_norm)
+    optimizer = Mock()
+
+    with pytest.raises(RuntimeError, match="The total norm of order 2.0 for gradients.*is non-finite"):
+        strategy.clip_gradients_norm(module, optimizer, max_norm=1.0, error_if_nonfinite=True)
+
+    module.clip_grad_norm_.assert_called_once_with(max_norm=1.0, norm_type=2.0)
+
+
+def test_grad_clipping_norm_nonfinite_allowed():
+    strategy = FSDPStrategy()
+    module = MagicMock(spec=FullyShardedDataParallel)
+    module.clip_grad_norm_.return_value = torch.tensor(float("nan"))
+    optimizer = Mock()
+
+    norm = strategy.clip_gradients_norm(module, optimizer, max_norm=1.0, error_if_nonfinite=False)
+
+    assert torch.isnan(norm)
+    module.clip_grad_norm_.assert_called_once_with(max_norm=1.0, norm_type=2.0)
 
 
 def test_save_checkpoint_storage_options(tmp_path):
@@ -584,7 +611,7 @@ def test_load_raw_module_state_from_path_remote(monkeypatch):
     )
     monkeypatch.setattr(
         "lightning.fabric.strategies.model_parallel._load",
-        lambda path, map_location=None: called.update(via_load=str(path)),
+        lambda path, map_location=None, weights_only=None: called.update(via_load=str(path)),
     )
     monkeypatch.setattr(
         "lightning.fabric.strategies.model_parallel.torch.load",
@@ -597,7 +624,7 @@ def test_load_raw_module_state_from_path_remote(monkeypatch):
 
 def test_load_full_checkpoint_remote_allows_non_tensor_objects(monkeypatch):
     """Regression: remote full-checkpoints are read with `weights_only=False` so non-tensor metadata
-    (which `torch.load` rejects by default since torch 2.6) loads just like the local `_lazy_load` path."""
+    (which `torch.load` rejects by default since torch 2.6) loads just like the local path."""
     strategy = FSDPStrategy()
     monkeypatch.setattr(strategy, "broadcast", lambda x: x)
     monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
@@ -637,6 +664,98 @@ def test_load_full_checkpoint_remote_honors_explicit_weights_only(monkeypatch):
     assert captured["weights_only"] is True
 
 
+@pytest.mark.parametrize("weights_only", [None, False, True])
+def test_load_full_checkpoint_local_weights_only(tmp_path, monkeypatch, weights_only):
+    """An explicit `weights_only=True` must be honored for local full-checkpoints too, while the default still loads
+    non-tensor metadata."""
+    strategy = FSDPStrategy()
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
+    monkeypatch.setattr("lightning.fabric.strategies.model_parallel._load_raw_module_state", lambda *a, **k: None)
+
+    path = tmp_path / "full.ckpt"
+    # `argparse.Namespace` is not in torch's `weights_only` allowlist
+    torch.save({"model": nn.Linear(2, 2).state_dict(), "hparams": Namespace(lr=0.1)}, path)
+
+    with mock.patch("lightning.fabric.strategies.fsdp.torch.load", wraps=torch.load) as load_mock:
+        if weights_only:
+            with pytest.raises(pickle.UnpicklingError, match="Weights only load failed"):
+                strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=True)
+        else:
+            remainder = strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=weights_only)
+            assert remainder == {"hparams": Namespace(lr=0.1)}
+    load_mock.assert_called_once()
+    assert load_mock.call_args.kwargs["mmap"] is True
+    assert load_mock.call_args.kwargs["weights_only"] is bool(weights_only)
+
+
+def test_load_full_checkpoint_local_weights_only_loads_tensors(tmp_path, monkeypatch):
+    """With `weights_only=True`, a local full-checkpoint holding only allowlisted types still loads, and the tensors
+    returned to the caller are copied out of the memory-mapped file."""
+    strategy = FSDPStrategy()
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp._has_fsdp_modules", lambda m: True)
+    loaded = {}
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel._load_raw_module_state",
+        lambda state_dict, **kwargs: loaded.update(state_dict),
+    )
+
+    model = nn.Linear(2, 2)
+    path = tmp_path / "full.ckpt"
+    torch.save({"model": model.state_dict(), "step": 3, "scale": nn.Parameter(torch.ones(2))}, path)
+
+    mapped = {}
+    torch_load = torch.load
+
+    def load_and_record(*args, **kwargs):
+        checkpoint = torch_load(*args, **kwargs)
+        mapped.update(checkpoint)
+        return checkpoint
+
+    monkeypatch.setattr("lightning.fabric.strategies.fsdp.torch.load", load_and_record)
+    remainder = strategy.load_checkpoint(path, state={"model": nn.Linear(2, 2)}, weights_only=True)
+    assert remainder["step"] == 3
+    torch.testing.assert_close(remainder["scale"], torch.ones(2))
+    # the returned tensors are copies, so they don't keep the memory-mapped file open
+    assert remainder["scale"] is not mapped["scale"]
+    assert isinstance(remainder["scale"], nn.Parameter)
+    torch.testing.assert_close(loaded, model.state_dict())
+
+
+@pytest.mark.parametrize("path", ["full.ckpt", "memory:///x/full.ckpt"])
+@pytest.mark.parametrize("weights_only", [None, True])
+def test_load_raw_module_state_from_path_weights_only(monkeypatch, path, weights_only):
+    """`weights_only` must reach the loader when loading a full checkpoint directly into a module."""
+    from lightning.fabric.strategies.model_parallel import _load_raw_module_state_from_path
+
+    captured = {}
+    monkeypatch.setattr("lightning.fabric.strategies.model_parallel._is_full_checkpoint", lambda p: True)
+    monkeypatch.setattr("lightning.fabric.strategies.model_parallel._load_raw_module_state", lambda **kwargs: None)
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel.torch.load", lambda path, **kwargs: captured.update(kwargs)
+    )
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel._load", lambda path, **kwargs: captured.update(kwargs)
+    )
+    _load_raw_module_state_from_path(path, module=nn.Linear(2, 2), world_size=1, weights_only=weights_only)
+    assert captured["weights_only"] is weights_only
+
+
+@pytest.mark.parametrize("weights_only", [None, True])
+def test_load_checkpoint_module_state_forwards_weights_only(monkeypatch, weights_only):
+    """Loading directly into a module must forward `weights_only` to the loader."""
+    strategy = FSDPStrategy()
+    monkeypatch.setattr(strategy, "broadcast", lambda x: x)
+    captured = {}
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.model_parallel._load_raw_module_state_from_path",
+        lambda path, **kwargs: captured.update(kwargs),
+    )
+    strategy.load_checkpoint("full.ckpt", state=nn.Linear(2, 2), weights_only=weights_only)
+    assert captured["weights_only"] is weights_only
+
+
 def test_load_sharded_checkpoint_metadata_weights_only(monkeypatch):
     """The sharded-checkpoint metadata load must default to `weights_only=False` (like the full-checkpoint path) so
     non-tensor metadata loads on torch>=2.6, while still honoring an explicit user value."""
@@ -647,9 +766,12 @@ def test_load_sharded_checkpoint_metadata_weights_only(monkeypatch):
     monkeypatch.setattr(
         "lightning.fabric.strategies.fsdp._get_sharded_state_dict_context", lambda module: mock.MagicMock()
     )
-    monkeypatch.setattr("lightning.fabric.strategies.fsdp._distributed_checkpoint_load", lambda state, path: None)
 
     captured = {}
+    monkeypatch.setattr(
+        "lightning.fabric.strategies.fsdp._distributed_checkpoint_load",
+        lambda state, path, strict=True: captured.update(strict=strict),
+    )
 
     def fake_load(path, weights_only=None):
         captured["weights_only"] = weights_only
@@ -660,9 +782,11 @@ def test_load_sharded_checkpoint_metadata_weights_only(monkeypatch):
     model = nn.Linear(2, 2)
     strategy.load_checkpoint("memory:///x/sharded", state={"model": model})
     assert captured["weights_only"] is False
+    assert captured["strict"] is True
 
-    strategy.load_checkpoint("memory:///x/sharded", state={"model": model}, weights_only=True)
+    strategy.load_checkpoint("memory:///x/sharded", state={"model": model}, weights_only=True, strict=False)
     assert captured["weights_only"] is True
+    assert captured["strict"] is False
 
 
 def test_get_distributed_checkpoint_writer_missing_fsspec_module(monkeypatch):
@@ -685,3 +809,39 @@ def test_get_distributed_checkpoint_reader_missing_fsspec_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch.distributed.checkpoint._fsspec_filesystem", None)
     with pytest.raises(ImportError, match=r"Remote .fsspec. distributed checkpoints require"):
         _get_distributed_checkpoint_reader("memory:///w/ckpt")
+
+
+def test_fsdp_distributed_sampler_kwargs_uses_world_size(monkeypatch):
+    """``num_replicas`` is the actual world size, not ``num_nodes * num_processes`` (#19898)."""
+    # e.g. torchrun over two nodes holding 2 and 1 devices: `num_nodes * num_processes` would report 4 here,
+    # while the true world size is 3.
+    monkeypatch.setenv("WORLD_SIZE", "3")
+    monkeypatch.setenv("RANK", "0")
+    monkeypatch.setenv("LOCAL_RANK", "0")
+    monkeypatch.setenv("MASTER_ADDR", "127.0.0.1")
+    monkeypatch.setenv("MASTER_PORT", "12345")
+    strategy = FSDPStrategy(
+        parallel_devices=[torch.device("cpu")] * 2,
+        cluster_environment=TorchElasticEnvironment(),
+    )
+    strategy.num_nodes = 2
+
+    assert strategy.distributed_sampler_kwargs == {"num_replicas": 3, "rank": 0}
+
+
+def test_distributed_checkpoint_load_strict(tmp_path):
+    """`strict=False` must allow keys that are missing from the sharded checkpoint, `strict=True` must not."""
+    from torch.distributed.checkpoint import save
+    from torch.distributed.checkpoint.api import CheckpointException
+
+    from lightning.fabric.strategies.fsdp import _distributed_checkpoint_load
+
+    save({"model": {"weight": torch.ones(2)}}, checkpoint_id=tmp_path)
+
+    module_state = {"model": {"weight": torch.zeros(2), "extra": torch.zeros(2)}}
+    with pytest.raises(CheckpointException):
+        _distributed_checkpoint_load(module_state, tmp_path)
+
+    _distributed_checkpoint_load(module_state, tmp_path, strict=False)
+    assert torch.equal(module_state["model"]["weight"], torch.ones(2))
+    assert torch.equal(module_state["model"]["extra"], torch.zeros(2))
