@@ -38,6 +38,18 @@ def test_isolate_rng(with_torch_cuda):
     assert random.random() == generated[0]
 
 
+def test_isolate_rng_restores_state_on_exception():
+    with pytest.raises(RuntimeError, match="initialization failed"), isolate_rng(include_cuda=False):
+        torch_value = torch.rand(1)
+        python_value = random.random()
+        numpy_value = np.random.rand()
+        raise RuntimeError("initialization failed")
+
+    assert torch.equal(torch.rand(1), torch_value)
+    assert random.random() == python_value
+    assert np.random.rand() == numpy_value
+
+
 @mock.patch("torch.cuda.set_rng_state_all")
 @mock.patch("torch.cuda.get_rng_state_all")
 def test_isolate_rng_cuda(get_cuda_rng, set_cuda_rng):

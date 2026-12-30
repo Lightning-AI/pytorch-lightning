@@ -249,7 +249,7 @@ class LightningDataModule(DataHooks, HyperparametersMixin):
             hparams_file=hparams_file,
             strict=None,
             weights_only=weights_only,
-            **kwargs,
+            kwargs=kwargs,
         )
         return cast(Self, loaded)
 
