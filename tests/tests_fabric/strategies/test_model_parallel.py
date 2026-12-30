@@ -449,3 +449,41 @@ def test_load_checkpoint_module_state_forwards_weights_only(monkeypatch, weights
     )
     strategy.load_checkpoint("full.ckpt", state=nn.Linear(2, 2), weights_only=weights_only)
     assert captured["weights_only"] is weights_only
+
+
+@RunIf(min_torch="2.4")
+@pytest.mark.parametrize(("momentum", "full_state_dict"), [(0.0, False), (0.9, True)])
+def test_load_full_checkpoint_stateless_optimizer(monkeypatch, tmp_path, momentum, full_state_dict):
+    """Test that a full checkpoint loads when its optimizer has no state, as for SGD without momentum.
+
+    Its state has no tensors, which torch requires in order to distribute a full state dict, so it is loaded as it is.
+
+    """
+    from lightning.fabric.strategies import model_parallel as mp
+
+    model = nn.Linear(2, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1, momentum=momentum)
+    model(torch.rand(1, 2)).sum().backward()
+    optimizer.step()
+    # the state of a regular optimizer, with the parameters referred to by index
+    optimizer_state = optimizer.state_dict()
+    assert bool(optimizer_state["state"]) is full_state_dict
+    path = tmp_path / "full.ckpt"
+    torch.save({"model": model.state_dict(), "optimizer": optimizer_state}, path)
+
+    captured = {}
+    monkeypatch.setattr(mp, "_has_dtensor_modules", lambda module: isinstance(module, nn.Module))
+    monkeypatch.setattr(mp, "_load_raw_module_state", Mock())
+    monkeypatch.setattr(
+        "torch.distributed.checkpoint.state_dict.set_optimizer_state_dict",
+        lambda module, optimizer, optim_state_dict, options: captured.update(state=optim_state_dict, options=options),
+    )
+    mp._load_checkpoint(path=path, state={"model": model, "optimizer": optimizer})
+
+    assert captured["options"].full_state_dict is full_state_dict
+    assert captured["state"]["param_groups"][0]["lr"] == 0.1
+    if full_state_dict:
+        # the parameters are referred to by name
+        assert sorted(captured["state"]["state"]) == ["bias", "weight"]
+    else:
+        assert captured["state"]["state"] == {}

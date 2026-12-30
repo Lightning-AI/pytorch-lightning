@@ -130,7 +130,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed the first epoch of a resumed run drawing its indices with sampler epoch 0 instead of the restored epoch when the `DataLoader` uses worker processes, by setting the sampler epoch before the training iterator is created ([#21979](https://github.com/Lightning-AI/pytorch-lightning/pull/21979))
 
-- Fixed `FSDPStrategy` failing to load a full checkpoint saved with SGD without momentum ([#22443](https://github.com/Lightning-AI/pytorch-lightning/pull/22443))
+- Fixed `FSDPStrategy` and `ModelParallelStrategy` failing to resume from a full checkpoint when the optimizer has no state, such as SGD without momentum ([#22443](https://github.com/Lightning-AI/pytorch-lightning/pull/22443))
 
 ---
 

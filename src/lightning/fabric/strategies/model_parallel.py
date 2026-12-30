@@ -504,7 +504,9 @@ def _load_checkpoint(
                 module,
                 optimizer,
                 optim_state_dict=optimizer_state,
-                options=state_dict_options,
+                # a stateless optimizer, such as SGD without momentum, has no tensors to distribute, which torch
+                # requires for a full state dict. Its hyperparameters are loaded on every rank as they are.
+                options=(state_dict_options if optimizer_state["state"] else StateDictOptions(strict=strict)),
             )
 
         requested_metadata_keys = state.keys() - modules.keys() - optimizers.keys()
