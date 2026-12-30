@@ -175,7 +175,7 @@ class StochasticWeightAveraging(Callback):
         self._model_contains_batch_norm = self.pl_module_contains_batch_norm(pl_module)
 
         self._max_epochs = trainer.max_epochs
-        if self._model_contains_batch_norm and trainer.max_epochs != -1:
+        if self._model_contains_batch_norm and trainer.max_epochs != -1 and self.swa_start <= self.swa_end:
             # virtually increase max_epochs to perform batch norm update on latest epoch.
             assert trainer.fit_loop.max_epochs is not None
             trainer.fit_loop.max_epochs += 1
@@ -281,10 +281,13 @@ class StochasticWeightAveraging(Callback):
             assert trainer.fit_loop.max_epochs is not None
             trainer.fit_loop.max_epochs -= 1
             self.reset_momenta()
-        elif trainer.current_epoch - 1 == self.swa_end or self._max_epochs == -1:
-            # Last SWA epoch or infinite training. Transfer weights from average model to pl_module
-            if self._average_model is not None:
-                self.transfer_weights(self._average_model, pl_module)
+        elif (
+            (trainer.current_epoch - 1 == self.swa_end or self._max_epochs == -1)
+            and self._latest_update_epoch >= 0
+            and self._average_model is not None
+        ):
+            # Until the first SWA update, the average model is just a copy of the initial weights.
+            self.transfer_weights(self._average_model, pl_module)
 
     @staticmethod
     def transfer_weights(src_pl_module: "pl.LightningModule", dst_pl_module: "pl.LightningModule") -> None:
