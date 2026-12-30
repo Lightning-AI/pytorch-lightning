@@ -274,13 +274,13 @@ trainer = Trainer(precision=16)
   <summary>Experiment managers</summary>
 
 ```python
-from lightning import loggers
+from lightning.pytorch import loggers
 
 # litlogger
-trainer = Trainer(logger=LitLogger())
+trainer = Trainer(logger=loggers.LitLogger())
 
 # tensorboard
-trainer = Trainer(logger=TensorBoardLogger("logs/"))
+trainer = Trainer(logger=loggers.TensorBoardLogger("logs/"))
 
 # weights and biases
 trainer = Trainer(logger=loggers.WandbLogger())

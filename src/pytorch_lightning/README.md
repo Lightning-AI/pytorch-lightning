@@ -237,7 +237,7 @@ trainer = Trainer(precision=16)
 from pytorch_lightning import loggers
 
 # tensorboard
-trainer = Trainer(logger=TensorBoardLogger("logs/"))
+trainer = Trainer(logger=loggers.TensorBoardLogger("logs/"))
 
 # weights and biases
 trainer = Trainer(logger=loggers.WandbLogger())

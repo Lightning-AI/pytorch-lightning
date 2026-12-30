@@ -23,14 +23,24 @@ Additionally, you can pass your custom registered training strategies to the ``s
 
 .. code-block:: python
 
-    from lightning.pytorch.strategies import DDPStrategy, StrategyRegistry, CheckpointIO
+    from pathlib import Path
+    from typing import Any
+
+    from lightning.pytorch import Trainer
+    from lightning.pytorch.plugins.io import CheckpointIO
+    from lightning.pytorch.strategies import DDPStrategy, StrategyRegistry
 
 
     class CustomCheckpointIO(CheckpointIO):
-        def save_checkpoint(self, checkpoint: Dict[str, Any], path: Union[str, Path]) -> None:
+        def save_checkpoint(self, checkpoint: dict[str, Any], path: str | Path, storage_options: Any = None) -> None:
             ...
 
-        def load_checkpoint(self, path: Union[str, Path]) -> Dict[str, Any]:
+        def load_checkpoint(
+            self, path: str | Path, map_location: Any = None, weights_only: bool | None = None
+        ) -> dict[str, Any]:
+            ...
+
+        def remove_checkpoint(self, path: str | Path) -> None:
             ...
 
 
