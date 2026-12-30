@@ -452,38 +452,36 @@ def test_load_checkpoint_module_state_forwards_weights_only(monkeypatch, weights
 
 
 @RunIf(min_torch="2.4")
-@pytest.mark.parametrize(("momentum", "full_state_dict"), [(0.0, False), (0.9, True)])
-def test_load_full_checkpoint_stateless_optimizer(monkeypatch, tmp_path, momentum, full_state_dict):
-    """Test that a full checkpoint loads when its optimizer has no state, as for SGD without momentum.
+@pytest.mark.parametrize("momentum", [0.0, 0.9])
+def test_load_full_checkpoint_stateless_optimizer(tmp_path, momentum):
+    """Test that a full checkpoint loads when its optimizer has no state, as for SGD without momentum."""
+    from lightning.fabric import Fabric
 
-    Its state has no tensors, which torch requires in order to distribute a full state dict, so it is loaded as it is.
+    def parallelize(module, device_mesh):
+        from torch.distributed.fsdp import fully_shard
 
-    """
-    from lightning.fabric.strategies import model_parallel as mp
+        fully_shard(module, mesh=device_mesh["data_parallel"])
+        return module
 
-    model = nn.Linear(2, 2)
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.1, momentum=momentum)
-    model(torch.rand(1, 2)).sum().backward()
-    optimizer.step()
-    # the state of a regular optimizer, with the parameters referred to by index
-    optimizer_state = optimizer.state_dict()
-    assert bool(optimizer_state["state"]) is full_state_dict
+    def train_one_step(lr):
+        strategy = ModelParallelStrategy(parallelize, save_distributed_checkpoint=False)
+        fabric = Fabric(accelerator="cpu", devices=1, strategy=strategy)
+        fabric.launch()
+        model = fabric.setup(nn.Linear(2, 2))
+        optimizer = fabric.setup_optimizers(torch.optim.SGD(model.parameters(), lr=lr, momentum=momentum))
+        model(torch.rand(1, 2)).sum().backward()
+        optimizer.step()
+        return fabric, model, optimizer
+
+    fabric, model, optimizer = train_one_step(lr=0.1)
     path = tmp_path / "full.ckpt"
-    torch.save({"model": model.state_dict(), "optimizer": optimizer_state}, path)
+    fabric.save(path, {"model": model, "optimizer": optimizer})
+    saved_weights = torch.cat([p.full_tensor().view(-1) for p in model.parameters()])
+    assert bool(optimizer.state_dict()["state"]) is (momentum > 0)
 
-    captured = {}
-    monkeypatch.setattr(mp, "_has_dtensor_modules", lambda module: isinstance(module, nn.Module))
-    monkeypatch.setattr(mp, "_load_raw_module_state", Mock())
-    monkeypatch.setattr(
-        "torch.distributed.checkpoint.state_dict.set_optimizer_state_dict",
-        lambda module, optimizer, optim_state_dict, options: captured.update(state=optim_state_dict, options=options),
-    )
-    mp._load_checkpoint(path=path, state={"model": model, "optimizer": optimizer})
+    fabric, model, optimizer = train_one_step(lr=0.5)
+    fabric.load(path, {"model": model, "optimizer": optimizer})
 
-    assert captured["options"].full_state_dict is full_state_dict
-    assert captured["state"]["param_groups"][0]["lr"] == 0.1
-    if full_state_dict:
-        # the parameters are referred to by name
-        assert sorted(captured["state"]["state"]) == ["bias", "weight"]
-    else:
-        assert captured["state"]["state"] == {}
+    assert optimizer.param_groups[0]["lr"] == 0.1
+    assert bool(optimizer.state_dict()["state"]) is (momentum > 0)
+    assert torch.equal(saved_weights, torch.cat([p.full_tensor().view(-1) for p in model.parameters()]))
