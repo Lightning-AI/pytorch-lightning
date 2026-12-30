@@ -88,7 +88,7 @@ def _named_temporary_file(directory: Optional[str] = None) -> str:
 def _set_manifest_path(manifest_dir: str, aggregate: bool = False, mapping: Mapping = _PACKAGE_MAPPING) -> Generator:
     if aggregate:
         # aggregate all MANIFEST.in contents into a single temporary file
-        manifest_path = _named_temporary_file(manifest_dir)
+        manifest_path = _named_temporary_file(_PATH_ROOT)
         lines = []
         # load manifest and aggregated all manifests
         for pkg in mapping.values():
@@ -102,6 +102,8 @@ def _set_manifest_path(manifest_dir: str, aggregate: bool = False, mapping: Mapp
                 continue  # avoid `lightning` -> `lightning/lightning`
             lines = [ln.replace(old, f"lightning/{new}") for ln in lines]
         lines = sorted(set(filter(lambda ln: not ln.strip().startswith("#"), lines)))
+        # setuptools adds manifest_maker.template to SOURCES.txt by default
+        lines.append(f"exclude {os.path.basename(manifest_path)}\n")
         logging.debug(f"aggregated manifest consists of: {lines}")
         with open(manifest_path, mode="w") as fp:
             fp.writelines(lines)
@@ -113,11 +115,13 @@ def _set_manifest_path(manifest_dir: str, aggregate: bool = False, mapping: Mapp
     # Use lazy logging formatting
     logging.info("Set manifest path to %s", manifest_path)
     setuptools.command.egg_info.manifest_maker.template = manifest_path
-    yield
-    # cleanup
-    setuptools.command.egg_info.manifest_maker.template = "MANIFEST.in"
-    if aggregate:
-        os.remove(manifest_path)
+    try:
+        yield
+    finally:
+        # cleanup
+        setuptools.command.egg_info.manifest_maker.template = "MANIFEST.in"
+        if aggregate:
+            os.remove(manifest_path)
 
 
 if __name__ == "__main__":
