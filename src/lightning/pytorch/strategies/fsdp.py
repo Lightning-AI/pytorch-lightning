@@ -55,7 +55,7 @@ from lightning.fabric.strategies.fsdp import (
     _setup_activation_checkpointing,
     _warn_if_shared_params_across_fsdp_units,
 )
-from lightning.fabric.strategies.model_parallel import _load_raw_module_state
+from lightning.fabric.strategies.model_parallel import _load_raw_module_state, _rekey_optimizer_state_if_needed
 from lightning.fabric.utilities.cloud_io import (
     _atomic_save,
     _checkpoint_join,
@@ -671,7 +671,6 @@ class FSDPStrategy(ParallelStrategy):
                 checkpoint = apply_to_collection(checkpoint, Tensor, deepcopy)
 
             from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
-            from torch.distributed.fsdp import OptimStateKeyType
 
             optimizer_states = checkpoint.get("optimizer_states")
             if optimizer_states is None or self.lightning_module.trainer.state.fn != TrainerFn.FITTING:
@@ -687,10 +686,7 @@ class FSDPStrategy(ParallelStrategy):
             # rank0_only should be false because we need to load the optimizer state on all ranks
             with _get_full_state_dict_context(self.model, world_size=self.world_size, rank0_only=False):
                 for optimizer, opt_state in zip(self.optimizers, optimizer_states):
-                    if isinstance(list(opt_state["state"].keys())[0], int):
-                        # Handling the case where the optimizer state is saved from a normal optimizer
-                        opt_state = FSDP.rekey_optim_state_dict(opt_state, OptimStateKeyType.PARAM_NAME, self.model)
-
+                    opt_state = _rekey_optimizer_state_if_needed(opt_state, self.model)
                     opt_state = FSDP.optim_state_dict_to_load(
                         optim_state_dict=opt_state,
                         model=self.model,

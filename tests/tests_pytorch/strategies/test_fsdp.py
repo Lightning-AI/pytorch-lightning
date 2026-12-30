@@ -1148,3 +1148,28 @@ def test_fsdp_distributed_sampler_kwargs_uses_world_size(monkeypatch):
     strategy.num_nodes = 2
 
     assert strategy.distributed_sampler_kwargs == {"num_replicas": 3, "rank": 0}
+
+
+@pytest.mark.filterwarnings("ignore::FutureWarning")
+@pytest.mark.parametrize("from_fsdp", [True, False])
+def test_load_full_checkpoint_stateless_sgd(tmp_path, single_process_pg, from_fsdp):
+    """SGD without momentum still needs its parameter groups restored."""
+    model = BoringModel()
+    trainer = Trainer(accelerator="cpu", logger=False)
+    trainer.state.fn = TrainerFn.FITTING
+    model.trainer = trainer
+    strategy = FSDPStrategy(parallel_devices=[torch.device("cpu")])
+    strategy.connect(model)
+    strategy.model = FullyShardedDataParallel(model, device_id=torch.device("cpu"), use_orig_params=True)
+    optimizer = torch.optim.SGD(strategy.model.parameters(), lr=0.1)
+    strategy.model(torch.ones(2, 32)).sum().backward()
+    optimizer.step()
+
+    state = strategy.optimizer_state(optimizer) if from_fsdp else optimizer.state_dict()
+    assert state["state"] == {}
+    path = tmp_path / "sgd.ckpt"
+    strategy.save_checkpoint({"state_dict": strategy.model.state_dict(), "optimizer_states": [state]}, path)
+    strategy.optimizers = [torch.optim.SGD(strategy.model.parameters(), lr=0.5)]
+    strategy.load_checkpoint(path)
+    assert strategy.optimizers[0].param_groups[0]["lr"] == 0.1
+    assert not strategy.optimizers[0].state

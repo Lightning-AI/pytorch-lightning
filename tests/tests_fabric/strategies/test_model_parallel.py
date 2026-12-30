@@ -449,3 +449,39 @@ def test_load_checkpoint_module_state_forwards_weights_only(monkeypatch, weights
     )
     strategy.load_checkpoint("full.ckpt", state=nn.Linear(2, 2), weights_only=weights_only)
     assert captured["weights_only"] is weights_only
+
+
+@RunIf(min_torch="2.9")  # `fully_shard` on CPU fails inside older torch versions
+@pytest.mark.parametrize("momentum", [0.0, 0.9])
+def test_load_full_checkpoint_stateless_optimizer(tmp_path, momentum):
+    """Test that a full checkpoint loads when its optimizer has no state, as for SGD without momentum."""
+    from lightning.fabric import Fabric
+
+    def parallelize(module, device_mesh):
+        from torch.distributed.fsdp import fully_shard
+
+        fully_shard(module, mesh=device_mesh["data_parallel"])
+        return module
+
+    def train_one_step(lr):
+        strategy = ModelParallelStrategy(parallelize, save_distributed_checkpoint=False)
+        fabric = Fabric(accelerator="cpu", devices=1, strategy=strategy)
+        fabric.launch()
+        model = fabric.setup(nn.Linear(2, 2))
+        optimizer = fabric.setup_optimizers(torch.optim.SGD(model.parameters(), lr=lr, momentum=momentum))
+        model(torch.rand(1, 2)).sum().backward()
+        optimizer.step()
+        return fabric, model, optimizer
+
+    fabric, model, optimizer = train_one_step(lr=0.1)
+    path = tmp_path / "full.ckpt"
+    fabric.save(path, {"model": model, "optimizer": optimizer})
+    saved_weights = torch.cat([p.full_tensor().view(-1) for p in model.parameters()])
+    assert bool(optimizer.state_dict()["state"]) is (momentum > 0)
+
+    fabric, model, optimizer = train_one_step(lr=0.5)
+    fabric.load(path, {"model": model, "optimizer": optimizer})
+
+    assert optimizer.param_groups[0]["lr"] == 0.1
+    assert bool(optimizer.state_dict()["state"]) is (momentum > 0)
+    assert torch.equal(saved_weights, torch.cat([p.full_tensor().view(-1) for p in model.parameters()]))

@@ -66,6 +66,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 
 - Fixed the `scheduler` type hint on `Fabric.setup` and `Strategy.setup_module_and_optimizers` to use the public `LRScheduler` instead of the private `_LRScheduler` ([#21934](https://github.com/Lightning-AI/pytorch-lightning/pull/21934))
 
+- Fixed `FSDPStrategy` and `ModelParallelStrategy` failing to load a full checkpoint when the optimizer has no state, such as SGD without momentum ([#22443](https://github.com/Lightning-AI/pytorch-lightning/pull/22443))
+
 ---
 
 ## [2.6.5] - 2026-05-27
