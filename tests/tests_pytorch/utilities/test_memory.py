@@ -53,4 +53,3 @@ def test_is_oom_error_non_string_runtime_error_arg(exception):
     assert not is_cudnn_snafu(exception)
     assert not is_out_of_cpu_memory(exception)
     assert not is_oom_error(exception)
-
