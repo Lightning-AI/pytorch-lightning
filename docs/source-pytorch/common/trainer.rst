@@ -134,9 +134,10 @@ or after it has already been trained.
 
 .. note::
 
-    Passing ``ckpt_path`` to ``validate()`` also restores the state of matching callbacks.
+    Passing ``ckpt_path`` to ``validate()``, ``test()`` or ``predict()`` also restores the state of matching callbacks.
     For example, a later ``fit()`` on the same Trainer can inherit the checkpoint's
-    ``EarlyStopping`` patience and best score even if you don't pass a checkpoint to ``fit()``.
+    ``EarlyStopping`` patience and best score, or the checkpoints tracked by ``ModelCheckpoint``,
+    even if you don't pass a checkpoint to ``fit()``.
 
     To evaluate saved weights before starting a new run with fresh callbacks,
     load the model first and pass it to a new Trainer without ``ckpt_path``:
