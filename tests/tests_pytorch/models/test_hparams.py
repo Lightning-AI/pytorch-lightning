@@ -661,6 +661,15 @@ def test_save_hparams_to_yaml(tmp_path):
         _compare_params(load_hparams_from_yaml(path_yaml), hparams)
 
 
+@pytest.mark.parametrize("use_omegaconf", [True, False])
+@pytest.mark.parametrize("content", ["", "# no hyperparameters\n"])
+def test_load_hparams_from_empty_yaml(tmp_path, content, use_omegaconf):
+    """Test that a yaml file without any content gives no hyperparameters instead of `None`."""
+    path_yaml = tmp_path / "hparams.yaml"
+    path_yaml.write_text(content)
+    assert load_hparams_from_yaml(path_yaml, use_omegaconf=use_omegaconf) == {}
+
+
 def test_save_hparams_to_yaml_warning(tmp_path):
     """Test that we warn about unserializable parameters that need to be dropped."""
     path_yaml = tmp_path / "hparams.yaml"

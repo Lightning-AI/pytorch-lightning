@@ -340,6 +340,10 @@ def load_hparams_from_yaml(config_yaml: _PATH, use_omegaconf: bool = True) -> di
     with fs.open(config_yaml, "r") as fp:
         hparams = yaml.full_load(fp)
 
+    # an empty file, or one with only comments, is parsed as `None`
+    if hparams is None:
+        hparams = {}
+
     if _OMEGACONF_AVAILABLE and use_omegaconf:
         from omegaconf import OmegaConf
         from omegaconf.errors import UnsupportedValueType, ValidationError
