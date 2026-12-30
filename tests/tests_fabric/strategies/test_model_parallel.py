@@ -451,7 +451,7 @@ def test_load_checkpoint_module_state_forwards_weights_only(monkeypatch, weights
     assert captured["weights_only"] is weights_only
 
 
-@RunIf(min_torch="2.4")
+@RunIf(min_torch="2.9")  # `fully_shard` on CPU fails inside older torch versions
 @pytest.mark.parametrize("momentum", [0.0, 0.9])
 def test_load_full_checkpoint_stateless_optimizer(tmp_path, momentum):
     """Test that a full checkpoint loads when its optimizer has no state, as for SGD without momentum."""
