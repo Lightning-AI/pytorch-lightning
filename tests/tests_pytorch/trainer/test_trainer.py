@@ -1102,9 +1102,22 @@ def test_gradient_clipping_by_value(tmp_path, precision):
     assert model.assertion_called
 
 
-def test_invalid_gradient_clip_value(tmp_path):
+@pytest.mark.parametrize("gradient_clip_val", [(1, 2), True, False, "1.0"])
+def test_invalid_gradient_clip_value_type(tmp_path, gradient_clip_val):
     with pytest.raises(TypeError, match="`gradient_clip_val` should be an int or a float"):
-        Trainer(default_root_dir=tmp_path, gradient_clip_val=(1, 2))
+        Trainer(default_root_dir=tmp_path, gradient_clip_val=gradient_clip_val)
+
+
+@pytest.mark.parametrize("gradient_clip_val", [-1, -0.5, float("-inf"), float("nan")])
+def test_invalid_gradient_clip_value_range(tmp_path, gradient_clip_val):
+    with pytest.raises(MisconfigurationException, match="`gradient_clip_val` should be greater than or equal to 0"):
+        Trainer(default_root_dir=tmp_path, gradient_clip_val=gradient_clip_val)
+
+
+@pytest.mark.parametrize("gradient_clip_val", [None, 0, 0.0, 0.5, float("inf")])
+def test_valid_gradient_clip_value(tmp_path, gradient_clip_val):
+    trainer = Trainer(default_root_dir=tmp_path, gradient_clip_val=gradient_clip_val)
+    assert trainer.gradient_clip_val == gradient_clip_val
 
 
 def test_invalid_gradient_clip_algo(tmp_path):

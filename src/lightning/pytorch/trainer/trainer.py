@@ -70,6 +70,7 @@ from lightning.pytorch.utilities import GradClipAlgorithmType, parsing
 from lightning.pytorch.utilities.argparse import _defaults_from_env_vars
 from lightning.pytorch.utilities.compile import _maybe_unwrap_optimized, _verify_strategy_supports_compile
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
+from lightning.pytorch.utilities.grads import _validate_gradient_clip_val
 from lightning.pytorch.utilities.model_helpers import is_overridden
 from lightning.pytorch.utilities.model_registry import _is_registry, download_model_from_registry
 from lightning.pytorch.utilities.rank_zero import rank_zero_info, rank_zero_warn
@@ -322,7 +323,7 @@ class Trainer:
                 If ``gradient_clip_val`` is not an int or float.
 
             MisconfigurationException:
-                If ``gradient_clip_algorithm`` is invalid.
+                If ``gradient_clip_val`` is negative or NaN, or if ``gradient_clip_algorithm`` is invalid.
 
         """
         super().__init__()
@@ -473,8 +474,7 @@ class Trainer:
         )
 
         # gradient clipping
-        if gradient_clip_val is not None and not isinstance(gradient_clip_val, (int, float)):
-            raise TypeError(f"`gradient_clip_val` should be an int or a float. Got {gradient_clip_val}.")
+        _validate_gradient_clip_val(gradient_clip_val)
 
         if gradient_clip_algorithm is not None and not GradClipAlgorithmType.supported_type(
             gradient_clip_algorithm.lower()

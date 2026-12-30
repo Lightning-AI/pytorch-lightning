@@ -448,6 +448,34 @@ def test_lightning_module_configure_gradient_clipping_different_argument_values(
         trainer.fit(model)
 
 
+@pytest.mark.parametrize("trainer_clip_val", [None, 0.5])
+@pytest.mark.parametrize(
+    ("clip_val", "expected_exc", "match"),
+    [
+        (True, TypeError, "`gradient_clip_val` should be an int or a float"),
+        (-1.0, MisconfigurationException, "`gradient_clip_val` should be greater than or equal to 0"),
+        (float("nan"), MisconfigurationException, "`gradient_clip_val` should be greater than or equal to 0"),
+    ],
+)
+def test_lightning_module_clip_gradients_invalid_value(tmp_path, trainer_clip_val, clip_val, expected_exc, match):
+    """Test that invalid `gradient_clip_val` passed directly to `clip_gradients` is rejected clearly."""
+
+    class TestModel(BoringModel):
+        def configure_gradient_clipping(self, optimizer, gradient_clip_val, gradient_clip_algorithm):
+            self.clip_gradients(optimizer, gradient_clip_val=clip_val)
+
+    model = TestModel()
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=1,
+        limit_train_batches=1,
+        limit_val_batches=0,
+        gradient_clip_val=trainer_clip_val,
+    )
+    with pytest.raises(expected_exc, match=match):
+        trainer.fit(model)
+
+
 def test_proper_refcount():
     torch_module = nn.Module()
     lightning_module = LightningModule()
