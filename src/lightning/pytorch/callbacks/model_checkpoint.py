@@ -538,7 +538,9 @@ class ModelCheckpoint(Checkpoint):
         filepath = self.format_checkpoint_name(monitor_candidates)
         if self._enable_version_counter and trainer.is_global_zero:
             version_cnt = self.STARTING_VERSION
-            while self._fs.exists(filepath):
+            # With an async checkpoint IO, a tracked checkpoint may be queued but not written yet
+            tracked = {self.best_model_path, *self.best_k_models}
+            while filepath in tracked or self._fs.exists(filepath):
                 filepath = self.format_checkpoint_name(monitor_candidates, ver=version_cnt)
                 version_cnt += 1
         self._save_checkpoint(trainer, filepath)
