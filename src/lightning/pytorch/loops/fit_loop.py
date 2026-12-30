@@ -504,6 +504,8 @@ class _FitLoop(_Loop):
         call._call_lightning_module_hook(trainer, "on_train_epoch_end")
 
         # Step after the module logs its epoch metrics but before monitoring callbacks save the training state.
+        # While restarting, the schedulers are not stepped: metric-based schedulers require access to metrics, and
+        # those are not currently saved in the checkpoint.
         if not self.restarting and self.epoch_loop._num_ready_batches_reached():
             self.epoch_loop.update_lr_schedulers("epoch", update_plateau_schedulers=True)
 
