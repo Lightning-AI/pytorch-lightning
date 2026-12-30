@@ -32,10 +32,12 @@ Additionally, you can pass your custom registered training strategies to the ``s
 
 
     class CustomCheckpointIO(CheckpointIO):
-        def save_checkpoint(self, checkpoint: dict[str, Any], path: str | Path) -> None:
+        def save_checkpoint(self, checkpoint: dict[str, Any], path: str | Path, storage_options: Any = None) -> None:
             ...
 
-        def load_checkpoint(self, path: str | Path) -> dict[str, Any]:
+        def load_checkpoint(
+            self, path: str | Path, map_location: Any = None, weights_only: bool | None = None
+        ) -> dict[str, Any]:
             ...
 
         def remove_checkpoint(self, path: str | Path) -> None:
