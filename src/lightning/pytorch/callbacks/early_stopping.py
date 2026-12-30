@@ -141,6 +141,7 @@ class EarlyStopping(Callback):
         self.stopping_reason_message: Optional[str] = None
         self._check_on_train_epoch_end = check_on_train_epoch_end
         self.log_rank_zero_only = log_rank_zero_only
+        self._pending_metric: Optional[Tensor] = None
 
         if self.mode not in self.mode_dict:
             raise MisconfigurationException(f"`mode` can be {', '.join(self.mode_dict.keys())}, got {self.mode}")
@@ -192,6 +193,7 @@ class EarlyStopping(Callback):
     @override
     def state_dict(self) -> dict[str, Any]:
         return {
+            "pending_metric": self._pending_metric,
             "wait_count": self.wait_count,
             "stopped_epoch": self.stopped_epoch,
             "best_score": self.best_score,
@@ -202,6 +204,7 @@ class EarlyStopping(Callback):
 
     @override
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        self._pending_metric = state_dict.get("pending_metric")
         self.wait_count = state_dict["wait_count"]
         self.stopped_epoch = state_dict["stopped_epoch"]
         self.best_score = state_dict["best_score"]
@@ -220,16 +223,24 @@ class EarlyStopping(Callback):
         if not self._check_on_train_epoch_end or self._should_skip_check(trainer):
             return
         self._run_early_stopping_check(trainer)
+        self._pending_metric = None
 
     @override
     def on_validation_end(self, trainer: "pl.Trainer", pl_module: "pl.LightningModule") -> None:
-        if self._check_on_train_epoch_end or self._should_skip_check(trainer):
+        if self._should_skip_check(trainer):
+            return
+        if self._check_on_train_epoch_end:
+            # A validation-end checkpoint can precede the train epoch end check.
+            # The trainer's callback metrics are not restored on resume.
+            self._pending_metric = trainer.callback_metrics.get(self.monitor) if trainer.is_last_batch else None
             return
         self._run_early_stopping_check(trainer)
 
     def _run_early_stopping_check(self, trainer: "pl.Trainer") -> None:
         """Checks whether the early stopping condition is met and if so tells the trainer to stop the training."""
         logs = trainer.callback_metrics
+        if self.monitor not in logs and self._pending_metric is not None:
+            logs = {self.monitor: self._pending_metric}
 
         if trainer.fast_dev_run or not self._validate_condition_metric(  # disable early_stopping with fast_dev_run
             logs

@@ -42,6 +42,38 @@ def test_early_stopping_state_key():
     assert early_stopping.state_key == "EarlyStopping{'monitor': 'val_loss', 'mode': 'min'}"
 
 
+def test_resume_early_stopping_from_validation_end(tmp_path):
+    """A checkpoint saved after validation precedes the pending train epoch end check."""
+
+    class Model(BoringModel):
+        def validation_step(self, batch, batch_idx):
+            self.log("val_loss", 1.0)
+
+    def fit(max_epochs, ckpt_path=None):
+        checkpoint = ModelCheckpoint(dirpath=tmp_path, save_on_train_epoch_end=False)
+        stopping = EarlyStopping("val_loss", patience=1)
+        trainer = Trainer(
+            accelerator="cpu",
+            max_epochs=max_epochs,
+            limit_train_batches=2,
+            limit_val_batches=1,
+            callbacks=[stopping, checkpoint],
+            default_root_dir=tmp_path,
+            logger=False,
+            enable_progress_bar=False,
+        )
+        trainer.fit(Model(), ckpt_path=ckpt_path)
+        return checkpoint.best_model_path, stopping, trainer.global_step
+
+    path, _, _ = fit(1)
+    _, stopping, steps = fit(3, path)
+    assert stopping.best_score == 1.0
+    assert stopping.wait_count == 1
+    assert stopping.stopped_epoch == 1
+    assert steps == 4
+    assert stopping.state_dict()["pending_metric"] is None
+
+
 class EarlyStoppingTestRestore(EarlyStopping):
     # this class has to be defined outside the test function, otherwise we get pickle error
     def __init__(self, expected_state, *args, **kwargs):
