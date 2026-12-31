@@ -338,8 +338,17 @@ class TensorBoardLogger(Logger):
     @staticmethod
     def _sanitize_params(params: dict[str, Any]) -> dict[str, Any]:
         params = _utils_sanitize_params(params)
-        # logging of arrays with dimension > 1 is not supported, sanitize as string
-        return {k: str(v) if hasattr(v, "ndim") and v.ndim > 1 else v for k, v in params.items()}
+        # 0-dimensional tensors are logged as Python scalars, arrays with dimension > 1 are not supported and are
+        # sanitized as string
+        sanitized = {}
+        for k, v in params.items():
+            ndim = getattr(v, "ndim", None)
+            if ndim == 0:
+                v = v.item()
+            elif ndim is not None and ndim > 1:
+                v = str(v)
+            sanitized[k] = v
+        return sanitized
 
     def __getstate__(self) -> dict[str, Any]:
         state = self.__dict__.copy()
