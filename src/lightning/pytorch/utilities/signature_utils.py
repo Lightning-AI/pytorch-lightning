@@ -12,7 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import inspect
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
+from weakref import WeakKeyDictionary
+
+# The keys are weak so that functions which get redefined, for example in a notebook, are not kept alive
+_ARGSPEC_CACHE: WeakKeyDictionary[Callable, inspect.FullArgSpec] = WeakKeyDictionary()
+
+
+def _getfullargspec(fx: Callable) -> inspect.FullArgSpec:
+    # performance: this gets called for every batch and every `self.log`, and inspecting the signature is slow
+    function: Any = getattr(fx, "__func__", fx)  # accessing a method creates a new object each time
+    if not inspect.isfunction(function):
+        return inspect.getfullargspec(fx)
+    argspec = _ARGSPEC_CACHE.get(function)
+    if argspec is None:
+        argspec = _ARGSPEC_CACHE[function] = inspect.getfullargspec(function)
+    return argspec
 
 
 def is_param_in_hook_signature(
@@ -28,7 +43,7 @@ def is_param_in_hook_signature(
     if hasattr(hook_fx, "__wrapped__"):
         # in case the hook has a decorator
         hook_fx = hook_fx.__wrapped__
-    parameters = inspect.getfullargspec(hook_fx)
+    parameters = _getfullargspec(hook_fx)
     args = parameters.args[1:]  # ignore `self`
     return (
         param in args
