@@ -82,7 +82,7 @@ The below table lists all relevant strategies available in Lightning with their 
      - :class:`~lightning.pytorch.strategies.XLAStrategy`
      - Strategy for training on multiple TPU devices using the :func:`torch_xla.distributed.xla_multiprocessing.spawn` method. :doc:`Learn more. <../accelerators/tpu>`
    * - single_xla
-     - :class:`~lightning.pytorch.strategies.SingleXLAStrategy`
+     - :class:`~lightning.pytorch.strategies.SingleDeviceXLAStrategy`
      - Strategy for training on a single XLA device, like TPUs. :doc:`Learn more. <../accelerators/tpu>`
 
 ----
