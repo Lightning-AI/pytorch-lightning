@@ -16,6 +16,8 @@ from unittest.mock import call
 
 import pytest
 import torch
+from torch import optim
+
 from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import ModelCheckpoint
 from lightning.pytorch.core.optimizer import (
@@ -26,8 +28,6 @@ from lightning.pytorch.core.optimizer import (
 from lightning.pytorch.demos.boring_classes import BoringDataModule, BoringModel
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.types import LRSchedulerConfig
-from torch import optim
-
 from tests_pytorch.helpers.runif import RunIf
 
 
@@ -472,6 +472,31 @@ def test_lr_scheduler_epoch_step_frequency(mocked_sched, check_val_every_n_epoch
     assert mocked_sched.call_count == expected_steps
 
 
+def test_lr_scheduler_step_frequency_across_epochs(tmp_path):
+    class TestModel(BoringModel):
+        def configure_optimizers(self):
+            optimizer = torch.optim.SGD(self.parameters(), lr=1.0)
+            scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.5)
+            return {
+                "optimizer": optimizer,
+                "lr_scheduler": {"scheduler": scheduler, "interval": "step", "frequency": 3},
+            }
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        accelerator="cpu",
+        devices=1,
+        limit_train_batches=2,
+        limit_val_batches=0,
+        max_epochs=3,
+        enable_progress_bar=False,
+        logger=False,
+    )
+    trainer.fit(TestModel())
+
+    assert trainer.optimizers[0].param_groups[0]["lr"] == 0.25
+
+
 @pytest.mark.parametrize(("every_n_train_steps", "epoch_interval"), [(None, True), (2, False), (2, True)])
 def test_lr_scheduler_state_updated_before_saving(tmp_path, every_n_train_steps, epoch_interval):
     batches = 2
@@ -592,9 +617,10 @@ def test_lr_scheduler_step_hook(tmp_path):
         limit_train_batches=limit_train_batches,
         limit_val_batches=0,
     )
-    with mock.patch.object(CustomEpochScheduler, "step") as mock_method_epoch, mock.patch.object(
-        torch.optim.lr_scheduler.StepLR, "step"
-    ) as mock_method_step:
+    with (
+        mock.patch.object(CustomEpochScheduler, "step") as mock_method_epoch,
+        mock.patch.object(torch.optim.lr_scheduler.StepLR, "step") as mock_method_step,
+    ):
         trainer.fit(model)
 
     assert mock_method_epoch.mock_calls == [call(epoch=e) for e in range(max_epochs)]

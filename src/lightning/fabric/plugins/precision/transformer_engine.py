@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
-from contextlib import ExitStack
-from typing import TYPE_CHECKING, Any, ContextManager, Literal, Mapping, Optional, Union
+from collections.abc import Mapping
+from contextlib import AbstractContextManager, ExitStack
+from typing import TYPE_CHECKING, Any, Literal, Optional, Union
 
 import torch
 from lightning_utilities import apply_to_collection
@@ -45,7 +46,7 @@ class TransformerEnginePrecision(Precision):
     Args:
         weights_dtype: The weights dtype to use.
         recipe: Recipe for the DelayedScaling
-            `configuration <https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/api/common.html#transformer_engine.common.recipe.DelayedScaling>`__.
+            `configuration <https://docs.nvidia.com/deeplearning/transformer-engine/api/common.html#transformer_engine.common.recipe.DelayedScaling>`__.
             In dict format or the dataclass format.
         replace_layers: Whether to replace ``Linear`` and ``LayerNorm`` layers automatically with their Transformer
             Engine alternatives. Note that they don't subclass the torch equivalents so checks like
@@ -106,11 +107,11 @@ class TransformerEnginePrecision(Precision):
         return module
 
     @override
-    def tensor_init_context(self) -> ContextManager:
+    def tensor_init_context(self) -> AbstractContextManager:
         return _DtypeContextManager(self.weights_dtype)
 
     @override
-    def module_init_context(self) -> ContextManager:
+    def module_init_context(self) -> AbstractContextManager:
         dtype_ctx = self.tensor_init_context()
         stack = ExitStack()
         if self.replace_layers:
@@ -125,7 +126,7 @@ class TransformerEnginePrecision(Precision):
         return stack
 
     @override
-    def forward_context(self) -> ContextManager:
+    def forward_context(self) -> AbstractContextManager:
         dtype_ctx = _DtypeContextManager(self.weights_dtype)
         fallback_autocast_ctx = torch.autocast(device_type="cuda", dtype=self.fallback_compute_dtype)
         import transformer_engine.pytorch as te
@@ -168,6 +169,12 @@ def _convert_layers(module: torch.nn.Module) -> None:
             log.debug(f"Replacing layer {name!r} with Transformer Engine equivalent")
             module.__setattr__(name, replacement)
         elif isinstance(child, torch.nn.LayerNorm):
+            if child.weight is None or child.bias is None:
+                rank_zero_warn(
+                    f"Keeping layer {name!r} as torch.nn.LayerNorm because Transformer Engine LayerNorm "
+                    "requires both weight and bias."
+                )
+                continue
             replacement = te.LayerNorm(child.normalized_shape[0], eps=child.eps)
             replacement.weight.data = child.weight.data.clone()
             replacement.bias.data = child.bias.data.clone()
@@ -175,5 +182,5 @@ def _convert_layers(module: torch.nn.Module) -> None:
             module.__setattr__(name, replacement)
         else:
             # there are other transformer engine layers that we could convert but require fusion. full list at:
-            # https://docs.nvidia.com/deeplearning/transformer-engine/user-guide/api/pytorch.html
+            # https://docs.nvidia.com/deeplearning/transformer-engine/api/pytorch.html
             _convert_layers(child)

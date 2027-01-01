@@ -7,13 +7,23 @@ Glossary
    :hidden:
 
    Checkpoint <../guide/checkpoint/index>
+   LitLogger <../guide/loggers/litlogger>
    Weights and Biases <../guide/loggers/wandb>
+   Wrappers <../api/wrappers>
+   Model Parallel <../advanced/model_parallel/index>
+   Tensor Parallel <../advanced/model_parallel/tp>
+   2D Parallelism <../advanced/model_parallel/tp_fsdp>
 
 
 .. raw:: html
 
     <div class="display-card-container">
         <div class="row">
+
+.. displayitem::
+    :header: 2D Parallelism
+    :button_link: ../advanced/model_parallel/tp_fsdp.html
+    :col_css: col-md-4
 
 .. displayitem::
     :header: Accelerator
@@ -81,6 +91,11 @@ Glossary
     :col_css: col-md-4
 
 .. displayitem::
+    :header: FabricModule
+    :button_link: ../api/wrappers.html
+    :col_css: col-md-4
+
+.. displayitem::
     :header: FSDP
     :button_link: ../advanced/model_parallel/fsdp.html
     :col_css: col-md-4
@@ -107,7 +122,7 @@ Glossary
 
 .. displayitem::
     :header: Jupyter
-    :button_link: ../launch/notebooks.html
+    :button_link: ../fundamentals/notebooks.html
     :col_css: col-md-4
 
 .. displayitem::
@@ -128,6 +143,11 @@ Glossary
 .. displayitem::
     :header: Mixed Precision
     :button_link: ../fundamentals/precision.html
+    :col_css: col-md-4
+
+.. displayitem::
+    :header: Model Parallelism
+    :button_link: ../advanced/model_parallel/index.html
     :col_css: col-md-4
 
 .. displayitem::
@@ -152,7 +172,7 @@ Glossary
 
 .. displayitem::
     :header: Notebook
-    :button_link: ../launch/notebook.html
+    :button_link: ../fundamentals/notebooks.html
     :col_css: col-md-4
 
 .. displayitem::
@@ -183,6 +203,11 @@ Glossary
 .. displayitem::
     :header: TensorBoard
     :button_link: ../guide/logging.html
+    :col_css: col-md-4
+
+.. displayitem::
+    :header: Tensor Parallelism
+    :button_link: ../advanced/model_parallel/tp.html
     :col_css: col-md-4
 
 .. displayitem::

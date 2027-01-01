@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import contextlib
+from collections.abc import Generator
 from functools import partial
-from typing import Any, Callable, Generator, List, Optional, Tuple, Union
+from typing import Any, Callable, Optional, Union
 
 import torch
 from torch import Tensor
@@ -23,7 +24,7 @@ from typing_extensions import override
 
 import lightning.pytorch as pl
 from lightning.fabric.plugins import Precision as FabricPrecision
-from lightning.fabric.utilities.types import Steppable
+from lightning.fabric.utilities.types import Optimizable, Steppable
 from lightning.pytorch.core.hooks import CheckpointHooks
 from lightning.pytorch.trainer import call
 from lightning.pytorch.utilities import GradClipAlgorithmType
@@ -36,9 +37,35 @@ class Precision(FabricPrecision, CheckpointHooks):
 
     """
 
+    _optimizer_step_was_skipped: Union[bool, Tensor] = False
+
+    @property
+    def optimizer_step_was_skipped(self) -> bool:
+        """Whether gradient scaling skipped the most recent optimizer update."""
+        return bool(self._optimizer_step_was_skipped)
+
+    def _scaler_step(self, scaler: torch.amp.GradScaler, optimizer: Optimizable, **kwargs: Any) -> Any:
+        if not isinstance(optimizer, Optimizer):
+            scale = scaler.get_scale()
+            output = scaler.step(optimizer, **kwargs)  # type: ignore[arg-type]
+            scaler.update()
+            self._optimizer_step_was_skipped = scaler.get_scale() < scale
+            return output
+
+        def record_step(opt: Optimizer, args: Any, kwargs: Any) -> None:
+            # Fused optimizers enter step() even on overflow. GradScaler passes them the device-side flag.
+            found_inf = kwargs.get("found_inf")
+            self._optimizer_step_was_skipped = getattr(opt, "found_inf", False) if found_inf is None else found_inf
+
+        self._optimizer_step_was_skipped = True
+        with optimizer.register_step_pre_hook(record_step):
+            output = scaler.step(optimizer, **kwargs)
+        scaler.update()
+        return output
+
     def connect(
-        self, model: Module, optimizers: List[Optimizer], lr_schedulers: List[Any]
-    ) -> Tuple[Module, List[Optimizer], List[Any]]:
+        self, model: Module, optimizers: list[Optimizer], lr_schedulers: list[Any]
+    ) -> tuple[Module, list[Optimizer], list[Any]]:
         """Connects this plugin to the accelerator and the training process."""
         return model, optimizers, lr_schedulers
 
@@ -95,7 +122,7 @@ class Precision(FabricPrecision, CheckpointHooks):
     def _wrap_closure(
         self,
         model: "pl.LightningModule",
-        optimizer: Optimizer,
+        optimizer: Steppable,
         closure: Callable[[], Any],
     ) -> Any:
         """This double-closure allows makes sure the ``closure`` is executed before the ``on_before_optimizer_step``

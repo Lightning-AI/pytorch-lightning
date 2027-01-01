@@ -22,7 +22,7 @@ Monitor and logs learning rate for lr schedulers during training.
 
 import itertools
 from collections import defaultdict
-from typing import Any, DefaultDict, Dict, List, Literal, Optional, Set, Tuple, Type
+from typing import Any, Literal, Optional
 
 import torch
 from torch.optim.optimizer import Optimizer
@@ -31,7 +31,7 @@ from typing_extensions import override
 import lightning.pytorch as pl
 from lightning.pytorch.callbacks.callback import Callback
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
-from lightning.pytorch.utilities.rank_zero import rank_zero_warn
+from lightning.pytorch.utilities.rank_zero import rank_zero_info, rank_zero_warn
 from lightning.pytorch.utilities.types import LRSchedulerConfig
 
 
@@ -44,6 +44,12 @@ class LearningRateMonitor(Callback):
             according to the ``interval`` key of each scheduler. Defaults to ``None``.
         log_momentum: option to also log the momentum values of the optimizer, if the optimizer
             has the ``momentum`` or ``betas`` attribute. Defaults to ``False``.
+        log_weight_decay: option to also log the weight decay values of the optimizer. Defaults to
+            ``False``.
+        log_key_prefix: optional string prefix to prepend to all logged metric names. Useful for
+            grouping learning rate metrics in loggers like TensorBoard. For example, setting
+            ``log_key_prefix="optim/"`` would log ``optim/lr-Adam`` instead of ``lr-Adam``.
+            Defaults to ``None`` (no prefix).
 
     Raises:
         MisconfigurationException:
@@ -56,9 +62,13 @@ class LearningRateMonitor(Callback):
         >>> lr_monitor = LearningRateMonitor(logging_interval='step')
         >>> trainer = Trainer(callbacks=[lr_monitor])
 
+    The monitored values are sent to all loggers attached to the ``Trainer`` and are also available in
+    ``trainer.callback_metrics``. The callback can be used without any logger (e.g. ``Trainer(logger=False)``),
+    in which case the values are only stored in ``trainer.callback_metrics``.
+
     Logging names are automatically determined based on optimizer class name.
     In case of multiple optimizers of same type, they will be named ``Adam``,
-    ``Adam-1`` etc. If a optimizer has multiple parameter groups they will
+    ``Adam-1`` etc. If an optimizer has multiple parameter groups they will
     be named ``Adam/pg1``, ``Adam/pg2`` etc. To control naming, pass in a
     ``name`` keyword in the construction of the learning rate schedulers.
     A ``name`` keyword can also be used for parameter groups in the
@@ -94,6 +104,7 @@ class LearningRateMonitor(Callback):
         logging_interval: Optional[Literal["step", "epoch"]] = None,
         log_momentum: bool = False,
         log_weight_decay: bool = False,
+        log_key_prefix: Optional[str] = None,
     ) -> None:
         if logging_interval not in (None, "step", "epoch"):
             raise MisconfigurationException("logging_interval should be `step` or `epoch` or `None`.")
@@ -101,24 +112,20 @@ class LearningRateMonitor(Callback):
         self.logging_interval = logging_interval
         self.log_momentum = log_momentum
         self.log_weight_decay = log_weight_decay
+        self.log_key_prefix = log_key_prefix or ""
 
-        self.lrs: Dict[str, List[float]] = {}
-        self.last_momentum_values: Dict[str, Optional[List[float]]] = {}
-        self.last_weight_decay_values: Dict[str, Optional[List[float]]] = {}
+        self.lrs: dict[str, list[float]] = {}
+        self.last_momentum_values: dict[str, Optional[list[float]]] = {}
+        self.last_weight_decay_values: dict[str, Optional[list[float]]] = {}
 
     @override
     def on_train_start(self, trainer: "pl.Trainer", *args: Any, **kwargs: Any) -> None:
         """Called before training, determines unique names for all lr schedulers in the case of multiple of the same
-        type or in the case of multiple parameter groups.
-
-        Raises:
-            MisconfigurationException:
-                If ``Trainer`` has no ``logger``.
-
-        """
+        type or in the case of multiple parameter groups."""
         if not trainer.loggers:
-            raise MisconfigurationException(
-                "Cannot use `LearningRateMonitor` callback with `Trainer` that has no logger."
+            rank_zero_info(
+                "`LearningRateMonitor` is used with a `Trainer` that has no logger. The monitored values will not be"
+                " logged, but they will be available in `trainer.callback_metrics`."
             )
 
         if self.log_momentum:
@@ -139,7 +146,7 @@ class LearningRateMonitor(Callback):
                 )
 
         # Find names for schedulers
-        names: List[List[str]] = []
+        names: list[list[str]] = []
         (
             sched_hparam_keys,
             optimizers_with_scheduler,
@@ -184,7 +191,7 @@ class LearningRateMonitor(Callback):
                 for logger in trainer.loggers:
                     logger.log_metrics(latest_stat, step=trainer.fit_loop.epoch_loop._batches_that_stepped)
 
-    def _extract_stats(self, trainer: "pl.Trainer", interval: str) -> Dict[str, float]:
+    def _extract_stats(self, trainer: "pl.Trainer", interval: str) -> dict[str, float]:
         latest_stat = {}
 
         (
@@ -212,12 +219,12 @@ class LearningRateMonitor(Callback):
             latest_stat.update(current_stat)
 
         trainer.callback_metrics.update({
-            name: torch.tensor(value, device=trainer.strategy.root_device) for name, value in latest_stat.items()
+            name: torch.tensor(float(value), device=trainer.strategy.root_device) for name, value in latest_stat.items()
         })
 
         return latest_stat
 
-    def _get_optimizer_stats(self, optimizer: Optimizer, names: List[str]) -> Dict[str, float]:
+    def _get_optimizer_stats(self, optimizer: Optimizer, names: list[str]) -> dict[str, float]:
         stats = {}
         param_groups = optimizer.param_groups
         use_betas = "betas" in optimizer.defaults
@@ -234,12 +241,12 @@ class LearningRateMonitor(Callback):
 
         return stats
 
-    def _extract_lr(self, param_group: Dict[str, Any], name: str) -> Dict[str, Any]:
+    def _extract_lr(self, param_group: dict[str, Any], name: str) -> dict[str, Any]:
         lr = param_group["lr"]
         self.lrs[name].append(lr)
         return {name: lr}
 
-    def _remap_keys(self, names: List[List[str]], token: str = "/pg1") -> None:
+    def _remap_keys(self, names: list[list[str]], token: str = "/pg1") -> None:  # noqa: S107
         """This function is used the remap the keys if param groups for a given optimizer increased."""
         for group_new_names in names:
             for new_name in group_new_names:
@@ -249,15 +256,15 @@ class LearningRateMonitor(Callback):
                 elif new_name not in self.lrs:
                     self.lrs[new_name] = []
 
-    def _extract_momentum(self, param_group: Dict[str, List], name: str, use_betas: bool) -> Dict[str, float]:
+    def _extract_momentum(self, param_group: dict[str, list[float]], name: str, use_betas: bool) -> dict[str, float]:
         if not self.log_momentum:
             return {}
 
         momentum = param_group["betas"][0] if use_betas else param_group.get("momentum", 0)
-        self.last_momentum_values[name] = momentum
-        return {name: momentum}
+        self.last_momentum_values[name] = momentum  # type: ignore[assignment]
+        return {name: momentum}  # type: ignore[dict-item]
 
-    def _extract_weight_decay(self, param_group: Dict[str, Any], name: str) -> Dict[str, Any]:
+    def _extract_weight_decay(self, param_group: dict[str, Any], name: str) -> dict[str, Any]:
         """Extracts the weight decay statistics from a parameter group."""
         if not self.log_weight_decay:
             return {}
@@ -267,14 +274,14 @@ class LearningRateMonitor(Callback):
         return {name: weight_decay}
 
     def _add_prefix(
-        self, name: str, optimizer_cls: Type[Optimizer], seen_optimizer_types: DefaultDict[Type[Optimizer], int]
+        self, name: str, optimizer_cls: type[Optimizer], seen_optimizer_types: defaultdict[type[Optimizer], int]
     ) -> str:
         if optimizer_cls not in seen_optimizer_types:
             return name
         count = seen_optimizer_types[optimizer_cls]
         return name + f"-{count - 1}" if count > 1 else name
 
-    def _add_suffix(self, name: str, param_groups: List[Dict], param_group_index: int, use_names: bool = True) -> str:
+    def _add_suffix(self, name: str, param_groups: list[dict], param_group_index: int, use_names: bool = True) -> str:
         if len(param_groups) > 1:
             if not use_names:
                 return f"{name}/pg{param_group_index + 1}"
@@ -285,7 +292,7 @@ class LearningRateMonitor(Callback):
             return f"{name}/{pg_name}" if pg_name else name
         return name
 
-    def _duplicate_param_group_names(self, param_groups: List[Dict]) -> Set[str]:
+    def _duplicate_param_group_names(self, param_groups: list[dict]) -> set[str]:
         names = [pg.get("name", f"pg{i}") for i, pg in enumerate(param_groups, start=1)]
         unique = set(names)
         if len(names) == len(unique):
@@ -294,13 +301,13 @@ class LearningRateMonitor(Callback):
 
     def _find_names_from_schedulers(
         self,
-        lr_scheduler_configs: List[LRSchedulerConfig],
-    ) -> Tuple[List[List[str]], List[Optimizer], DefaultDict[Type[Optimizer], int]]:
+        lr_scheduler_configs: list[LRSchedulerConfig],
+    ) -> tuple[list[list[str]], list[Optimizer], defaultdict[type[Optimizer], int]]:
         # Create unique names in the case we have multiple of the same learning
         # rate scheduler + multiple parameter groups
         names = []
-        seen_optimizers: List[Optimizer] = []
-        seen_optimizer_types: DefaultDict[Type[Optimizer], int] = defaultdict(int)
+        seen_optimizers: list[Optimizer] = []
+        seen_optimizer_types: defaultdict[type[Optimizer], int] = defaultdict(int)
         for config in lr_scheduler_configs:
             sch = config.scheduler
             name = config.name if config.name is not None else "lr-" + sch.optimizer.__class__.__name__
@@ -314,10 +321,10 @@ class LearningRateMonitor(Callback):
 
     def _find_names_from_optimizers(
         self,
-        optimizers: List[Any],
-        seen_optimizers: List[Optimizer],
-        seen_optimizer_types: DefaultDict[Type[Optimizer], int],
-    ) -> Tuple[List[List[str]], List[Optimizer]]:
+        optimizers: list[Any],
+        seen_optimizers: list[Optimizer],
+        seen_optimizer_types: defaultdict[type[Optimizer], int],
+    ) -> tuple[list[list[str]], list[Optimizer]]:
         names = []
         optimizers_without_scheduler = []
 
@@ -340,10 +347,10 @@ class LearningRateMonitor(Callback):
         self,
         optimizer: Optimizer,
         name: str,
-        seen_optimizers: List[Optimizer],
-        seen_optimizer_types: DefaultDict[Type[Optimizer], int],
+        seen_optimizers: list[Optimizer],
+        seen_optimizer_types: defaultdict[type[Optimizer], int],
         lr_scheduler_config: Optional[LRSchedulerConfig],
-    ) -> List[str]:
+    ) -> list[str]:
         seen_optimizers.append(optimizer)
         optimizer_cls = type(optimizer)
         if lr_scheduler_config is None or lr_scheduler_config.name is None:
@@ -359,4 +366,7 @@ class LearningRateMonitor(Callback):
             )
 
         name = self._add_prefix(name, optimizer_cls, seen_optimizer_types)
-        return [self._add_suffix(name, param_groups, i) for i in range(len(param_groups))]
+        names = [self._add_suffix(name, param_groups, i) for i in range(len(param_groups))]
+        if self.log_key_prefix:
+            names = [f"{self.log_key_prefix}{n}" for n in names]
+        return names

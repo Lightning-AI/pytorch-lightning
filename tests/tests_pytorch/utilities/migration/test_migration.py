@@ -13,9 +13,10 @@
 # limitations under the License.
 from unittest.mock import ANY, MagicMock
 
-import lightning.pytorch as pl
 import pytest
 import torch
+
+import lightning.pytorch as pl
 from lightning.fabric.utilities.warnings import PossibleUserWarning
 from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
@@ -93,7 +94,7 @@ def test_migrate_loop_batches_that_stepped(tmp_path, model_class):
     ckpt_path = trainer.checkpoint_callback.best_model_path
 
     # pretend we have a checkpoint produced in < v1.6.5; the key "_batches_that_stepped" didn't exist back then
-    ckpt = torch.load(ckpt_path)
+    ckpt = torch.load(ckpt_path, weights_only=True)
     del ckpt["loops"]["fit_loop"]["epoch_loop.state_dict"]["_batches_that_stepped"]
     _set_version(ckpt, "1.6.4")
     torch.save(ckpt, ckpt_path)
@@ -147,6 +148,32 @@ def test_migrate_model_checkpoint_save_on_train_epoch_end_default_collision():
     with pytest.warns(PossibleUserWarning, match="callback states in this checkpoint.* colliding with each other"):
         updated_checkpoint, _ = migrate_checkpoint(old_checkpoint.copy(), target_version="1.9.0")
     assert updated_checkpoint["callbacks"] == old_checkpoint["callbacks"]  # no migration was performed
+
+
+def test_migrate_model_checkpoint_save_on_train_epoch_end_default_preserves_legacy_type_keys():
+    """Test that legacy class-type callback keys do not trigger false collision warnings or prevent migration."""
+    legacy_state_key = (
+        "ModelCheckpoint{'monitor': None, 'mode': 'min', 'every_n_train_steps': 0, 'every_n_epochs': 1,"
+        " 'train_time_interval': None, 'save_on_train_epoch_end': True}"
+    )
+    new_state_key = (
+        "ModelCheckpoint{'monitor': None, 'mode': 'min', 'every_n_train_steps': 0, 'every_n_epochs': 1,"
+        " 'train_time_interval': None}"
+    )
+    old_checkpoint = {
+        "callbacks": {
+            EarlyStopping: {"wait_count": 2, "patience": 4},
+            legacy_state_key: {"dummy": 0},
+        },
+        "global_step": 0,
+        "epoch": 1,
+    }
+    _set_version(old_checkpoint, "1.8.9")
+    updated_checkpoint, _ = migrate_checkpoint(old_checkpoint, target_version="1.9.0")
+    assert updated_checkpoint["callbacks"] == {
+        EarlyStopping: {"wait_count": 2, "patience": 4},
+        new_state_key: {"dummy": 0},
+    }
 
 
 def test_migrate_dropped_apex_amp_state(monkeypatch):

@@ -14,7 +14,7 @@
 import time
 
 __author__ = "Lightning AI et al."
-__author_email__ = "pytorch@lightning.ai"
+__author_email__ = "developer@lightning.ai"
 __license__ = "Apache-2.0"
 __copyright__ = f"Copyright (c) 2018-{time.strftime('%Y')}, {__author__}."
 __homepage__ = "https://github.com/Lightning-AI/lightning"
@@ -42,8 +42,8 @@ Overall, Lightning guarantees rigorously tested, correct, modern best practices 
 
 Documentation
 -------------
-- https://lightning.ai/docs/pytorch/en/latest
-- https://lightning.ai/docs/pytorch/en/stable
+- https://lightning.ai/docs/pytorch/latest
+- https://lightning.ai/docs/pytorch/stable
 """
 
 __all__ = [

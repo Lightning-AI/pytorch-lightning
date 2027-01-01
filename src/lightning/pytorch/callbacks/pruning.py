@@ -18,9 +18,10 @@ ModelPruning
 
 import inspect
 import logging
+from collections.abc import Sequence
 from copy import deepcopy
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Optional, Union
 
 import torch.nn.utils.prune as pytorch_prune
 from lightning_utilities.core.apply_func import apply_to_collection
@@ -49,14 +50,14 @@ _PYTORCH_PRUNING_METHOD = {
     "random_unstructured": pytorch_prune.RandomUnstructured,
 }
 
-_PARAM_TUPLE = Tuple[nn.Module, str]
+_PARAM_TUPLE = tuple[nn.Module, str]
 _PARAM_LIST = Sequence[_PARAM_TUPLE]
 _MODULE_CONTAINERS = (LightningModule, nn.Sequential, nn.ModuleList, nn.ModuleDict)
 
 
 class _LayerRef(TypedDict):
     data: nn.Module
-    names: List[Tuple[int, str]]
+    names: list[tuple[int, str]]
 
 
 class ModelPruning(Callback):
@@ -66,7 +67,7 @@ class ModelPruning(Callback):
         self,
         pruning_fn: Union[Callable, str],
         parameters_to_prune: _PARAM_LIST = (),
-        parameter_names: Optional[List[str]] = None,
+        parameter_names: Optional[list[str]] = None,
         use_global_unstructured: bool = True,
         amount: Union[int, float, Callable[[int], Union[int, float]]] = 0.5,
         apply_pruning: Union[bool, Callable[[int], bool]] = True,
@@ -128,7 +129,7 @@ class ModelPruning(Callback):
                 - ``bool``. Always apply it or not.
                 - ``Callable[[epoch], bool]``. For dynamic values. Will be called every epoch.
 
-            make_pruning_permanent: Whether to remove all reparametrization pre-hooks and apply masks
+            make_pruning_permanent: Whether to remove all reparameterization pre-hooks and apply masks
                 when training ends or the model is saved.
 
             use_lottery_ticket_hypothesis: See `The lottery ticket hypothesis <https://arxiv.org/abs/1803.03635>`_:
@@ -165,8 +166,8 @@ class ModelPruning(Callback):
         self._resample_parameters = resample_parameters
         self._prune_on_train_epoch_end = prune_on_train_epoch_end
         self._parameter_names = parameter_names or self.PARAMETER_NAMES
-        self._global_kwargs: Dict[str, Any] = {}
-        self._original_layers: Optional[Dict[int, _LayerRef]] = None
+        self._global_kwargs: dict[str, Any] = {}
+        self._original_layers: Optional[dict[int, _LayerRef]] = None
         self._pruning_method_name: Optional[str] = None
 
         for name in self._parameter_names:
@@ -205,14 +206,14 @@ class ModelPruning(Callback):
             raise MisconfigurationException(
                 f"`pruning_fn` is expected to be a str in {list(_PYTORCH_PRUNING_FUNCTIONS.keys())}"
                 f" or a PyTorch `BasePruningMethod`. Found: {pruning_fn}."
-                " HINT: if passing a `BasePruningMethod`, pass the the class, not an instance"
+                " HINT: if passing a `BasePruningMethod`, pass the class, not an instance"
             )
 
         # need to ignore typing here since pytorch base class does not define the PRUNING_TYPE attribute
         if use_global_unstructured and pruning_fn.PRUNING_TYPE != "unstructured":  # type: ignore
             raise MisconfigurationException(
-                'Only the "unstructured" PRUNING_TYPE is supported with `use_global_unstructured=True`.'  # type: ignore
-                f" Found method {pruning_fn} of type {pruning_fn.PRUNING_TYPE}. "
+                'Only the "unstructured" PRUNING_TYPE is supported with `use_global_unstructured=True`.'
+                f" Found method {pruning_fn} of type {pruning_fn.PRUNING_TYPE}. "  # type: ignore[union-attr]
             )
 
         self.pruning_fn = pruning_fn
@@ -275,12 +276,30 @@ class ModelPruning(Callback):
                     del module._forward_pre_hooks[k]
 
     @staticmethod
+    def _deepcopy_for_pruning(module: nn.Module) -> nn.Module:
+        """Copy the unmasked parameters, including those of pruned child modules."""
+        memo = {}
+        for submodule in module.modules():
+            for name, tensor in vars(submodule).items():
+                if not isinstance(tensor, Tensor):
+                    continue
+                # A pruning hook caches a masked weight until the next forward. Lottery-ticket resets update
+                # the original parameter, so that cached tensor can be stale when the next fit starts.
+                original = submodule._parameters.get(f"{name}_orig")
+                if original is not None and f"{name}_mask" in submodule._buffers:
+                    memo[id(tensor)] = original.detach().clone()
+                elif not tensor.is_leaf:
+                    memo[id(tensor)] = tensor.detach().clone()
+        return deepcopy(module, memo)
+
+    @staticmethod
     def _copy_param(new: nn.Module, old: nn.Module, name: str) -> None:
-        dst = getattr(new, name)
+        # Check if the parameter has been pruned (has _orig suffix)
+        dst = getattr(new, name + "_orig") if hasattr(new, name + "_orig") else getattr(new, name)
         src = getattr(old, name)
         if dst is None or src is None or not isinstance(dst, Tensor) or not isinstance(src, Tensor):
             return
-        dst.data = src.data.to(dst.device)
+        dst.detach().copy_(src.detach())
 
     def apply_lottery_ticket_hypothesis(self) -> None:
         r"""Lottery ticket hypothesis algorithm (see page 2 of the paper):
@@ -308,9 +327,9 @@ class ModelPruning(Callback):
 
     def _apply_local_pruning(self, amount: float) -> None:
         for module, name in self._parameters_to_prune:
-            self.pruning_fn(module, name=name, amount=amount)
+            self.pruning_fn(module, name=name, amount=amount)  # type: ignore[call-arg]
 
-    def _resolve_global_kwargs(self, amount: float) -> Dict[str, Any]:
+    def _resolve_global_kwargs(self, amount: float) -> dict[str, Any]:
         self._global_kwargs["amount"] = amount
         params = set(inspect.signature(self.pruning_fn).parameters)
         params.discard("self")
@@ -322,7 +341,7 @@ class ModelPruning(Callback):
         )
 
     @staticmethod
-    def _get_pruned_stats(module: nn.Module, name: str) -> Tuple[int, int]:
+    def _get_pruned_stats(module: nn.Module, name: str) -> tuple[int, int]:
         attr = f"{name}_mask"
         if not hasattr(module, attr):
             return 0, 1
@@ -345,9 +364,9 @@ class ModelPruning(Callback):
 
     @rank_zero_only
     def _log_sparsity_stats(
-        self, prev: List[Tuple[int, int]], curr: List[Tuple[int, int]], amount: Union[int, float] = 0
+        self, prev: list[tuple[int, int]], curr: list[tuple[int, int]], amount: Union[int, float] = 0
     ) -> None:
-        total_params = sum(p.numel() for layer, _ in self._parameters_to_prune for p in layer.parameters())
+        total_params = sum(total for _, total in curr)
         prev_total_zeros = sum(zeros for zeros, _ in prev)
         curr_total_zeros = sum(zeros for zeros, _ in curr)
         log.info(
@@ -374,12 +393,11 @@ class ModelPruning(Callback):
         self._parameters_to_prune = self.filter_parameters_to_prune(parameters_to_prune)
 
         if self._use_lottery_ticket_hypothesis:
-            # group modules by id. Each entry has a copy of the initial data
-            # and a list of the associated parameter names to prune
             self._original_layers = {}
             for i, (module, name) in enumerate(self._parameters_to_prune):
                 id_ = id(module)
-                self._original_layers.setdefault(id_, _LayerRef(data=deepcopy(module), names=[]))
+                if id_ not in self._original_layers:
+                    self._original_layers[id_] = _LayerRef(data=self._deepcopy_for_pruning(module), names=[])
                 self._original_layers[id_]["names"].append((i, name))
 
     def _run_pruning(self, current_epoch: int) -> None:
@@ -414,11 +432,16 @@ class ModelPruning(Callback):
             rank_zero_debug("`ModelPruning.on_train_end`. Pruning is made permanent for this checkpoint")
             self.make_pruning_permanent(pl_module)
 
-    def _make_pruning_permanent_on_state_dict(self, pl_module: LightningModule) -> Dict[str, Any]:
+    def _make_pruning_permanent_on_state_dict(self, pl_module: LightningModule) -> dict[str, Any]:
         state_dict = pl_module.state_dict()
 
-        # find the mask and the original weights.
-        map_pruned_params = {k.replace("_mask", "") for k in state_dict if k.endswith("_mask")}
+        # Identify pruning masks by their hooks, not by the names of unrelated model buffers.
+        map_pruned_params = {
+            f"{module_name}.{hook._tensor_name}" if module_name else hook._tensor_name
+            for module_name, module in pl_module.named_modules(remove_duplicate=False)
+            for hook in module._forward_pre_hooks.values()
+            if isinstance(hook, pytorch_prune.BasePruningMethod)
+        }
         for tensor_name in map_pruned_params:
             orig = state_dict.pop(tensor_name + "_orig")
             mask = state_dict.pop(tensor_name + "_mask")
@@ -432,7 +455,7 @@ class ModelPruning(Callback):
         return apply_to_collection(state_dict, Tensor, move_to_cpu)
 
     @override
-    def on_save_checkpoint(self, trainer: "pl.Trainer", pl_module: LightningModule, checkpoint: Dict[str, Any]) -> None:
+    def on_save_checkpoint(self, trainer: "pl.Trainer", pl_module: LightningModule, checkpoint: dict[str, Any]) -> None:
         if self._make_pruning_permanent:
             rank_zero_debug("`ModelPruning.on_save_checkpoint`. Pruning is made permanent for this checkpoint")
             # manually prune the weights so training can keep going with the same buffers
@@ -457,7 +480,10 @@ class ModelPruning(Callback):
 
         if not parameters_to_prune:
             parameters_to_prune = [
-                (m, p) for p in parameters for m in current_modules if getattr(m, p, None) is not None
+                (m, p)
+                for p in parameters
+                for m in current_modules
+                if getattr(m, p, None) is not None and isinstance(getattr(m, p, None), nn.Parameter)
             ]
         elif (
             isinstance(parameters_to_prune, (list, tuple))

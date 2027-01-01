@@ -18,25 +18,30 @@ import re
 import time
 from argparse import Namespace
 from datetime import timedelta
+from inspect import signature
 from pathlib import Path
 from typing import Union
 from unittest import mock
 from unittest.mock import Mock, call, patch
 
 import cloudpickle
-import lightning.pytorch as pl
+import fsspec
 import pytest
 import torch
 import yaml
+from jsonargparse import ArgumentParser
+from torch import optim
+from torch.utils.data.dataloader import DataLoader
+
+import lightning.pytorch as pl
 from lightning.fabric.utilities.cloud_io import _load as pl_load
+from lightning.fabric.utilities.cloud_io import get_filesystem
 from lightning.pytorch import Trainer, seed_everything
-from lightning.pytorch.callbacks import ModelCheckpoint
-from lightning.pytorch.demos.boring_classes import BoringModel
+from lightning.pytorch.callbacks import Callback, ModelCheckpoint
+from lightning.pytorch.demos.boring_classes import BoringModel, RandomIterableDataset
 from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.imports import _OMEGACONF_AVAILABLE
-from torch import optim
-
 from tests_pytorch.helpers.runif import RunIf
 
 if _OMEGACONF_AVAILABLE:
@@ -323,8 +328,8 @@ def test_model_checkpoint_to_yaml(tmp_path, save_top_k: int):
 
     path_yaml = tmp_path / "best_k_models.yaml"
     checkpoint.to_yaml(path_yaml)
-    with open(path_yaml) as fo:
-        d = yaml.full_load(fo)
+    with open(path_yaml) as fopen:
+        d = yaml.full_load(fopen)
     best_k = dict(checkpoint.best_k_models.items())
     assert d == best_k
 
@@ -449,6 +454,12 @@ def test_model_checkpoint_format_checkpoint_name(tmp_path, monkeypatch):
     ckpt = ModelCheckpoint(monitor="early_stop_on", dirpath=tmp_path, filename="name")
     ckpt_name = ckpt.format_checkpoint_name({}, ver=3)
     assert ckpt_name == str(tmp_path / "name-v3.ckpt")
+
+    # with prefix
+    ckpt_name = ModelCheckpoint(monitor="early_stop_on", dirpath=tmp_path, filename="name").format_checkpoint_name(
+        {}, prefix="test"
+    )
+    assert ckpt_name == str(tmp_path / "test-name.ckpt")
 
     # using slashes
     ckpt = ModelCheckpoint(monitor="early_stop_on", dirpath=None, filename="{epoch}_{val/loss:.5f}")
@@ -761,6 +772,431 @@ def test_ckpt_every_n_train_steps(tmp_path):
     assert set(os.listdir(tmp_path)) == set(expected)
 
 
+def test_model_checkpoint_on_exception_run_condition_on_validation_start(tmp_path):
+    """Test that no checkpoint is saved when an exception is raised during a sanity check or a fast dev run, or when a
+    checkpoint has already been saved at the current training step."""
+
+    # Don't save checkpoint if sanity check fails
+    class TroubledModelSanityCheck(BoringModel):
+        def on_validation_start(self) -> None:
+            if self.trainer.sanity_checking:
+                print("Trouble!")
+                raise RuntimeError("Trouble!")
+
+    model = TroubledModelSanityCheck()
+    checkpoint_callback = ModelCheckpoint(dirpath=tmp_path, filename="sanity_check", save_on_exception=True)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        num_sanity_val_steps=4,
+        limit_train_batches=2,
+        callbacks=[checkpoint_callback],
+        max_epochs=2,
+        logger=False,
+    )
+
+    with pytest.raises(RuntimeError, match="Trouble!"):
+        trainer.fit(model)
+    assert not os.path.isfile(tmp_path / "exception-sanity_check.ckpt")
+
+
+def test_model_checkpoint_on_exception_fast_dev_run_on_train_batch_start(tmp_path):
+    """Test that no checkpoint is saved when an exception is raised during a sanity check or a fast dev run, or when a
+    checkpoint has already been saved at the current training step."""
+
+    # Don't save checkpoint if fast dev run fails
+    class TroubledModelFastDevRun(BoringModel):
+        def on_train_batch_start(self, batch, batch_idx) -> None:
+            if self.trainer.fast_dev_run and batch_idx == 1:
+                raise RuntimeError("Trouble!")
+
+    model = TroubledModelFastDevRun()
+    checkpoint_callback = ModelCheckpoint(dirpath=tmp_path, filename="fast_dev_run", save_on_exception=True)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        fast_dev_run=2,
+        limit_train_batches=2,
+        callbacks=[checkpoint_callback],
+        max_epochs=2,
+        logger=False,
+    )
+
+    with pytest.raises(RuntimeError, match="Trouble!"):
+        trainer.fit(model)
+    assert not os.path.isfile(tmp_path / "exception-fast_dev_run.ckpt")
+
+
+def test_model_checkpoint_on_exception_run_condition_on_train_batch_start(tmp_path):
+    """Test that no checkpoint is saved when an exception is raised during a sanity check or a fast dev run, or when a
+    checkpoint has already been saved at the current training step."""
+
+    # Don't save checkpoint if already saved a checkpoint
+    class TroubledModelAlreadySavedCheckpoint(BoringModel):
+        def on_train_batch_start(self, batch, batch_idx) -> None:
+            if self.trainer.global_step == 1:
+                raise RuntimeError("Trouble!")
+
+    model = TroubledModelAlreadySavedCheckpoint()
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path, filename="already_saved", save_on_exception=True, every_n_train_steps=1
+    )
+    trainer = Trainer(
+        default_root_dir=tmp_path, limit_train_batches=2, callbacks=[checkpoint_callback], max_epochs=2, logger=False
+    )
+
+    with pytest.raises(RuntimeError, match="Trouble!"):
+        trainer.fit(model)
+
+    assert not os.path.isfile(tmp_path / "exception-already_saved.ckpt")
+    assert os.path.isfile(tmp_path / "already_saved.ckpt")
+
+
+class TroubledModelInTrainingStep(BoringModel):
+    def training_step(self, batch, batch_idx):
+        if batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelInValidationStep(BoringModel):
+    def validation_step(self, batch, batch_idx):
+        if not self.trainer.sanity_checking and batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelBackward(BoringModel):
+    def backward(self, loss):
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnBeforeBackward(BoringModel):
+    def on_before_backward(self, loss):
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnAfterBackward(BoringModel):
+    def on_after_backward(self):
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnBeforeZeroGrad(BoringModel):
+    def on_before_zero_grad(self, optimizer):
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnFitEnd(BoringModel):
+    def on_fit_end(self):
+        raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnTrainEnd(BoringModel):
+    def on_train_end(self):
+        raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnValidationStart(BoringModel):
+    def on_validation_start(self):
+        if not self.trainer.sanity_checking and self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnValidationEnd(BoringModel):
+    def on_validation_end(self):
+        if not self.trainer.sanity_checking:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnTrainBatchStart(BoringModel):
+    def on_train_batch_start(self, batch, batch_idx):
+        if batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnTrainBatchEnd(BoringModel):
+    def on_train_batch_end(self, outputs, batch, batch_idx):
+        if batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnTrainEpochStart(BoringModel):
+    def on_train_epoch_start(self):
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnTrainEpochEnd(BoringModel):
+    def on_train_epoch_end(self):
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnValidationBatchStart(BoringModel):
+    def on_validation_batch_start(self, batch, batch_idx):
+        if not self.trainer.sanity_checking and batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnValidationBatchEnd(BoringModel):
+    def on_validation_batch_end(self, outputs, batch, batch_idx):
+        if not self.trainer.sanity_checking and batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnValidationEpochStart(BoringModel):
+    def on_validation_epoch_start(self):
+        if not self.trainer.sanity_checking and self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnValidationEpochEnd(BoringModel):
+    def on_validation_epoch_end(self):
+        if not self.trainer.sanity_checking and self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnValidationModelEval(BoringModel):
+    def on_validation_model_eval(self):
+        if not self.trainer.sanity_checking and self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnValidationModelTrain(BoringModel):
+    def on_validation_model_train(self):
+        if not self.trainer.sanity_checking and self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOnBeforeOptimizerStep(BoringModel):
+    def on_before_optimizer_step(self, optimizer):
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelConfigureGradienClipping(BoringModel):
+    def configure_gradient_clipping(self, optimizer, gradient_clip_val=None, gradient_clip_algorithm=None):
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOptimizerStep(BoringModel):
+    def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure=None):
+        optimizer.step(closure=optimizer_closure)
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledModelOptimizerZeroGrad(BoringModel):
+    def optimizer_zero_grad(self, epoch, batch_idx, optimizer):
+        if self.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+@pytest.mark.parametrize(
+    "TroubledModel",
+    [
+        TroubledModelInTrainingStep,
+        TroubledModelInValidationStep,
+        TroubledModelBackward,
+        TroubledModelOnBeforeBackward,
+        TroubledModelOnAfterBackward,
+        TroubledModelOnBeforeZeroGrad,
+        TroubledModelOnFitEnd,
+        TroubledModelOnTrainEnd,
+        TroubledModelOnValidationStart,
+        TroubledModelOnValidationEnd,
+        TroubledModelOnTrainBatchStart,
+        TroubledModelOnTrainBatchEnd,
+        TroubledModelOnTrainEpochStart,
+        TroubledModelOnTrainEpochEnd,
+        TroubledModelOnValidationBatchStart,
+        TroubledModelOnValidationBatchEnd,
+        TroubledModelOnValidationEpochStart,
+        TroubledModelOnValidationEpochEnd,
+        TroubledModelOnValidationModelEval,
+        TroubledModelOnValidationModelTrain,
+        TroubledModelOnBeforeOptimizerStep,
+        TroubledModelConfigureGradienClipping,
+        TroubledModelOptimizerStep,
+        TroubledModelOptimizerZeroGrad,
+    ],
+)
+def test_model_checkpoint_on_exception_parametrized(tmp_path, TroubledModel):
+    """Test that the checkpoint is saved when an exception is raised in a lightning module."""
+    model = TroubledModel()
+
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path, filename="exception", save_on_exception=True, every_n_epochs=7
+    )
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        callbacks=[checkpoint_callback],
+        limit_train_batches=2,
+        max_epochs=4,
+        logger=False,
+        enable_progress_bar=False,
+    )
+
+    with pytest.raises(RuntimeError, match="Trouble!"):
+        trainer.fit(model)
+
+    checkpoint_path = tmp_path / "exception.ckpt"
+
+    assert os.path.isfile(checkpoint_path)
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    assert checkpoint["state_dict"] is not None
+    assert checkpoint["state_dict"] != {}
+
+
+class TroubledCallbackOnFitEnd(Callback):
+    def on_fit_end(self, trainer, pl_module):
+        raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnTrainBatchStart(Callback):
+    def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
+        if batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnTrainBatchEnd(Callback):
+    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+        if batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnTrainEpochStart(Callback):
+    def on_train_epoch_start(self, trainer, pl_module):
+        if trainer.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnTrainEpochEnd(Callback):
+    def on_train_epoch_end(self, trainer, pl_module):
+        if trainer.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnValidationEpochStart(Callback):
+    def on_validation_epoch_start(self, trainer, pl_module):
+        if not trainer.sanity_checking and trainer.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnValidationEpochEnd(Callback):
+    def on_validation_epoch_end(self, trainer, pl_module):
+        if not trainer.sanity_checking and trainer.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnValidationBatchStart(Callback):
+    def on_validation_batch_start(self, trainer, pl_module, batch, batch_idx):
+        if not trainer.sanity_checking and batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnValidationBatchEnd(Callback):
+    def on_validation_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+        if not trainer.sanity_checking and batch_idx == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnTrainEnd(Callback):
+    def on_train_end(self, trainer, pl_module):
+        raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnValidationStart(Callback):
+    def on_validation_start(self, trainer, pl_module):
+        if not trainer.sanity_checking:
+            raise RuntimeError("Trouble!")
+
+
+class TroubledCallbackOnValidationEnd(Callback):
+    def on_validation_end(self, trainer, pl_module):
+        if not trainer.sanity_checking:
+            raise RuntimeError("Trouble!")
+
+
+class TroubleCallbackOnBeforeBackward(Callback):
+    def on_before_backward(self, trainer, pl_module, loss):
+        if trainer.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubleCallbackOnAfterBackward(Callback):
+    def on_after_backward(self, trainer, pl_module):
+        if trainer.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubleCallbackOnBeforeOptimizerStep(Callback):
+    def on_before_optimizer_step(self, trainer, pl_module, optimizer):
+        if trainer.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+class TroubleCallbackOnBeforeZeroGrad(Callback):
+    def on_before_zero_grad(self, trainer, pl_module, optimizer):
+        if trainer.current_epoch == 1:
+            raise RuntimeError("Trouble!")
+
+
+####
+
+
+@pytest.mark.parametrize(
+    "TroubledCallback",
+    [
+        TroubledCallbackOnFitEnd,
+        TroubledCallbackOnTrainBatchStart,
+        TroubledCallbackOnTrainBatchEnd,
+        TroubledCallbackOnTrainEpochStart,
+        TroubledCallbackOnTrainEpochEnd,
+        TroubledCallbackOnValidationEpochStart,
+        TroubledCallbackOnValidationEpochEnd,
+        TroubledCallbackOnValidationBatchStart,
+        TroubledCallbackOnValidationBatchEnd,
+        TroubledCallbackOnTrainEnd,
+        TroubledCallbackOnValidationStart,
+        TroubledCallbackOnValidationEnd,
+        TroubleCallbackOnBeforeBackward,
+        TroubleCallbackOnAfterBackward,
+        TroubleCallbackOnBeforeOptimizerStep,
+        TroubleCallbackOnBeforeZeroGrad,
+    ],
+)
+def test_model_checkpoint_on_exception_in_other_callbacks(tmp_path, TroubledCallback):
+    """Test that an checkpoint is saved when an exception is raised in an other callback."""
+
+    model = BoringModel()
+    troubled_callback = TroubledCallback()
+
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path, filename="exception", save_on_exception=True, every_n_epochs=7
+    )
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        callbacks=[checkpoint_callback, troubled_callback],
+        max_epochs=4,
+        limit_train_batches=2,
+        logger=False,
+        enable_progress_bar=False,
+    )
+
+    with pytest.raises(RuntimeError, match="Trouble!"):
+        trainer.fit(model)
+
+    checkpoint_path = tmp_path / "exception.ckpt"
+
+    assert os.path.isfile(checkpoint_path)
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    assert checkpoint["state_dict"] is not None
+    assert checkpoint["state_dict"] != {}
+
+
 @mock.patch("lightning.pytorch.callbacks.model_checkpoint.time")
 def test_model_checkpoint_train_time_interval(mock_datetime, tmp_path) -> None:
     """Tests that the checkpoints are saved at the specified time interval."""
@@ -918,8 +1354,8 @@ def test_model_checkpoint_save_last_checkpoint_contents(tmp_path):
     assert os.path.isfile(path_last_epoch)
     assert os.path.isfile(path_last)
 
-    ckpt_last_epoch = torch.load(path_last_epoch)
-    ckpt_last = torch.load(path_last)
+    ckpt_last_epoch = torch.load(path_last_epoch, weights_only=True)
+    ckpt_last = torch.load(path_last, weights_only=True)
 
     assert ckpt_last_epoch["epoch"] == ckpt_last["epoch"]
     assert ckpt_last_epoch["global_step"] == ckpt_last["global_step"]
@@ -1166,7 +1602,7 @@ def test_current_score(tmp_path):
     )
     trainer.fit(TestModel())
     assert model_checkpoint.current_score == 0.3
-    ckpts = [torch.load(ckpt) for ckpt in tmp_path.iterdir()]
+    ckpts = [torch.load(ckpt, weights_only=True) for ckpt in tmp_path.iterdir()]
     ckpts = [
         ckpt["callbacks"][
             "ModelCheckpoint{'monitor': 'foo', 'mode': 'min', 'every_n_train_steps': 0, 'every_n_epochs': 1,"
@@ -1450,7 +1886,7 @@ def test_save_last_saves_correct_last_model_path(tmp_path):
     expected = "foo=1-last.ckpt"
     assert os.listdir(tmp_path) == [expected]
     full_path = tmp_path / expected
-    ckpt = torch.load(full_path)
+    ckpt = torch.load(full_path, weights_only=True)
     assert ckpt["callbacks"][mc.state_key]["last_model_path"] == str(full_path)
 
 
@@ -1482,7 +1918,7 @@ def test_none_monitor_saves_correct_best_model_path(tmp_path):
     expected = "epoch=0-step=0.ckpt"
     assert os.listdir(tmp_path) == [expected]
     full_path = str(tmp_path / expected)
-    ckpt = torch.load(full_path)
+    ckpt = torch.load(full_path, weights_only=True)
     assert ckpt["callbacks"][mc.state_key]["best_model_path"] == full_path
 
 
@@ -1514,7 +1950,7 @@ def test_save_last_every_n_epochs_interaction(tmp_path, every_n_epochs):
     with patch.object(trainer, "save_checkpoint") as save_mock:
         trainer.fit(model)
     assert mc.last_model_path  # a "last" ckpt was saved
-    assert save_mock.call_count == trainer.max_epochs
+    assert save_mock.call_count == trainer.max_epochs - 1
 
 
 def test_train_epoch_end_ckpt_with_no_validation():
@@ -1564,6 +2000,46 @@ def test_resume_and_old_checkpoint_files_remain(same_resume_folder, tmp_path):
         assert set(os.listdir(second)) == {"epoch=0-step=6.ckpt", "epoch=0-step=8.ckpt"}
 
 
+@pytest.mark.parametrize("remote_dir", [True, False])
+def test_remove_remote_checkpoint_after_resuming_from_local_path(tmp_path, remote_dir):
+    callback = ModelCheckpoint(dirpath="memory:///run" if remote_dir else tmp_path)
+    trainer = Mock(ckpt_path=tmp_path / "resume.ckpt")
+
+    assert callback._should_remove_checkpoint(trainer, "memory:///run/old.ckpt", "memory:///run/new.ckpt") is remote_dir
+
+
+@pytest.mark.parametrize("same_resume_folder", [True, False])
+def test_resume_training_preserves_old_remote_checkpoint(same_resume_folder, tmp_path):
+    root = f"memory:///{tmp_path.as_posix().lstrip('/')}"
+    first = f"{root}/first"
+    second = first if same_resume_folder else f"{root}/second"
+    filesystem = get_filesystem(root)
+    trainer_kwargs = {
+        "accelerator": "cpu",
+        "limit_val_batches": 0,
+        "enable_progress_bar": False,
+        "enable_model_summary": False,
+        "logger": False,
+    }
+    checkpoint_kwargs = {
+        "every_n_train_steps": 1,
+        "save_top_k": 1,
+        "monitor": None,
+        "save_on_train_epoch_end": False,
+    }
+
+    callback = ModelCheckpoint(dirpath=first, **checkpoint_kwargs)
+    Trainer(max_steps=2, callbacks=callback, **trainer_kwargs).fit(BoringModel())
+    resume_path = callback.best_model_path
+    assert filesystem.exists(resume_path)
+    assert not filesystem.exists(f"{first}/epoch=0-step=1.ckpt")
+
+    callback = ModelCheckpoint(dirpath=second, **checkpoint_kwargs)
+    Trainer(max_steps=3, callbacks=callback, **trainer_kwargs).fit(BoringModel(), ckpt_path=resume_path)
+
+    assert filesystem.exists(resume_path)
+
+
 @pytest.mark.parametrize(
     ("name", "extension", "folder_contents", "expected"),
     [
@@ -1589,6 +2065,22 @@ def test_find_last_checkpoints(name, extension, folder_contents, expected, tmp_p
     assert files == {str(tmp_path / p) for p in expected}
 
 
+def test_find_last_checkpoints_remote_keeps_protocol():
+    """The paths returned for a remote dirpath must still resolve to the remote filesystem."""
+    fs = fsspec.filesystem("memory")
+    fs.mkdirs("/find_last_remote", exist_ok=True)
+    for name in ("last.ckpt", "epoch=0-step=1.ckpt"):
+        with fs.open(f"/find_last_remote/{name}", "wb") as file:
+            file.write(b"")
+
+    callback = ModelCheckpoint(dirpath="memory://find_last_remote")
+    files = callback._find_last_checkpoints(Trainer())
+
+    assert files == {"memory:///find_last_remote/last.ckpt"}
+    # this is what the checkpoint connector does with them
+    assert all(get_filesystem(path).exists(path) for path in files)
+
+
 def test_expand_home():
     """Test that the dirpath gets expanded if it contains `~`."""
     home_root = Path.home()
@@ -1601,3 +2093,263 @@ def test_expand_home():
     # it is possible to have a folder with the name `~`
     checkpoint = ModelCheckpoint(dirpath="./~/checkpoints")
     assert checkpoint.dirpath == str(Path.cwd() / "~" / "checkpoints")
+
+
+@pytest.mark.parametrize(
+    ("val", "expected"),
+    [
+        ("yes", True),
+        ("True", True),
+        ("true", True),
+        ("no", False),
+        ("false", False),
+        ("False", False),
+        ("link", "link"),
+    ],
+)
+def test_save_last_cli(val, expected):
+    """Test that the CLI can parse the `save_last` argument correctly (composed type)."""
+    annot = signature(ModelCheckpoint).parameters["save_last"].annotation
+    parser = ArgumentParser()
+    parser.add_argument("--a", type=annot)
+    args = parser.parse_args(["--a", val])
+    assert args.a == expected
+
+
+def test_load_with_inf_data_loader(tmp_path):
+    """Test loading from a checkpoint with a dataloader that does not have a length."""
+    # Test for https://github.com/Lightning-AI/pytorch-lightning/issues/20565
+    dataset = RandomIterableDataset(size=32, count=10)
+
+    class ModelWithIterableDataset(BoringModel):
+        def train_dataloader(self) -> DataLoader:
+            return DataLoader(dataset)
+
+        def val_dataloader(self) -> DataLoader:
+            return DataLoader(dataset)
+
+    model = ModelWithIterableDataset()
+    with pytest.raises(TypeError):
+        len(model.train_dataloader())
+
+    trainer_kwargs = {
+        "default_root_dir": tmp_path,
+        "max_epochs": 2,
+        "limit_train_batches": 2,
+        "limit_val_batches": None,
+        "check_val_every_n_epoch": 1,
+        "enable_model_summary": False,
+        "logger": False,
+    }
+    mc_kwargs = {
+        "save_last": True,
+        "every_n_train_steps": 1,
+    }
+    trainer = Trainer(**trainer_kwargs, callbacks=ModelCheckpoint(**mc_kwargs))
+    trainer.fit(model)
+
+    checkpoint_path = tmp_path / "checkpoints" / "epoch=1-step=4.ckpt"
+    assert checkpoint_path.name in os.listdir(tmp_path / "checkpoints")
+
+    # Resume from checkpoint and run for more epochs
+    trainer_kwargs["max_epochs"] = 4
+    trainer = Trainer(**trainer_kwargs, callbacks=ModelCheckpoint(**mc_kwargs))
+    trainer.fit(model, ckpt_path=checkpoint_path)
+
+
+def test_save_last_without_save_on_train_epoch_and_without_val(tmp_path):
+    """Test that save_last=True works correctly when save_on_train_epoch_end=False in a model without validation."""
+
+    # Remove validation methods to test the edge case
+    model = BoringModel()
+    model.validation_step = None
+    model.val_dataloader = None
+
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path,
+        save_last=True,
+        save_on_train_epoch_end=False,
+    )
+
+    trainer = Trainer(
+        max_epochs=2,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_progress_bar=False,
+    )
+
+    trainer.fit(model)
+
+    # save_last=True should always save last.ckpt
+    assert (tmp_path / "last.ckpt").exists()
+
+
+def test_save_last_only_when_checkpoint_saved(tmp_path):
+    """Test that save_last only creates last.ckpt when another checkpoint is actually saved."""
+
+    class SelectiveModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.validation_step_outputs = []
+
+        def validation_step(self, batch, batch_idx):
+            outputs = super().validation_step(batch, batch_idx)
+            epoch = self.trainer.current_epoch
+            loss = torch.tensor(1.0 - epoch * 0.1) if epoch % 2 == 0 else torch.tensor(1.0 + epoch * 0.1)
+            outputs["val_loss"] = loss
+            self.validation_step_outputs.append(outputs)
+            return outputs
+
+        def on_validation_epoch_end(self):
+            if self.validation_step_outputs:
+                avg_loss = torch.stack([x["val_loss"] for x in self.validation_step_outputs]).mean()
+                self.log("val_loss", avg_loss)
+                self.validation_step_outputs.clear()
+
+    model = SelectiveModel()
+
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path,
+        filename="best-{epoch}-{val_loss:.2f}",
+        monitor="val_loss",
+        save_last=True,
+        save_top_k=1,
+        mode="min",
+        every_n_epochs=1,
+        save_on_train_epoch_end=False,
+    )
+
+    trainer = Trainer(
+        max_epochs=4,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_progress_bar=False,
+        limit_train_batches=2,
+        limit_val_batches=2,
+        enable_checkpointing=True,
+    )
+
+    trainer.fit(model)
+
+    checkpoint_files = list(tmp_path.glob("*.ckpt"))
+    checkpoint_names = [f.name for f in checkpoint_files]
+    assert "last.ckpt" in checkpoint_names, "last.ckpt should exist since checkpoints were saved"
+    expected_files = 2  # best checkpoint + last.ckpt
+    assert len(checkpoint_files) == expected_files, (
+        f"Expected {expected_files} files, got {len(checkpoint_files)}: {checkpoint_names}"
+    )
+
+
+@pytest.mark.parametrize("save_on_train_epoch_end", [False, True])
+def test_save_last_keeps_latest_state_when_top_k_does_not_improve(tmp_path, save_on_train_epoch_end):
+    """Test that last.ckpt holds the latest state even when the monitored metric stops improving."""
+    scores = [0.1, 0.5, 0.9, 0.2, 0.1]
+
+    class PeakingModel(BoringModel):
+        def on_train_epoch_end(self):
+            if save_on_train_epoch_end:
+                self.log("score", scores[self.current_epoch])
+
+        def on_validation_epoch_end(self):
+            if not save_on_train_epoch_end:
+                self.log("score", scores[self.current_epoch])
+
+    checkpoint = ModelCheckpoint(
+        dirpath=tmp_path,
+        monitor="score",
+        mode="max",
+        save_top_k=1,
+        save_last=True,
+        save_on_train_epoch_end=save_on_train_epoch_end,
+    )
+    trainer = Trainer(
+        max_epochs=len(scores),
+        callbacks=[checkpoint],
+        logger=False,
+        limit_train_batches=2,
+        limit_val_batches=1,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(PeakingModel())
+
+    assert checkpoint.best_model_path == str(tmp_path / "epoch=2-step=6.ckpt")
+    assert {p.name for p in tmp_path.glob("*.ckpt")} == {"epoch=2-step=6.ckpt", "last.ckpt"}
+    last = torch.load(tmp_path / "last.ckpt", weights_only=False)
+    assert last["global_step"] == trainer.global_step == 10
+    assert last["epoch"] == len(scores) - 1
+
+
+@pytest.mark.parametrize(
+    ("ckpt_kwargs", "expected_steps"),
+    [
+        # `last` follows the epoch schedule even when no top-k checkpoint is saved
+        ({"save_top_k": 0}, [2, 4, 6, 8]),
+        ({"monitor": "score", "mode": "max", "save_top_k": 1}, [2, 4, 6, 8]),
+        ({"monitor": "score", "mode": "max", "save_top_k": 1, "every_n_epochs": 2}, [4, 8]),
+        # step/time based schedules must not write `last` at every epoch end
+        ({"train_time_interval": timedelta(hours=1)}, [8]),
+    ],
+)
+def test_save_last_follows_checkpoint_schedule(tmp_path, ckpt_kwargs, expected_steps):
+    """Test at which steps `last.ckpt` is written for different checkpointing schedules."""
+    scores = [0.9, 0.1, 0.1, 0.1]
+
+    class Model(BoringModel):
+        def on_validation_epoch_end(self):
+            self.log("score", scores[self.current_epoch])
+
+    checkpoint = ModelCheckpoint(dirpath=tmp_path, save_last=True, **ckpt_kwargs)
+    trainer = Trainer(
+        max_epochs=len(scores),
+        callbacks=[checkpoint],
+        logger=False,
+        limit_train_batches=2,
+        limit_val_batches=1,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    saved_steps = []
+    original = checkpoint._save_last_checkpoint
+
+    def record(trainer, monitor_candidates):
+        saved_steps.append(trainer.global_step)
+        original(trainer, monitor_candidates)
+
+    with patch.object(checkpoint, "_save_last_checkpoint", side_effect=record):
+        trainer.fit(Model())
+
+    assert saved_steps == expected_steps
+    assert torch.load(tmp_path / "last.ckpt", weights_only=False)["global_step"] == expected_steps[-1]
+
+
+@pytest.mark.parametrize("last_name", ["last", "last-{epoch}"])
+def test_save_last_link_after_resume_when_top_k_does_not_improve(tmp_path, last_name):
+    """Test that `save_last="link"` leaves a valid last checkpoint with the latest state after resuming, when the
+    monitored metric does not improve anymore."""
+    scores = [0.1, 0.9, 0.2, 0.1, 0.05]
+
+    class Model(BoringModel):
+        def on_validation_epoch_end(self):
+            self.log("score", scores[self.current_epoch])
+
+    def fit(max_epochs, ckpt_path=None):
+        checkpoint = ModelCheckpoint(dirpath=tmp_path, monitor="score", mode="max", save_top_k=1, save_last="link")
+        checkpoint.CHECKPOINT_NAME_LAST = last_name
+        trainer = Trainer(
+            max_epochs=max_epochs,
+            callbacks=[checkpoint],
+            logger=False,
+            limit_train_batches=2,
+            limit_val_batches=1,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+        trainer.fit(Model(), ckpt_path=ckpt_path)
+        return trainer, checkpoint
+
+    _, checkpoint = fit(max_epochs=2)
+    trainer, checkpoint = fit(max_epochs=len(scores), ckpt_path=checkpoint.last_model_path)
+
+    assert os.path.exists(checkpoint.last_model_path)
+    assert torch.load(checkpoint.last_model_path, weights_only=False)["global_step"] == trainer.global_step == 10

@@ -16,13 +16,13 @@ from unittest.mock import Mock, call
 
 import pytest
 import torch
+from torch.utils.data.dataloader import DataLoader
+from torch.utils.data.sampler import BatchSampler, RandomSampler
+
 from lightning.fabric.accelerators.cuda import _clear_cuda_memory
 from lightning.pytorch import LightningModule, Trainer
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset
 from lightning.pytorch.utilities import CombinedLoader
-from torch.utils.data.dataloader import DataLoader
-from torch.utils.data.sampler import BatchSampler, RandomSampler
-
 from tests_pytorch.helpers.runif import RunIf
 
 
@@ -74,8 +74,8 @@ def test_evaluation_loop_sampler_set_epoch_called(tmp_path, use_batch_sampler):
     train_sampler = train_dataloader.batch_sampler.sampler if use_batch_sampler else train_dataloader.sampler
     val_sampler = val_dataloader.batch_sampler.sampler if use_batch_sampler else val_dataloader.sampler
 
-    # One for each epoch
-    assert train_sampler.set_epoch.mock_calls == [call(0), call(1)]
+    # Once before the iterator is created in `setup_data`, then one for each epoch
+    assert train_sampler.set_epoch.mock_calls == [call(0), call(0), call(1)]
     # One for each epoch + sanity check
     assert val_sampler.set_epoch.mock_calls == [call(0), call(0), call(1)]
 

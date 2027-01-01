@@ -12,13 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import os
+import sys
+from types import ModuleType
 from unittest import mock
 from unittest.mock import MagicMock, Mock
 
 import pytest
+
 from lightning.pytorch import Trainer
 from lightning.pytorch.demos.boring_classes import BoringModel
-from lightning.pytorch.loggers.mlflow import _MLFLOW_AVAILABLE, MLFlowLogger, _get_resolve_tags
+from lightning.pytorch.loggers.mlflow import (
+    _MLFLOW_AVAILABLE,
+    MLFlowLogger,
+    _get_resolve_tags,
+)
 
 
 def mock_mlflow_run_creation(logger, experiment_name=None, experiment_id=None, run_id=None):
@@ -115,6 +122,33 @@ def test_mlflow_run_name_setting(tmp_path):
     _ = logger.experiment
     default_tags = resolve_tags(None)
     client.create_run.assert_called_with(experiment_id="exp-id", tags=default_tags)
+
+    # passing a caller-owned tags dict with run_name does not mutate caller's dict in place
+    shared_tags = {"env": "staging"}
+    logger = MLFlowLogger("test", run_name="run-name-1", tags=shared_tags, save_dir=str(tmp_path))
+    logger = mock_mlflow_run_creation(logger, experiment_id="exp-id")
+    _ = logger.experiment
+    assert shared_tags == {"env": "staging"}
+    assert MLFLOW_RUN_NAME not in shared_tags
+
+
+@mock.patch("lightning.pytorch.loggers.mlflow._get_resolve_tags", Mock(return_value=lambda tags: tags))
+def test_mlflow_tags_not_mutated_in_place(mlflow_mock, monkeypatch, tmp_path):
+    """Test that passing a tags dict with run_name does not mutate the caller's dict in place."""
+    import sys
+    from types import ModuleType
+
+    mlflow_tags = ModuleType("mlflow_tags")
+    mlflow_tags.MLFLOW_RUN_NAME = "mlflow.runName"
+    monkeypatch.setitem(sys.modules, "mlflow.utils", ModuleType("utils"))
+    monkeypatch.setitem(sys.modules, "mlflow.utils.mlflow_tags", mlflow_tags)
+
+    shared_tags = {"env": "staging"}
+    logger = MLFlowLogger("test", run_name="run-name-1", tags=shared_tags, save_dir=str(tmp_path))
+    logger = mock_mlflow_run_creation(logger, experiment_id="exp-id", run_id="run-id-1")
+    _ = logger.experiment
+    assert shared_tags == {"env": "staging"}
+    assert logger.tags == {"env": "staging", "mlflow.runName": "run-name-1"}
 
 
 @mock.patch("lightning.pytorch.loggers.mlflow._get_resolve_tags", Mock())
@@ -260,22 +294,74 @@ def test_mlflow_logger_experiment_calls(mlflow_mock, tmp_path):
     )
 
 
+@pytest.mark.parametrize("synchronous", [False, True])
 @mock.patch("lightning.pytorch.loggers.mlflow._get_resolve_tags", Mock())
-def test_mlflow_logger_with_long_param_value(mlflow_mock, tmp_path):
-    """Test that long parameter values are truncated to 250 characters."""
+def test_mlflow_logger_experiment_calls_with_synchronous(mlflow_mock, tmp_path, synchronous):
+    """Test that the logger calls methods on the mlflow experiment with the specified synchronous flag."""
 
-    def _check_value_length(value, *args, **kwargs):
-        assert len(value) <= 250
+    time = mlflow_mock.entities.time
+    metric = mlflow_mock.entities.Metric
+    param = mlflow_mock.entities.Param
+    time.return_value = 1
 
-    mlflow_mock.entities.Param.side_effect = _check_value_length
+    mlflow_client = mlflow_mock.tracking.MlflowClient.return_value
+    mlflow_client.get_experiment_by_name.return_value = None
+    logger = MLFlowLogger(
+        "test", save_dir=str(tmp_path), artifact_location="my_artifact_location", synchronous=synchronous
+    )
+
+    params = {"test": "test_param"}
+    logger.log_hyperparams(params)
+
+    mlflow_client.log_batch.assert_called_once_with(
+        run_id=logger.run_id, params=[param(key="test", value="test_param")], synchronous=synchronous
+    )
+    param.assert_called_with(key="test", value="test_param")
+
+    metrics = {"some_metric": 10}
+    logger.log_metrics(metrics)
+
+    mlflow_client.log_batch.assert_called_with(
+        run_id=logger.run_id,
+        metrics=[metric(key="some_metric", value=10, timestamp=1000, step=0)],
+        synchronous=synchronous,
+    )
+    metric.assert_called_with(key="some_metric", value=10, timestamp=1000, step=0)
+
+    mlflow_client.create_experiment.assert_called_once_with(name="test", artifact_location="my_artifact_location")
+
+
+@mock.patch("lightning.pytorch.loggers.mlflow._get_resolve_tags", Mock())
+@mock.patch.dict("lightning.pytorch.loggers.mlflow.__dict__", {"_MLFLOW_SYNCHRONOUS_AVAILABLE": False})
+def test_mlflow_logger_no_synchronous_support(mlflow_mock, tmp_path):
+    """Test that the logger does not support synchronous flag."""
+    time = mlflow_mock.entities.time
+    time.return_value = 1
+
+    mlflow_client = mlflow_mock.tracking.MlflowClient.return_value
+    mlflow_client.get_experiment_by_name.return_value = None
+    with pytest.raises(ModuleNotFoundError):
+        MLFlowLogger("test", save_dir=str(tmp_path), artifact_location="my_artifact_location", synchronous=True)
+
+
+@pytest.mark.parametrize("limit", [None, 500])
+@mock.patch("lightning.pytorch.loggers.mlflow._get_resolve_tags", Mock())
+def test_mlflow_logger_with_long_param_value(mlflow_mock, tmp_path, monkeypatch, limit):
+    """Test that long parameter values are handled correctly."""
+    monkeypatch.setitem(sys.modules, "mlflow.utils.validation", None)
+    if limit is not None:
+        validation = ModuleType("mlflow.utils.validation")
+        validation.MAX_PARAM_VAL_LENGTH = limit
+        monkeypatch.setitem(sys.modules, "mlflow.utils.validation", validation)
 
     logger = MLFlowLogger("test", save_dir=str(tmp_path))
 
-    params = {"test": "test_param" * 50}
+    params = {"test": "test_param" * 100}
     logger.log_hyperparams(params)
 
-    # assert_called_once_with() won't properly check the parameter value.
     logger.experiment.log_batch.assert_called_once()
+    expected_limit = limit if limit is not None else 250
+    mlflow_mock.entities.Param.assert_called_once_with(key="test", value=params["test"][:expected_limit])
 
 
 @mock.patch("lightning.pytorch.loggers.mlflow._get_resolve_tags", Mock())

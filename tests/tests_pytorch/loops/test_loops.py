@@ -12,21 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import os
+import sys
+from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Dict, Iterator
+from typing import Any
 from unittest.mock import ANY, Mock
 
 import pytest
 import torch
+from torch.utils.data import RandomSampler
+from torch.utils.data.dataloader import DataLoader, _MultiProcessingDataLoaderIter
+
 from lightning.pytorch import LightningModule, Trainer
 from lightning.pytorch.callbacks import Callback, ModelCheckpoint, OnExceptionCheckpoint
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset
 from lightning.pytorch.loops import _Loop
 from lightning.pytorch.loops.progress import _BaseProgress
 from lightning.pytorch.utilities import CombinedLoader
-from torch.utils.data.dataloader import DataLoader, _MultiProcessingDataLoaderIter
-
+from lightning.pytorch.utilities.types import STEP_OUTPUT
 from tests_pytorch.helpers.runif import RunIf
 
 
@@ -86,10 +90,10 @@ def test_loop_restore():
 
             self.outputs.append(value)
 
-        def state_dict(self) -> Dict:
+        def state_dict(self) -> dict:
             return {"iteration_count": self.iteration_count, "outputs": self.outputs}
 
-        def load_state_dict(self, state_dict: Dict) -> None:
+        def load_state_dict(self, state_dict: dict) -> None:
             self.iteration_count = state_dict["iteration_count"]
             self.outputs = state_dict["outputs"]
 
@@ -139,10 +143,10 @@ def test_loop_hierarchy():
                 return
             loop.run()
 
-        def on_save_checkpoint(self) -> Dict:
+        def on_save_checkpoint(self) -> dict:
             return {"a": self.a}
 
-        def on_load_checkpoint(self, state_dict: Dict) -> None:
+        def on_load_checkpoint(self, state_dict: dict) -> None:
             self.a = state_dict["a"]
 
     trainer = Trainer()
@@ -226,7 +230,7 @@ def test_loop_restart_progress_multiple_dataloaders(tmp_path, n_dataloaders, sto
         trainer.fit(model)
 
     ckpt_path = str(tmp_path / "on_exception.ckpt")
-    checkpoint = torch.load(ckpt_path)["loops"]["fit_loop"]
+    checkpoint = torch.load(ckpt_path, weights_only=True)["loops"]["fit_loop"]
 
     trainer.fit_loop.load_state_dict(checkpoint)
 
@@ -285,7 +289,7 @@ def test_loop_state_on_exception(accumulate_grad_batches, stop_epoch, stop_batch
 
     ckpt_path = str(tmp_path / "on_exception.ckpt")
     assert os.path.exists(ckpt_path)
-    checkpoint = torch.load(ckpt_path)
+    checkpoint = torch.load(ckpt_path, weights_only=True)
 
     optim_progress = trainer.fit_loop.epoch_loop.automatic_optimization.optim_progress
     sch_progress = trainer.fit_loop.epoch_loop.scheduler_progress
@@ -396,12 +400,13 @@ def test_loop_state_on_exception(accumulate_grad_batches, stop_epoch, stop_batch
     assert state_dict == checkpoint["loops"]["fit_loop"]
 
     trainer.fit_loop.load_state_dict(checkpoint["loops"]["fit_loop"])
-    # test resetting manually, we expect all `ready` counters to be reset to `completed`
+    # test resetting manually, we expect the `ready` counter for batch to be reset to `completed`
+    # but the `ready` counter for epoch to not be reset, since we are still mid epoch
     trainer.fit_loop.reset()
     trainer.fit_loop.epoch_loop.reset()
 
     epoch_progress = trainer.fit_loop.epoch_progress
-    assert epoch_progress.current.ready == stop_epoch
+    assert epoch_progress.current.ready == stop_epoch + 1
     assert epoch_progress.current.completed == stop_epoch
 
     batch_progress = trainer.fit_loop.epoch_loop.batch_progress
@@ -417,7 +422,7 @@ def test_loop_state_on_exception(accumulate_grad_batches, stop_epoch, stop_batch
     state_dict = trainer.fit_loop.state_dict()
     assert state_dict != checkpoint["loops"]["fit_loop"]
     assert state_dict["epoch_progress"]["total"]["started"] == stop_epoch + 1
-    assert state_dict["epoch_progress"]["current"]["started"] == stop_epoch
+    assert state_dict["epoch_progress"]["current"]["started"] == stop_epoch + 1
 
 
 def test_loop_state_on_complete_run(tmp_path):
@@ -446,7 +451,7 @@ def test_loop_state_on_complete_run(tmp_path):
 
     ckpt_path = trainer.checkpoint_callback.best_model_path
     assert os.path.exists(ckpt_path)
-    checkpoint = torch.load(ckpt_path)
+    checkpoint = torch.load(ckpt_path, weights_only=True)
 
     n_sch_steps_total = n_epochs
     n_sch_steps_current = 1
@@ -547,7 +552,7 @@ def test_fit_loop_reset(tmp_path):
     trainer.fit(model)
 
     # reset state loaded from a checkpoint from mid-epoch
-    mid_epoch_ckpt = torch.load(str(tmp_path / "epoch=0-step=2.ckpt"))
+    mid_epoch_ckpt = torch.load(str(tmp_path / "epoch=0-step=2.ckpt"), weights_only=True)
     fit_loop = trainer.fit_loop
     epoch_loop = fit_loop.epoch_loop
     optimizer_loop = epoch_loop.automatic_optimization
@@ -557,28 +562,43 @@ def test_fit_loop_reset(tmp_path):
 
     # we load exactly what was saved - no reset yet
     fit_loop.load_state_dict(mid_epoch_ckpt["loops"]["fit_loop"])
-    # resetting from a mid-of-epoch checkpoint SHOULD NOT reset the current counters to 0
-    fit_loop.reset()
-    epoch_loop.reset()
 
     assert fit_loop.restarting
     assert fit_loop.epoch_progress.total.ready == 1
     assert fit_loop.epoch_progress.total.completed == 0  # the checkpoint was saved mid epoch
-    assert fit_loop.epoch_progress.current.ready == 0
+    assert fit_loop.epoch_progress.current.ready == 1
     assert fit_loop.epoch_progress.current.completed == 0
 
-    assert epoch_loop.restarting
     assert epoch_loop.batch_progress.total.ready == 2
     assert epoch_loop.batch_progress.total.processed == 2
     assert epoch_loop.batch_progress.total.completed == 1  # the checkpoint was saved on train_batch_end
-    assert epoch_loop.batch_progress.current.ready == 1  # currents get set to the completed value
-    assert epoch_loop.batch_progress.current.processed == 1
+    assert epoch_loop.batch_progress.current.ready == 2  # currents get set to the completed value
+    assert epoch_loop.batch_progress.current.processed == 2
     assert epoch_loop.batch_progress.current.completed == 1
+
+    fit_loop.reset()
+    epoch_loop.reset()
+
+    # resetting from a mid-of-epoch checkpoint SHOULD NOT reset the current counters to 0
+    assert fit_loop.restarting
+    assert fit_loop.epoch_progress.total.ready == 1
+    assert fit_loop.epoch_progress.total.completed == 0  # the checkpoint was saved mid epoch
+    assert fit_loop.epoch_progress.current.ready == 1
+    assert fit_loop.epoch_progress.current.completed == 0
+
+    # however it should increment completed batch progress, since it was saved immediately prior
+    assert epoch_loop.restarting
+    assert epoch_loop.batch_progress.total.ready == 2
+    assert epoch_loop.batch_progress.total.processed == 2
+    assert epoch_loop.batch_progress.total.completed == 2
+    assert epoch_loop.batch_progress.current.ready == 2
+    assert epoch_loop.batch_progress.current.processed == 2
+    assert epoch_loop.batch_progress.current.completed == 2
 
     assert optimizer_loop.restarting
 
     # reset state loaded from a checkpoint from the end of an epoch
-    end_of_epoch_ckpt = torch.load(str(tmp_path / "epoch=0-step=4.ckpt"))
+    end_of_epoch_ckpt = torch.load(str(tmp_path / "epoch=0-step=4.ckpt"), weights_only=True)
     fit_loop = trainer.fit_loop
     epoch_loop = fit_loop.epoch_loop
     fit_loop.restarting = False
@@ -587,23 +607,385 @@ def test_fit_loop_reset(tmp_path):
 
     # we load exactly what was saved - no reset yet
     fit_loop.load_state_dict(end_of_epoch_ckpt["loops"]["fit_loop"])
+
+    assert fit_loop.restarting
+    assert fit_loop.epoch_progress.total.ready == 1
+    assert fit_loop.epoch_progress.total.completed == 0
+    assert fit_loop.epoch_progress.current.ready == 1
+    assert fit_loop.epoch_progress.current.completed == 0
+
     # resetting from a end-of-epoch checkpoint SHOULD reset the current counters to 0
     fit_loop.reset()
     epoch_loop.reset()
 
+    # resetting from a mid-of-epoch checkpoint SHOULD NOT reset the current counters to 0
+    # since we are restarting at the end of epoch, we need to see `completed` being updated after reset
     assert fit_loop.restarting
     assert fit_loop.epoch_progress.total.ready == 1
-    assert fit_loop.epoch_progress.total.completed == 0  # the checkpoint saves before the epoch completes
-    assert fit_loop.epoch_progress.current.ready == 0
-    assert fit_loop.epoch_progress.current.completed == 0
+    assert fit_loop.epoch_progress.total.completed == 1
+    assert fit_loop.epoch_progress.current.ready == 1
+    assert fit_loop.epoch_progress.current.completed == 1
 
+    # however it should increment completed batch progress, since it was saved immediately prior
     assert epoch_loop.restarting
     assert epoch_loop.batch_progress.total.ready == 4
     assert epoch_loop.batch_progress.total.processed == 4
-    assert epoch_loop.batch_progress.total.completed == 3  # the checkpoint was saved on train_batch_end
-    assert epoch_loop.batch_progress.current.ready == 3  # currents get set to the completed value
-    assert epoch_loop.batch_progress.current.processed == 3
-    assert epoch_loop.batch_progress.current.completed == 3
+    assert epoch_loop.batch_progress.total.completed == 4
+    assert epoch_loop.batch_progress.current.ready == 0
+    assert epoch_loop.batch_progress.current.processed == 0
+    assert epoch_loop.batch_progress.current.completed == 0
+
+
+class _EpochRecordingSampler(RandomSampler):
+    """Like `DistributedSampler`, reads `self.epoch` when the permutation is drawn in `__iter__`."""
+
+    def __init__(self, data_source, log_file):
+        super().__init__(data_source)
+        self.epoch = 0
+        self.log_file = log_file
+
+    def set_epoch(self, epoch):
+        self.epoch = epoch
+
+    def __iter__(self):
+        # the sampler is iterated in the main process, but log to a file to be robust against `spawn` start methods
+        with open(self.log_file, "a") as f:
+            f.write(f"{self.epoch}\n")
+        yield from super().__iter__()
+
+
+@pytest.mark.skipif(sys.platform in ["darwin", "win32"], reason="Skip on windows & macOS due to multiprocessing issues")
+@pytest.mark.parametrize("save_on_last_batch", [False, True])
+def test_resume_sets_sampler_epoch_before_iterator_creation(tmp_path, save_on_last_batch):
+    """Test that the first epoch of a resumed run draws its sampler permutation with the restored epoch."""
+    log_file = tmp_path / "sampler_epochs.log"
+    dataset = RandomDataset(32, 8)
+
+    def make_dataloader():
+        return DataLoader(dataset, sampler=_EpochRecordingSampler(dataset, str(log_file)), batch_size=4, num_workers=1)
+
+    def read_epochs():
+        epochs = [int(line) for line in log_file.read_text().split()]
+        log_file.write_text("")
+        return epochs
+
+    trainer_kwargs = {
+        "default_root_dir": tmp_path,
+        "accelerator": "cpu",
+        "limit_val_batches": 0,
+        "enable_model_summary": False,
+        "enable_progress_bar": False,
+        "logger": False,
+    }
+    if save_on_last_batch:
+        # saved in `on_train_batch_end` of the last batch of epoch 1 (2 batches per epoch)
+        checkpoint_callback = ModelCheckpoint(dirpath=tmp_path, every_n_train_steps=4, save_top_k=-1)
+        ckpt_path = tmp_path / "epoch=1-step=4.ckpt"
+    else:
+        checkpoint_callback = ModelCheckpoint(dirpath=tmp_path, save_last=True, save_top_k=0)
+        ckpt_path = tmp_path / "last.ckpt"
+
+    trainer = Trainer(**trainer_kwargs, max_epochs=2, callbacks=[checkpoint_callback])
+    trainer.fit(BoringModel(), make_dataloader())
+    assert read_epochs() == [0, 1]
+
+    trainer = Trainer(**trainer_kwargs, max_epochs=4, enable_checkpointing=False)
+    trainer.fit(BoringModel(), make_dataloader(), ckpt_path=ckpt_path)
+    # the sampler may be iterated more than once per epoch (the iterator is re-created), but never with a stale epoch
+    assert sorted(set(read_epochs())) == [2, 3]
+
+
+def compare_state_dicts(dict1, dict2):
+    def compare_leaves(d1, d2):
+        result = {}
+        all_keys = set(d1.keys()).union(d2.keys())
+
+        for key in all_keys:
+            val1 = d1.get(key, None)
+            val2 = d2.get(key, None)
+
+            if isinstance(val1, dict) and isinstance(val2, dict):
+                res = compare_leaves(val1, val2)
+                if res:
+                    result[key] = res
+            elif isinstance(val1, dict) or isinstance(val2, dict):
+                raise ValueError("dicts have different leaves")
+            elif isinstance(val1, torch.Tensor) and isinstance(val2, torch.Tensor):
+                diff = torch.norm(val1 - val2)
+                if diff > 1e-8:
+                    result[key] = f"{diff} > 1e-8"
+            elif isinstance(val1, float) and isinstance(val2, float):
+                if abs(val1 - val2) > 1e-8:
+                    result[key] = f"{val1} != {val2}"
+            elif val1 != val2:
+                result[key] = f"{val1} != {val2}"
+        return result
+
+    return compare_leaves(dict1, dict2)
+
+
+class RangeDataset(torch.utils.data.Dataset):
+    def __init__(self, size: int, length: int):
+        self.len = length
+        data = torch.arange(0, size) / size
+        self.data = data.unsqueeze(0).repeat(length, 1)
+
+    def __getitem__(self, index: int) -> torch.Tensor:
+        return self.data[index]
+
+    def __len__(self) -> int:
+        return self.len
+
+
+class PredictableBoringModel(BoringModel):
+    def __init__(self) -> None:
+        super().__init__()
+        self.last_loss = float("inf")
+
+    def train_dataloader(self) -> DataLoader:
+        return DataLoader(RangeDataset(32, 64))
+
+    def val_dataloader(self) -> DataLoader:
+        return DataLoader(RangeDataset(32, 64))
+
+    def test_dataloader(self) -> DataLoader:
+        return DataLoader(RangeDataset(32, 64))
+
+    def predict_dataloader(self) -> DataLoader:
+        return DataLoader(RangeDataset(32, 64))
+
+    def training_step(self, batch: Any, batch_idx: int) -> STEP_OUTPUT:
+        loss = self.step(batch)
+        self.last_loss = loss
+        return {"loss": loss}
+
+
+def test_restart_parity(tmp_path):
+    model = PredictableBoringModel()
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path,
+        every_n_train_steps=2,
+        save_top_k=-1,
+    )
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=4,
+        max_epochs=4,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+    )
+    trainer.fit(model)
+    loss = model.last_loss
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=4,
+        max_epochs=4,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+    )
+    trainer.fit(model, ckpt_path=str(tmp_path / "epoch=0-step=2.ckpt"))
+    loss_v1 = model.last_loss
+
+    assert abs(loss - loss_v1) < 1e-8
+
+    end_of_epoch_ckpt = torch.load(str(tmp_path / "epoch=0-step=4.ckpt"), weights_only=True)
+    end_of_epoch_ckpt_v1 = torch.load(str(tmp_path / "epoch=0-step=4-v1.ckpt"), weights_only=True)
+
+    assert compare_state_dicts(end_of_epoch_ckpt["loops"], end_of_epoch_ckpt_v1["loops"]) == {}
+    assert compare_state_dicts(end_of_epoch_ckpt["lr_schedulers"][0], end_of_epoch_ckpt_v1["lr_schedulers"][0]) == {}
+    assert end_of_epoch_ckpt["epoch"] == end_of_epoch_ckpt_v1["epoch"]
+    assert end_of_epoch_ckpt["global_step"] == end_of_epoch_ckpt_v1["global_step"]
+    assert compare_state_dicts(end_of_epoch_ckpt["state_dict"], end_of_epoch_ckpt_v1["state_dict"]) == {}
+
+    mid_epoch_ckpt = torch.load(str(tmp_path / "epoch=1-step=6.ckpt"), weights_only=True)
+    mid_epoch_ckpt_v1 = torch.load(str(tmp_path / "epoch=1-step=6-v1.ckpt"), weights_only=True)
+
+    assert compare_state_dicts(mid_epoch_ckpt["loops"], mid_epoch_ckpt_v1["loops"]) == {}
+    assert compare_state_dicts(mid_epoch_ckpt["lr_schedulers"][0], mid_epoch_ckpt_v1["lr_schedulers"][0]) == {}
+    assert mid_epoch_ckpt["epoch"] == mid_epoch_ckpt_v1["epoch"]
+    assert mid_epoch_ckpt["global_step"] == mid_epoch_ckpt_v1["global_step"]
+    assert compare_state_dicts(mid_epoch_ckpt["state_dict"], mid_epoch_ckpt_v1["state_dict"]) == {}
+
+    end_of_epoch_ckpt = torch.load(str(tmp_path / "epoch=1-step=8.ckpt"), weights_only=True)
+    end_of_epoch_ckpt_v1 = torch.load(str(tmp_path / "epoch=1-step=8-v1.ckpt"), weights_only=True)
+
+    assert compare_state_dicts(end_of_epoch_ckpt["loops"], end_of_epoch_ckpt_v1["loops"]) == {}
+    assert compare_state_dicts(end_of_epoch_ckpt["lr_schedulers"][0], end_of_epoch_ckpt_v1["lr_schedulers"][0]) == {}
+    assert end_of_epoch_ckpt["epoch"] == end_of_epoch_ckpt_v1["epoch"]
+    assert end_of_epoch_ckpt["global_step"] == end_of_epoch_ckpt_v1["global_step"]
+    assert compare_state_dicts(end_of_epoch_ckpt["state_dict"], end_of_epoch_ckpt_v1["state_dict"]) == {}
+
+
+def test_restart_with_val_parity(tmp_path):
+    model = PredictableBoringModel()
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path,
+        every_n_train_steps=2,
+        save_top_k=-1,
+    )
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=4,
+        max_epochs=4,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        limit_val_batches=4,
+        val_check_interval=2,
+    )
+    trainer.fit(model)
+    loss = model.last_loss
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=4,
+        max_epochs=4,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        limit_val_batches=4,
+        val_check_interval=2,
+    )
+    trainer.fit(model, ckpt_path=str(tmp_path / "epoch=0-step=2.ckpt"))
+    loss_v1 = model.last_loss
+
+    assert abs(loss - loss_v1) < 1e-8
+
+    end_of_epoch_ckpt = torch.load(str(tmp_path / "epoch=0-step=4.ckpt"), weights_only=True)
+    end_of_epoch_ckpt_v1 = torch.load(str(tmp_path / "epoch=0-step=4-v1.ckpt"), weights_only=True)
+
+    assert compare_state_dicts(end_of_epoch_ckpt["loops"], end_of_epoch_ckpt_v1["loops"]) == {}
+    assert compare_state_dicts(end_of_epoch_ckpt["lr_schedulers"][0], end_of_epoch_ckpt_v1["lr_schedulers"][0]) == {}
+    assert end_of_epoch_ckpt["epoch"] == end_of_epoch_ckpt_v1["epoch"]
+    assert end_of_epoch_ckpt["global_step"] == end_of_epoch_ckpt_v1["global_step"]
+    assert compare_state_dicts(end_of_epoch_ckpt["state_dict"], end_of_epoch_ckpt_v1["state_dict"]) == {}
+
+    mid_epoch_ckpt = torch.load(str(tmp_path / "epoch=1-step=6.ckpt"), weights_only=True)
+    mid_epoch_ckpt_v1 = torch.load(str(tmp_path / "epoch=1-step=6-v1.ckpt"), weights_only=True)
+
+    assert compare_state_dicts(mid_epoch_ckpt["loops"], mid_epoch_ckpt_v1["loops"]) == {}
+    assert compare_state_dicts(mid_epoch_ckpt["lr_schedulers"][0], mid_epoch_ckpt_v1["lr_schedulers"][0]) == {}
+    assert mid_epoch_ckpt["epoch"] == mid_epoch_ckpt_v1["epoch"]
+    assert mid_epoch_ckpt["global_step"] == mid_epoch_ckpt_v1["global_step"]
+    assert compare_state_dicts(mid_epoch_ckpt["state_dict"], mid_epoch_ckpt_v1["state_dict"]) == {}
+
+    end_of_epoch_ckpt = torch.load(str(tmp_path / "epoch=1-step=8.ckpt"), weights_only=True)
+    end_of_epoch_ckpt_v1 = torch.load(str(tmp_path / "epoch=1-step=8-v1.ckpt"), weights_only=True)
+
+    assert compare_state_dicts(end_of_epoch_ckpt["loops"], end_of_epoch_ckpt_v1["loops"]) == {}
+    assert compare_state_dicts(end_of_epoch_ckpt["lr_schedulers"][0], end_of_epoch_ckpt_v1["lr_schedulers"][0]) == {}
+    assert end_of_epoch_ckpt["epoch"] == end_of_epoch_ckpt_v1["epoch"]
+    assert end_of_epoch_ckpt["global_step"] == end_of_epoch_ckpt_v1["global_step"]
+    assert compare_state_dicts(end_of_epoch_ckpt["state_dict"], end_of_epoch_ckpt_v1["state_dict"]) == {}
+
+
+def test_restart_from_last_parity(tmp_path):
+    model = PredictableBoringModel()
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path,
+        save_last=True,
+        save_top_k=-1,
+    )
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=2,
+        max_epochs=4,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+    )
+    trainer.fit(model)
+
+    last_ckpt_1 = torch.load(str(tmp_path / "last.ckpt"), weights_only=True)
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=2,
+        max_epochs=2,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+    )
+    trainer.fit(model)
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=2,
+        max_epochs=4,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+    )
+    trainer.fit(model, ckpt_path=str(tmp_path / "last.ckpt"))
+
+    last_ckpt_2 = torch.load(str(tmp_path / "last.ckpt"), weights_only=True)
+
+    assert compare_state_dicts(last_ckpt_1["loops"], last_ckpt_2["loops"]) == {}
+
+
+def test_restart_from_last_with_val_parity(tmp_path):
+    model = PredictableBoringModel()
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=tmp_path,
+        save_last=True,
+        save_top_k=-1,
+    )
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=2,
+        max_epochs=4,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        limit_val_batches=2,
+        val_check_interval=2,
+    )
+    trainer.fit(model)
+
+    last_ckpt_1 = torch.load(str(tmp_path / "last.ckpt"), weights_only=True)
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=2,
+        max_epochs=2,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        limit_val_batches=2,
+        val_check_interval=2,
+    )
+    trainer.fit(model)
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        limit_train_batches=2,
+        max_epochs=4,
+        callbacks=[checkpoint_callback],
+        logger=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+        limit_val_batches=2,
+        val_check_interval=2,
+    )
+    trainer.fit(model, ckpt_path=str(tmp_path / "last.ckpt"))
+
+    last_ckpt_2 = torch.load(str(tmp_path / "last.ckpt"), weights_only=True)
+
+    assert compare_state_dicts(last_ckpt_1["loops"], last_ckpt_2["loops"]) == {}
 
 
 @pytest.mark.parametrize(
@@ -696,7 +1078,7 @@ def test_fit_can_fail_during_validation(train_datasets, val_datasets, val_check_
         trainer.fit(model)
 
     assert os.path.exists(ckpt_path)
-    checkpoint = torch.load(ckpt_path)["loops"]["fit_loop"]
+    checkpoint = torch.load(ckpt_path, weights_only=True)["loops"]["fit_loop"]
 
     per_val_train_batches = int(n_batches * val_check_interval)
     assert checkpoint["epoch_loop.batch_progress"] == {
@@ -790,9 +1172,9 @@ def test_workers_are_shutdown(tmp_path, should_fail, persistent_workers):
             super().__init__(*args, **kwargs)
             self.dataloader = dataloader
 
-        def _shutdown_workers(self):
+        def __del__(self):
             self.dataloader.shutdown_workers_epochs.append(trainer.current_epoch)
-            super()._shutdown_workers()
+            super().__del__()
 
     class TestDataLoader(DataLoader):
         def __init__(self, *args, **kwargs):
@@ -816,8 +1198,8 @@ def test_workers_are_shutdown(tmp_path, should_fail, persistent_workers):
         trainer.fit(model, train_dataloader, val_dataloader)
 
     if persistent_workers:
-        # workers get created and persist until the teardown in the final epoch
-        expected = [trainer.current_epoch, trainer.current_epoch]  # once epoch end, once on teardown
+        # workers persist across epochs and are shut down exactly once via __del__.
+        expected = [trainer.current_epoch]
     elif should_fail:
         expected = [
             # <-- iter() on epoch 0, workers get created
@@ -834,8 +1216,7 @@ def test_workers_are_shutdown(tmp_path, should_fail, persistent_workers):
     assert train_dataloader.shutdown_workers_epochs == expected
 
     if persistent_workers:
-        # workers get created and persist until the teardown in the final epoch
-        expected = [trainer.current_epoch, trainer.current_epoch]  # once epoch end, once on teardown
+        expected = [trainer.current_epoch]
     elif should_fail:
         expected = [
             # <-- iter() on sanity check, workers get created
@@ -906,6 +1287,16 @@ class StatefulIterable(NotStatefulIterable):
         self.index = state_dict["index"] + 1
 
 
+class EagerStatefulIterable(StatefulIterable):
+    def __iter__(self):
+        return self._iterate_from(self.index)
+
+    def _iterate_from(self, start):
+        for index in range(start, len(self)):
+            self.index = index
+            yield index
+
+
 @pytest.mark.parametrize(
     ("train_dataloader_factory", "has_state", "batches_before", "batches_after"),
     [
@@ -913,6 +1304,7 @@ class StatefulIterable(NotStatefulIterable):
         (lambda: [], False, [], []),
         # Single stateful DataLoader
         (lambda: StatefulIterable(), True, [0, 1], [2, 3]),
+        pytest.param(EagerStatefulIterable, True, [0, 1], [2, 3], id="eager"),
         # Single, not stateful DataLoader
         (lambda: CombinedLoader(NotStatefulIterable()), False, [0, 1], [0, 1]),
         # Single stateful DataLoader
@@ -928,8 +1320,9 @@ class StatefulIterable(NotStatefulIterable):
         ),
     ],
 )
+@pytest.mark.parametrize("access_estimated_stepping_batches", [False, True])
 def test_fit_loop_save_and_restore_dataloaders(
-    train_dataloader_factory, has_state, batches_before, batches_after, tmp_path
+    train_dataloader_factory, has_state, batches_before, batches_after, access_estimated_stepping_batches, tmp_path
 ):
     """Test that the CheckpointConnector saves the state of stateful dataloaders."""
 
@@ -937,6 +1330,12 @@ def test_fit_loop_save_and_restore_dataloaders(
         def __init__(self):
             super().__init__()
             self.seen_data = []
+
+        def configure_optimizers(self):
+            if access_estimated_stepping_batches:
+                # sets up the dataloaders before the loop state gets restored from the checkpoint (#20550)
+                _ = int(self.trainer.estimated_stepping_batches)
+            return super().configure_optimizers()
 
         def training_step(self, batch, batch_idx):
             self.seen_data.append(batch)
@@ -956,14 +1355,15 @@ def test_fit_loop_save_and_restore_dataloaders(
     }
 
     # Train for 2 steps
+    # `max_epochs` is set so that `estimated_stepping_batches` cannot take the infinite-training shortcut
     model = DummyModel()
-    trainer = Trainer(**trainer_kwargs, max_steps=2)
+    trainer = Trainer(**trainer_kwargs, max_steps=2, max_epochs=10)
     trainer.fit(model)
     assert model.seen_data == batches_before
 
     # Save a checkpoint
     trainer.save_checkpoint(tmp_path / "checkpoint.ckpt")
-    checkpoint = torch.load(tmp_path / "checkpoint.ckpt")
+    checkpoint = torch.load(tmp_path / "checkpoint.ckpt", weights_only=True)
     if has_state:
         assert checkpoint["loops"]["fit_loop"]["state_dict"]["combined_loader"]
     else:
@@ -971,6 +1371,45 @@ def test_fit_loop_save_and_restore_dataloaders(
 
     # Restore training from step 2 and continue 2 more steps
     model = DummyModel()
-    trainer = Trainer(**trainer_kwargs, max_steps=4)
+    trainer = Trainer(**trainer_kwargs, max_steps=4, max_epochs=10)
     trainer.fit(model, ckpt_path=(tmp_path / "checkpoint.ckpt"))
     assert model.seen_data == batches_after
+
+
+def test_fit_loop_resume_from_last_batch_checkpoint_without_validation(tmp_path):
+    """Resuming twice from step checkpoints saved on an epoch's last batch must not repeat or double-count epochs."""
+
+    class StopAfterEpoch(Callback):
+        def __init__(self, epoch):
+            self.epoch = epoch
+
+        def on_train_epoch_end(self, trainer, pl_module):
+            if trainer.current_epoch == self.epoch:
+                trainer.should_stop = True
+
+    def make_trainer(stop_epoch=None):
+        callbacks = [ModelCheckpoint(dirpath=tmp_path, filename="{epoch}-{step}", every_n_train_steps=2, save_top_k=-1)]
+        if stop_epoch is not None:
+            callbacks.append(StopAfterEpoch(stop_epoch))
+        return Trainer(
+            default_root_dir=tmp_path,
+            max_epochs=3,
+            limit_train_batches=4,
+            limit_val_batches=0,
+            callbacks=callbacks,
+            logger=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+
+    make_trainer(stop_epoch=0).fit(BoringModel())
+
+    trainer = make_trainer(stop_epoch=1)
+    trainer.fit(BoringModel(), ckpt_path=str(tmp_path / "epoch=0-step=4.ckpt"))
+    assert trainer.fit_loop.epoch_progress.total.completed == 2
+
+    trainer = make_trainer()
+    trainer.fit(BoringModel(), ckpt_path=str(tmp_path / "epoch=1-step=8.ckpt"))
+    assert trainer.global_step == 12
+    progress = trainer.fit_loop.epoch_progress.total
+    assert progress.ready == progress.started == progress.processed == progress.completed == 3
