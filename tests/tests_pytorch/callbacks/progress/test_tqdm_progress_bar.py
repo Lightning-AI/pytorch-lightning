@@ -338,7 +338,7 @@ def test_tqdm_progress_bar_value_on_colab(tmp_path):
 @pytest.mark.parametrize(
     ("refresh_rate", "env_value", "expected"),
     [
-        (0, 1, 1),
+        (0, 1, 0),  # TQDM_MINITERS should NOT re-enable a disabled progress bar (refresh_rate=0)
         (1, 0, 1),
         (1, 1, 1),
         (2, 1, 2),
@@ -349,6 +349,9 @@ def test_tqdm_progress_bar_refresh_rate_via_env_variable(refresh_rate, env_value
     with mock.patch.dict(os.environ, {"TQDM_MINITERS": str(env_value)}):
         bar = TQDMProgressBar(refresh_rate=refresh_rate)
     assert bar.refresh_rate == expected
+    # Also verify is_enabled and is_disabled properties
+    assert bar.is_enabled == (expected > 0)
+    assert bar.is_disabled == (expected == 0)
 
 
 @pytest.mark.parametrize(
