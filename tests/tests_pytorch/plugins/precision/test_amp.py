@@ -18,6 +18,7 @@ import torch
 from torch import nn
 from torch.optim import Optimizer
 
+from lightning.pytorch.loops.optimization.automatic import Closure, ClosureResult
 from lightning.pytorch.plugins import MixedPrecision
 from lightning.pytorch.utilities import GradClipAlgorithmType
 from lightning.pytorch.utilities.imports import _TORCH_GREATER_EQUAL_2_11
@@ -214,3 +215,22 @@ def test_amp_forward_context_keeps_cache_enabled():
 
     with amp.forward_context():
         assert torch.is_autocast_cache_enabled()
+
+
+def test_amp_optimizer_step_skips_unscaling_when_backward_fn_is_none():
+    """When automatic optimization constructs a Closure with backward_fn=None, AMP must skip GradScaler."""
+    scaler = Mock()
+    plugin = MixedPrecision(precision="16-mixed", device="cuda:0", scaler=scaler)
+    plugin._after_closure = Mock()
+    model = Mock(automatic_optimization=True)
+    optimizer = torch.optim.SGD([nn.Parameter(torch.zeros(()))], lr=0.1)
+
+    loss = torch.tensor(1.0)
+    closure = Closure(step_fn=lambda: ClosureResult(loss), backward_fn=None, zero_grad_fn=None)
+    result = plugin.optimizer_step(optimizer, model=model, closure=closure)
+
+    assert torch.equal(result, loss)
+    assert plugin.optimizer_step_was_skipped
+    scaler.unscale_.assert_not_called()
+    scaler.step.assert_not_called()
+    scaler.update.assert_not_called()

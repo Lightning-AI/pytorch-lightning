@@ -171,11 +171,11 @@ class _AutomaticOptimization(_Loop):
         """
         closure = self._make_closure(kwargs, optimizer, batch_idx)
 
-        if (
+        if self._skip_backward or (
             # when the strategy handles accumulation, we want to always call the optimizer step
             not self.trainer.strategy.handles_gradient_accumulation and self.trainer.fit_loop._should_accumulate()
         ):
-            # For gradient accumulation
+            # For gradient accumulation (or when backward is skipped, e.g. SWA BatchNorm update epoch)
 
             # -------------------
             # calculate loss (train step + train step end)
