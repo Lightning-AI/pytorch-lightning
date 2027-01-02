@@ -243,7 +243,8 @@ class _TrainingEpochLoop(loops._Loop):
         #       2. Not resuming from checkpoint (not is_resuming)
         #       3. Past first epoch (current_epoch > 0)
         if self.trainer.current_epoch > 0 and not self.trainer.fit_loop.is_resuming and not self.restarting:
-            iter(data_fetcher)  # creates the iterator inside the fetcher
+            with self.trainer.profiler.profile("setup_train_dataloader"):
+                iter(data_fetcher)  # creates the iterator inside the fetcher
 
         # add the previous `fetched` value to properly track `is_last_batch` with no prefetching
         data_fetcher.fetched += self.batch_progress.current.ready

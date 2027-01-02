@@ -231,7 +231,8 @@ class _FitLoop(_Loop):
                 assert self._data_fetcher is not None
                 for dl in self._combined_loader.flattened:
                     _set_sampler_epoch(dl, self.epoch_progress.current.processed)
-                iter(self._data_fetcher)  # creates the iterator inside the fetcher
+                with self.trainer.profiler.profile("setup_train_dataloader"):
+                    iter(self._data_fetcher)  # creates the iterator inside the fetcher
             return
 
         trainer = self.trainer
