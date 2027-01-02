@@ -634,3 +634,69 @@ def test_scale_batch_size_max_trials_modes(tmp_path, max_trials, mode, init_val,
         init_val=init_val,
     )
     assert result == expected
+
+
+@pytest.mark.parametrize("mode", ["power", "binsearch"])
+@pytest.mark.parametrize("init_val", [2, 16])
+def test_scale_batch_size_respects_non_power_of_two_max_val(tmp_path, mode, init_val):
+    """Test that non-power-of-two max_val caps both initial and scaled batch sizes."""
+    seen_batch_sizes = []
+
+    class TrackingBatchSizeModel(BatchSizeModel):
+        def training_step(self, batch, batch_idx):
+            seen_batch_sizes.append(batch.shape[0])
+            return super().training_step(batch, batch_idx)
+
+    model = TrackingBatchSizeModel(batch_size=init_val)
+    trainer = Trainer(default_root_dir=tmp_path, max_epochs=1, logger=False, enable_checkpointing=False)
+    result = Tuner(trainer).scale_batch_size(
+        model, mode=mode, init_val=init_val, max_trials=5, steps_per_trial=1, margin=0.0, max_val=10
+    )
+    assert result == 10
+    assert model.batch_size == 10
+    assert seen_batch_sizes[-1] == 10
+    assert max(seen_batch_sizes) <= 10
+
+
+@pytest.mark.parametrize(
+    ("mode", "max_val", "dataset_len", "expected"),
+    [
+        ("power", 8, 64, 4),
+        ("binsearch", 8, 64, 7),
+        ("power", 10, 64, 8),
+        ("power", 8, 8, 4),
+        ("binsearch", 8, 8, 7),
+    ],
+)
+def test_scale_batch_size_tests_max_val_for_oom(tmp_path, mode, max_val, dataset_len, expected):
+    """Test that reaching max_val (including at dataset length) still runs a trial and backs off on OOM."""
+
+    class BoundedOOMModel(FailsAtBatchSizeBoringModel):
+        def train_dataloader(self):
+            return DataLoader(RandomDataset(32, dataset_len), batch_size=self.batch_size)
+
+    model = BoundedOOMModel(batch_size=2, fail_at=max_val)
+    trainer = Trainer(default_root_dir=tmp_path, max_epochs=1, logger=False, enable_checkpointing=False)
+    result = Tuner(trainer).scale_batch_size(
+        model, mode=mode, init_val=2, max_trials=6, steps_per_trial=1, margin=0.0, max_val=max_val
+    )
+    assert result == expected
+    assert model.batch_size == expected
+
+
+def test_scale_batch_size_power_allows_max_val_above_default(tmp_path):
+    """Test that power mode honors max_val values larger than the default 8192."""
+
+    class LargeBatchModel(BatchSizeModel):
+        def train_dataloader(self):
+            return DataLoader(RandomDataset(32, 16384), batch_size=self.batch_size)
+
+    model = LargeBatchModel(batch_size=8192)
+    trainer = Trainer(
+        default_root_dir=tmp_path, max_epochs=1, limit_val_batches=0, logger=False, enable_checkpointing=False
+    )
+    result = Tuner(trainer).scale_batch_size(
+        model, mode="power", init_val=8192, max_trials=3, steps_per_trial=1, max_val=16384
+    )
+    assert result == 16384
+    assert model.batch_size == 16384
