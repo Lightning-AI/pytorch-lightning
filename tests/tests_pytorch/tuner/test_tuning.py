@@ -47,3 +47,26 @@ def test_tuner_with_already_configured_learning_rate_finder():
 
     with pytest.raises(ValueError, match=r"Trainer is already configured with a `LearningRateFinder`"):
         tuner.lr_find(model)
+
+
+def test_tuner_removes_temporary_callbacks_on_error(tmp_path):
+    """Test that Tuner removes its temporary BatchSizeFinder and LearningRateFinder callbacks if fit raises."""
+
+    class FailingBatchModel(BoringModel):
+        batch_size = 2
+        lr = 1e-3
+
+        def training_step(self, batch, batch_idx):
+            raise RuntimeError("boom")
+
+    trainer = Trainer(default_root_dir=tmp_path, max_epochs=1, enable_checkpointing=False, logger=False)
+    expected_callbacks = list(trainer.callbacks)
+    tuner = Tuner(trainer)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        tuner.scale_batch_size(FailingBatchModel(), steps_per_trial=1, max_trials=1)
+    assert trainer.callbacks == expected_callbacks
+
+    with pytest.raises(RuntimeError, match="boom"):
+        tuner.lr_find(FailingBatchModel(), num_training=5)
+    assert trainer.callbacks == expected_callbacks

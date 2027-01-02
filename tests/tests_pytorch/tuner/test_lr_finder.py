@@ -24,11 +24,12 @@ import torch
 from lightning_utilities.test.warning import no_warning_call
 
 from lightning.pytorch import LightningModule, Trainer, seed_everything
-from lightning.pytorch.callbacks import EarlyStopping
+from lightning.pytorch.callbacks import Callback, EarlyStopping, TQDMProgressBar
 from lightning.pytorch.callbacks.finetuning import BackboneFinetuning
 from lightning.pytorch.callbacks.lr_finder import LearningRateFinder
 from lightning.pytorch.demos.boring_classes import BoringModel
-from lightning.pytorch.tuner.lr_finder import _LRFinder
+from lightning.pytorch.loggers import CSVLogger
+from lightning.pytorch.tuner.lr_finder import _LRCallback, _LRFinder
 from lightning.pytorch.tuner.tuning import Tuner
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.types import STEP_OUTPUT
@@ -59,6 +60,8 @@ def test_error_with_multiple_optimizers(tmp_path):
 
     with pytest.raises(MisconfigurationException, match="only works with single optimizer"):
         tuner.lr_find(model)
+
+    assert not any(isinstance(cb, _LRCallback) for cb in trainer.callbacks)
 
 
 def test_model_reset_correctly(tmp_path):
@@ -901,3 +904,92 @@ def test_lr_finder_respects_weights_only(tmp_path):
 
     assert lr_finder is not None
     assert hasattr(lr_finder, "results")
+
+
+@pytest.mark.parametrize("use_callback", [False, True])
+@pytest.mark.parametrize("disable_progress_bar", [False, True])
+def test_lr_finder_restores_trainer_state_on_error(tmp_path, use_callback, disable_progress_bar):
+    """Test that callbacks, loggers, loop limits, and optimizer/scheduler configs are restored on error."""
+
+    class FailingModel(BoringModel):
+        def __init__(self):
+            super().__init__()
+            self.lr = 1e-3
+            self.should_fail = True
+
+        def training_step(self, batch, batch_idx):
+            if self.should_fail and batch_idx >= 1:
+                raise RuntimeError("Intentional failure during lr_find")
+            return super().training_step(batch, batch_idx)
+
+    class MarkerCallback(Callback):
+        def __init__(self):
+            self.fit_completed = False
+
+        def on_fit_end(self, trainer, pl_module):
+            self.fit_completed = True
+
+    model = FailingModel()
+    marker = MarkerCallback()
+    progress_bar = TQDMProgressBar()
+    if disable_progress_bar:
+        progress_bar.disable()
+    callbacks = [marker, progress_bar]
+    if use_callback:
+        callbacks.append(LearningRateFinder(num_training_steps=5))
+
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_steps=42,
+        limit_val_batches=2,
+        enable_checkpointing=False,
+        enable_model_summary=False,
+        logger=CSVLogger(tmp_path),
+        callbacks=callbacks,
+    )
+
+    watched = [
+        "callbacks",
+        "loggers",
+        "max_steps",
+        "fit_loop.max_steps",
+        "limit_val_batches",
+        "should_stop",
+    ]
+    expected = {attr: getattr_recursive(trainer, attr) for attr in watched}
+    expected_callbacks = list(trainer.callbacks)
+    expected_loggers = list(trainer.loggers)
+
+    created_bars = []
+    orig_on_train_batch_start = _LRCallback.on_train_batch_start
+
+    def tracking_on_train_batch_start(self, *args, **kwargs):
+        orig_on_train_batch_start(self, *args, **kwargs)
+        if self.progress_bar is not None and self.progress_bar not in created_bars:
+            created_bars.append(self.progress_bar)
+
+    with (
+        mock.patch.object(_LRCallback, "on_train_batch_start", tracking_on_train_batch_start),
+        pytest.raises(RuntimeError, match="Intentional failure during lr_find"),
+    ):
+        if use_callback:
+            trainer.fit(model)
+        else:
+            Tuner(trainer).lr_find(model, num_training=5)
+
+    assert trainer.callbacks == expected_callbacks
+    assert trainer.loggers == expected_loggers
+    assert {attr: getattr_recursive(trainer, attr) for attr in watched} == expected
+    assert progress_bar.is_disabled is disable_progress_bar
+    assert len(trainer.strategy.lr_scheduler_configs) == 1
+    assert isinstance(trainer.strategy.lr_scheduler_configs[0].scheduler, torch.optim.lr_scheduler.StepLR)
+    assert len(created_bars) == 1
+    assert created_bars[0].disable
+
+    if not use_callback:
+        model.should_fail = False
+        lr_finder = Tuner(trainer).lr_find(model, num_training=5)
+        assert lr_finder is not None
+        assert progress_bar.is_disabled is disable_progress_bar
+        trainer.fit(model)
+        assert marker.fit_completed

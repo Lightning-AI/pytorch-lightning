@@ -104,16 +104,17 @@ class Tuner:
         batch_size_finder._early_exit = True
         self._trainer.callbacks = [batch_size_finder] + self._trainer.callbacks
 
-        if method == "fit":
-            self._trainer.fit(model, train_dataloaders, val_dataloaders, datamodule)
-        elif method == "validate":
-            self._trainer.validate(model, dataloaders, datamodule=datamodule)
-        elif method == "test":
-            self._trainer.test(model, dataloaders, datamodule=datamodule)
-        elif method == "predict":
-            self._trainer.predict(model, dataloaders, datamodule=datamodule)
-
-        self._trainer.callbacks = [cb for cb in self._trainer.callbacks if cb is not batch_size_finder]
+        try:
+            if method == "fit":
+                self._trainer.fit(model, train_dataloaders, val_dataloaders, datamodule)
+            elif method == "validate":
+                self._trainer.validate(model, dataloaders, datamodule=datamodule)
+            elif method == "test":
+                self._trainer.test(model, dataloaders, datamodule=datamodule)
+            elif method == "predict":
+                self._trainer.predict(model, dataloaders, datamodule=datamodule)
+        finally:
+            self._trainer.callbacks = [cb for cb in self._trainer.callbacks if cb is not batch_size_finder]
         return batch_size_finder.optimal_batch_size
 
     def lr_find(
@@ -195,9 +196,10 @@ class Tuner:
         lr_finder_callback._early_exit = True
         self._trainer.callbacks = [lr_finder_callback] + self._trainer.callbacks
 
-        self._trainer.fit(model, train_dataloaders, val_dataloaders, datamodule)
-
-        self._trainer.callbacks = [cb for cb in self._trainer.callbacks if cb is not lr_finder_callback]
+        try:
+            self._trainer.fit(model, train_dataloaders, val_dataloaders, datamodule)
+        finally:
+            self._trainer.callbacks = [cb for cb in self._trainer.callbacks if cb is not lr_finder_callback]
 
         return lr_finder_callback.optimal_lr
 

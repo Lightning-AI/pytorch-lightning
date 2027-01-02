@@ -253,12 +253,15 @@ def _lr_find(
     # Arguments we adjust during the lr finder, save for restoring
     params = __lr_finder_dump_params(trainer)
 
+    # Disable standard progress bar for fit before resetting callbacks
+    progress_bar_was_disabled = False
+    if trainer.progress_bar_callback:
+        progress_bar_was_disabled = bool(getattr(trainer.progress_bar_callback, "is_disabled", False))
+        if not progress_bar_was_disabled:
+            trainer.progress_bar_callback.disable()
+
     # Set to values that are required by the algorithm
     __lr_finder_reset_params(trainer, num_training, early_stop_threshold)
-
-    # Disable standard progress bar for fit
-    if trainer.progress_bar_callback:
-        trainer.progress_bar_callback.disable()
 
     # Initialize lr finder object (stores results)
     lr_finder = _LRFinder(mode, min_lr, max_lr, num_training)
@@ -279,17 +282,21 @@ def _lr_find(
         lr_finder.results.update({"lr": trainer.callbacks[0].lrs, "loss": trainer.callbacks[0].losses})
         lr_finder._total_batch_idx = trainer.fit_loop.total_batch_idx  # for debug purpose
 
-        __lr_finder_restore_params(trainer, params)
-
-        if trainer.progress_bar_callback:
-            trainer.progress_bar_callback.enable()
-
         # Update results across ranks
         lr_finder.results = trainer.strategy.broadcast(lr_finder.results)
         lr_finder_finished = True
     except Exception as ex:
         raise ex
     finally:
+        lr_callback = trainer.callbacks[0] if trainer.callbacks else None
+        if isinstance(lr_callback, _LRCallback) and lr_callback.progress_bar is not None:
+            lr_callback.progress_bar.close()
+
+        __lr_finder_restore_params(trainer, params)
+
+        if trainer.progress_bar_callback and not progress_bar_was_disabled:
+            trainer.progress_bar_callback.enable()
+
         # Restore initial state of model (this will also restore the original optimizer state)
         trainer._checkpoint_connector.restore(ckpt_path, weights_only=weights_only)
         trainer.strategy.remove_checkpoint(ckpt_path)
