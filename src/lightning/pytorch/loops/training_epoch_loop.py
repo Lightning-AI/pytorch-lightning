@@ -447,6 +447,8 @@ class _TrainingEpochLoop(loops._Loop):
 
     def _should_accumulate(self) -> bool:
         """Checks if the optimizer step should be performed or gradients should be accumulated for the current step."""
+        if self.automatic_optimization._skip_backward:
+            return True
         accumulation_done = self._accumulated_batches_reached()
         # Lightning steps on the final batch
         is_final_batch = self._num_ready_batches_reached()

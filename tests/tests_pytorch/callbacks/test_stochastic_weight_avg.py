@@ -27,7 +27,7 @@ from torch.utils.data import DataLoader
 
 from lightning.fabric.utilities.imports import _TORCH_GREATER_EQUAL_2_6
 from lightning.pytorch import Trainer
-from lightning.pytorch.callbacks import StochasticWeightAveraging
+from lightning.pytorch.callbacks import ModelCheckpoint, StochasticWeightAveraging
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset, RandomIterableDataset
 from lightning.pytorch.strategies import Strategy
 from lightning.pytorch.strategies.launchers import _MultiProcessingLauncher
@@ -416,6 +416,140 @@ def test_swa_with_infinite_epochs_and_batchnorm(tmp_path):
     # SWA starts at epoch 2, so with 6 epochs (0-5), we should have 4 updates (epochs 2, 3, 4, 5)
     assert swa_callback.n_averaged is not None
     assert swa_callback.n_averaged > 0, "SWA should have updated parameters"
+
+
+@pytest.mark.parametrize("limit_train_batches", [2, None])
+@pytest.mark.parametrize("val_check_interval", [1.0, 0.5])
+def test_swa_batchnorm_epoch_skips_optimizer_step(tmp_path, limit_train_batches, val_check_interval):
+    """Ensure the SWA BatchNorm update epoch never steps the optimizer or alters averaged weights."""
+
+    class TrackedSwaModel(SwaTestModel):
+        def __init__(self):
+            super().__init__(batchnorm=True)
+            self.opt_step_epochs: list[int] = []
+
+        def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure=None):
+            self.opt_step_epochs.append(epoch)
+            super().optimizer_step(epoch, batch_idx, optimizer, optimizer_closure)
+
+        def train_dataloader(self):
+            return DataLoader(RandomDataset(32, 8), batch_size=2)
+
+        def val_dataloader(self):
+            return DataLoader(RandomDataset(32, 4), batch_size=2)
+
+    model = TrackedSwaModel()
+    max_epochs = 4
+    swa_callback = StochasticWeightAveraging(swa_lrs=1e-2, swa_epoch_start=2)
+    ckpt_callback = ModelCheckpoint(dirpath=tmp_path, save_last=True)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=max_epochs,
+        limit_train_batches=limit_train_batches,
+        val_check_interval=val_check_interval,
+        limit_val_batches=1,
+        num_sanity_val_steps=0,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        logger=False,
+        callbacks=[swa_callback, ckpt_callback],
+        accelerator="cpu",
+        devices=1,
+    )
+    trainer.fit(model)
+
+    expected_batches = 2 if limit_train_batches == 2 else 4
+    # Optimizer must only step during epochs 0..max_epochs-1, never in the BN update epoch (epoch == max_epochs)
+    assert max(model.opt_step_epochs) == max_epochs - 1
+    assert trainer.global_step == max_epochs * expected_batches
+
+    # Averaged weights transferred at the start of the BN epoch must remain untouched after fit
+    assert swa_callback._average_model is not None
+    for avg_param, param in zip(swa_callback._average_model.parameters(), model.parameters()):
+        torch.testing.assert_close(param, avg_param, atol=0.0, rtol=0.0)
+
+    # BatchNorm statistics must still have been updated across the BN epoch
+    bn_layer = next(m for m in model.modules() if isinstance(m, nn.BatchNorm1d))
+    assert bn_layer.num_batches_tracked == expected_batches
+
+    # ModelCheckpoint(save_last=True) must save the post-SWA weights and updated BatchNorm stats
+    assert ckpt_callback.last_model_path
+    saved_state = torch.load(ckpt_callback.last_model_path, weights_only=True)["state_dict"]
+    assert saved_state["layer.1.num_batches_tracked"] == expected_batches
+    for key, tensor in model.state_dict().items():
+        torch.testing.assert_close(saved_state[key], tensor, atol=0.0, rtol=0.0)
+
+
+def test_swa_batchnorm_epoch_saves_last_checkpoint_with_step_frequency(tmp_path):
+    """Step-based ModelCheckpoint(save_last=True) must still save final SWA+BN state at train end."""
+
+    class StepCkptSwaModel(SwaTestModel):
+        def train_dataloader(self):
+            return DataLoader(RandomDataset(32, 8), batch_size=2)
+
+        def val_dataloader(self):
+            return DataLoader(RandomDataset(32, 4), batch_size=2)
+
+    model = StepCkptSwaModel(batchnorm=True)
+    swa_callback = StochasticWeightAveraging(swa_lrs=1e-2, swa_epoch_start=2)
+    ckpt_callback = ModelCheckpoint(dirpath=tmp_path, save_last=True, every_n_train_steps=4)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=4,
+        limit_val_batches=1,
+        num_sanity_val_steps=0,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        logger=False,
+        callbacks=[swa_callback, ckpt_callback],
+        accelerator="cpu",
+        devices=1,
+    )
+    trainer.fit(model)
+
+    assert trainer.global_step == 16
+    assert ckpt_callback.last_model_path
+    saved_state = torch.load(ckpt_callback.last_model_path, weights_only=True)["state_dict"]
+    assert saved_state["layer.1.num_batches_tracked"] == 4
+    for key, tensor in model.state_dict().items():
+        torch.testing.assert_close(saved_state[key], tensor, atol=0.0, rtol=0.0)
+
+
+@RunIf(min_cuda_gpus=1)
+def test_swa_batchnorm_16_mixed_gpu(tmp_path):
+    """Regression test for #17245: SWA + BatchNorm + 16-mixed AMP with validation must not fail in GradScaler."""
+
+    class SwaAmpModel(SwaTestModel):
+        def train_dataloader(self):
+            return DataLoader(RandomDataset(32, 8), batch_size=2)
+
+        def val_dataloader(self):
+            return DataLoader(RandomDataset(32, 4), batch_size=2)
+
+    model = SwaAmpModel(batchnorm=True)
+    max_epochs = 4
+    swa_callback = StochasticWeightAveraging(swa_lrs=1e-2, swa_epoch_start=2)
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=max_epochs,
+        limit_train_batches=2,
+        limit_val_batches=1,
+        num_sanity_val_steps=0,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+        enable_checkpointing=False,
+        logger=False,
+        callbacks=[swa_callback],
+        precision="16-mixed",
+        accelerator="gpu",
+        devices=1,
+    )
+    trainer.fit(model)
+
+    assert trainer.global_step == max_epochs * 2
+    assert swa_callback._average_model is not None
+    for avg_param, param in zip(swa_callback._average_model.parameters(), model.parameters()):
+        torch.testing.assert_close(param, avg_param.to(param.device), atol=0.0, rtol=0.0)
 
 
 def _backward_patch(trainer: Trainer) -> AbstractContextManager:
