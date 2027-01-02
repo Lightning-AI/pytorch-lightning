@@ -279,17 +279,21 @@ def _lr_find(
         lr_finder.results.update({"lr": trainer.callbacks[0].lrs, "loss": trainer.callbacks[0].losses})
         lr_finder._total_batch_idx = trainer.fit_loop.total_batch_idx  # for debug purpose
 
-        __lr_finder_restore_params(trainer, params)
-
-        if trainer.progress_bar_callback:
-            trainer.progress_bar_callback.enable()
-
         # Update results across ranks
         lr_finder.results = trainer.strategy.broadcast(lr_finder.results)
         lr_finder_finished = True
     except Exception as ex:
         raise ex
     finally:
+        lr_callback = trainer.callbacks[0] if trainer.callbacks else None
+        if isinstance(lr_callback, _LRCallback) and lr_callback.progress_bar is not None:
+            lr_callback.progress_bar.close()
+
+        __lr_finder_restore_params(trainer, params)
+
+        if trainer.progress_bar_callback:
+            trainer.progress_bar_callback.enable()
+
         # Restore initial state of model (this will also restore the original optimizer state)
         trainer._checkpoint_connector.restore(ckpt_path, weights_only=weights_only)
         trainer.strategy.remove_checkpoint(ckpt_path)
