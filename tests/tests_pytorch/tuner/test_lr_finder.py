@@ -24,7 +24,7 @@ import torch
 from lightning_utilities.test.warning import no_warning_call
 
 from lightning.pytorch import LightningModule, Trainer, seed_everything
-from lightning.pytorch.callbacks import Callback, EarlyStopping
+from lightning.pytorch.callbacks import Callback, EarlyStopping, TQDMProgressBar
 from lightning.pytorch.callbacks.finetuning import BackboneFinetuning
 from lightning.pytorch.callbacks.lr_finder import LearningRateFinder
 from lightning.pytorch.demos.boring_classes import BoringModel
@@ -907,7 +907,8 @@ def test_lr_finder_respects_weights_only(tmp_path):
 
 
 @pytest.mark.parametrize("use_callback", [False, True])
-def test_lr_finder_restores_trainer_state_on_error(tmp_path, use_callback):
+@pytest.mark.parametrize("disable_progress_bar", [False, True])
+def test_lr_finder_restores_trainer_state_on_error(tmp_path, use_callback, disable_progress_bar):
     """Test that callbacks, loggers, loop limits, and optimizer/scheduler configs are restored on error."""
 
     class FailingModel(BoringModel):
@@ -930,7 +931,10 @@ def test_lr_finder_restores_trainer_state_on_error(tmp_path, use_callback):
 
     model = FailingModel()
     marker = MarkerCallback()
-    callbacks = [marker]
+    progress_bar = TQDMProgressBar()
+    if disable_progress_bar:
+        progress_bar.disable()
+    callbacks = [marker, progress_bar]
     if use_callback:
         callbacks.append(LearningRateFinder(num_training_steps=5))
 
@@ -976,6 +980,7 @@ def test_lr_finder_restores_trainer_state_on_error(tmp_path, use_callback):
     assert trainer.callbacks == expected_callbacks
     assert trainer.loggers == expected_loggers
     assert {attr: getattr_recursive(trainer, attr) for attr in watched} == expected
+    assert progress_bar.is_disabled is disable_progress_bar
     assert len(trainer.strategy.lr_scheduler_configs) == 1
     assert isinstance(trainer.strategy.lr_scheduler_configs[0].scheduler, torch.optim.lr_scheduler.StepLR)
     assert len(created_bars) == 1
@@ -985,5 +990,6 @@ def test_lr_finder_restores_trainer_state_on_error(tmp_path, use_callback):
         model.should_fail = False
         lr_finder = Tuner(trainer).lr_find(model, num_training=5)
         assert lr_finder is not None
+        assert progress_bar.is_disabled is disable_progress_bar
         trainer.fit(model)
         assert marker.fit_completed
