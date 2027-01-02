@@ -77,7 +77,8 @@ data tensors to the correct device automatically.
 
 
 With multiple DDP processes, Fabric draws indices from a wrapped sampler such as
-``SubsetRandomSampler`` using PyTorch's default CPU generator seeded with ``seed + epoch``.
+``SubsetRandomSampler`` using PyTorch's default CPU generator seeded with ``seed + epoch``,
+plus an offset if the wrapper shuffles.
 The seed comes from ``seed_everything`` and defaults to 0, as in PyTorch's ``DistributedSampler``.
 Fabric counts each iteration over the data loader as a new epoch and restores the CPU RNG state after sampling.
 

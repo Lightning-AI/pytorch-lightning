@@ -15,9 +15,11 @@ from collections.abc import Iterable
 
 import pytest
 import torch
-from torch.utils.data import BatchSampler, SequentialSampler
+from torch.utils.data import BatchSampler, SequentialSampler, SubsetRandomSampler
 
+from lightning.fabric import Fabric
 from lightning.fabric.utilities.data import has_len
+from lightning.fabric.utilities.distributed import DistributedSamplerWrapper
 from lightning.pytorch import LightningModule, Trainer, seed_everything
 from lightning.pytorch.overrides.distributed import (
     UnrepeatedDistributedSampler,
@@ -101,6 +103,26 @@ def test_index_batch_sampler():
     b1 = next(iterator)
     assert b1 == [3, 4, 5]
     assert index_batch_sampler.seen_batch_indices == [b0, b1]
+
+
+@RunIf(standalone=True, skip_windows=True)
+@pytest.mark.parametrize("wrapper_cls", [DistributedSamplerWrapper, UnrepeatedDistributedSamplerWrapper])
+def test_shuffled_sampler_changes_rank_assignment(wrapper_cls):
+    """Two identical permutations of two items always cancel, even though coverage is complete."""
+    fabric = Fabric(accelerator="cpu", devices=2, strategy="ddp")
+    fabric.launch()
+    for seed in (0, 2**32 - 1):
+        sampler = wrapper_cls(SubsetRandomSampler([0, 1]), shuffle=True, seed=seed)
+        seen = set()
+        for epoch in range(10):
+            sampler.set_epoch(epoch)
+            state = torch.get_rng_state()
+            indices = list(sampler)
+            assert indices == list(sampler)
+            assert torch.equal(state, torch.get_rng_state())
+            assert sorted(fabric.all_gather(torch.tensor(indices)).flatten().tolist()) == [0, 1]
+            seen.update(indices)
+        assert seen == {0, 1}
 
 
 @pytest.mark.parametrize("sampler_cls", [torch.utils.data.RandomSampler, torch.utils.data.SubsetRandomSampler])

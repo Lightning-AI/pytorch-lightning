@@ -352,6 +352,9 @@ class _DatasetSamplerWrapper(Dataset):
         seed = None
         if self.use_epoch_seed and wrapper is not None and wrapper.num_replicas > 1:
             seed = wrapper.seed + wrapper.epoch
+            if wrapper.shuffle:
+                # Use a different seed so the inner and outer permutations do not cancel each other out.
+                seed += 2**31
         with torch.random.fork_rng(devices=[], enabled=seed is not None):
             if seed is not None:
                 torch.random.default_generator.manual_seed(seed)
@@ -365,8 +368,8 @@ class DistributedSamplerWrapper(DistributedSampler):
     sampler replacement is enabled.
 
     Note:
-        With multiple replicas, the wrapper seeds PyTorch's default CPU generator with ``seed + epoch`` while
-        drawing indices, then restores its state. Lightning keeps the inherited RNG stream for spawn and fork.
+        With multiple replicas, the wrapper seeds PyTorch's default CPU generator with ``seed + epoch`` plus an offset
+        when shuffling, then restores its state. Lightning keeps the inherited RNG stream for spawn and fork.
         Samplers using NumPy or their own generators must ensure identical draws across ranks themselves.
 
     """
