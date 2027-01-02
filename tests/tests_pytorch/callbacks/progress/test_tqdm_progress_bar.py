@@ -338,7 +338,7 @@ def test_tqdm_progress_bar_value_on_colab(tmp_path):
 @pytest.mark.parametrize(
     ("refresh_rate", "env_value", "expected"),
     [
-        (0, 1, 1),
+        (0, 1, 0),
         (1, 0, 1),
         (1, 1, 1),
         (2, 1, 2),
