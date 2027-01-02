@@ -445,7 +445,7 @@ class TQDMProgressBar(ProgressBar):
             rank_zero_debug("Using a higher refresh rate on Colab. Setting it to `20`")
             return 20
         # Support TQDM_MINITERS environment variable, which sets the minimum refresh rate
-        if "TQDM_MINITERS" in os.environ:
+        if "TQDM_MINITERS" in os.environ and refresh_rate > 0:
             return max(int(os.environ["TQDM_MINITERS"]), refresh_rate)
         return refresh_rate
 
