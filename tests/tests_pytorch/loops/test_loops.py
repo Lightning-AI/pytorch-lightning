@@ -29,6 +29,7 @@ from lightning.pytorch.callbacks import Callback, ModelCheckpoint, OnExceptionCh
 from lightning.pytorch.demos.boring_classes import BoringModel, RandomDataset
 from lightning.pytorch.loops import _Loop
 from lightning.pytorch.loops.progress import _BaseProgress
+from lightning.pytorch.profilers import SimpleProfiler
 from lightning.pytorch.utilities import CombinedLoader
 from lightning.pytorch.utilities.types import STEP_OUTPUT
 from tests_pytorch.helpers.runif import RunIf
@@ -1371,9 +1372,13 @@ def test_fit_loop_save_and_restore_dataloaders(
 
     # Restore training from step 2 and continue 2 more steps
     model = DummyModel()
-    trainer = Trainer(**trainer_kwargs, max_steps=4, max_epochs=10)
+    profiler = SimpleProfiler()
+    trainer = Trainer(**trainer_kwargs, max_steps=4, max_epochs=10, profiler=profiler)
     trainer.fit(model, ckpt_path=(tmp_path / "checkpoint.ckpt"))
     assert model.seen_data == batches_after
+    if has_state and access_estimated_stepping_batches:
+        # the iterator is created again once the dataloader state is restored, and that is profiled too
+        assert len(profiler.recorded_durations["setup_train_dataloader"]) == 2
 
 
 def test_fit_loop_resume_from_last_batch_checkpoint_without_validation(tmp_path):

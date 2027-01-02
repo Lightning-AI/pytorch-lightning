@@ -764,6 +764,25 @@ def test_setup_train_dataloader_profiled_actions(tmp_path):
     assert "setup_train_dataloader" in profiler.recorded_durations
 
 
+def test_setup_train_dataloader_profiled_every_epoch(tmp_path):
+    """Ensure that restarting the dataloader iterator in later epochs is profiled too, not just the first start."""
+    profiler = SimpleProfiler(dirpath=tmp_path, filename="profiler")
+    trainer = Trainer(
+        default_root_dir=tmp_path,
+        max_epochs=3,
+        limit_train_batches=2,
+        limit_val_batches=0,
+        profiler=profiler,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        enable_model_summary=False,
+    )
+    trainer.fit(BoringModel())
+
+    assert len(profiler.recorded_durations["setup_train_dataloader"]) == 3
+
+
 @pytest.mark.skipif(not _KINETO_AVAILABLE, reason="Requires PyTorch Profiler Kineto")
 def test_pytorch_profiler_chrome_export_with_pathlike_dirpath(tmp_path):
     """Ensure the chrome trace is written under a ``dirpath`` given as a non-``Path`` ``os.PathLike``."""
