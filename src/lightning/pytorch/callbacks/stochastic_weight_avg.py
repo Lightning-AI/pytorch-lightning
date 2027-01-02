@@ -27,6 +27,7 @@ from typing_extensions import override
 
 import lightning.pytorch as pl
 from lightning.pytorch.callbacks.callback import Callback
+from lightning.pytorch.callbacks.model_checkpoint import ModelCheckpoint
 from lightning.pytorch.strategies import DeepSpeedStrategy
 from lightning.pytorch.strategies.fsdp import FSDPStrategy
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
@@ -266,6 +267,12 @@ class StochasticWeightAveraging(Callback):
             self._accumulate_grad_batches = trainer.accumulate_grad_batches
             assert isinstance(trainer.fit_loop.max_batches, int), "Iterable-style datasets are not supported"
             trainer.accumulate_grad_batches = trainer.fit_loop.max_batches
+
+            # Weights and BatchNorm stats are updated in this epoch without advancing global_step,
+            # so mark any previous checkpoint at this step stale to allow saving the final SWA model.
+            for checkpoint_callback in trainer.checkpoint_callbacks:
+                if isinstance(checkpoint_callback, ModelCheckpoint):
+                    checkpoint_callback._last_global_step_saved = -1
 
     @override
     def on_train_epoch_end(self, trainer: "pl.Trainer", *args: Any) -> None:
