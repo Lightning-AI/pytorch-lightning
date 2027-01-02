@@ -50,7 +50,7 @@ from lightning.fabric.strategies import (
 )
 from lightning.fabric.strategies.launchers import _MultiProcessingLauncher, _XLALauncher
 from lightning.fabric.strategies.strategy import TBroadcast, _Sharded
-from lightning.fabric.utilities import move_data_to_device
+from lightning.fabric.utilities import distributed, move_data_to_device
 from lightning.fabric.utilities.apply_func import convert_tensors_to_scalars, convert_to_tensors
 from lightning.fabric.utilities.data import (
     _auto_add_worker_init_fn,
@@ -466,6 +466,9 @@ class Fabric:
         """
         if use_distributed_sampler and self._requires_distributed_sampler(dataloader):
             sampler = self._get_distributed_sampler(dataloader, **self._strategy.distributed_sampler_kwargs)
+
+            if isinstance(sampler.dataset, distributed._DatasetSamplerWrapper):
+                sampler.dataset.use_epoch_seed = not isinstance(self._strategy.launcher, _MultiProcessingLauncher)
 
             # the dataloader needs to be re-instantiated because we want to update the sampler
             dataloader = _update_dataloader(dataloader, sampler)

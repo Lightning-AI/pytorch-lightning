@@ -228,7 +228,7 @@ class UnrepeatedDistributedSamplerWrapper(UnrepeatedDistributedSampler):
 
     @override
     def __iter__(self) -> Iterator:
-        self.dataset.reset()
+        self.dataset.reset(self)
         return (self.dataset[index] for index in super().__iter__())
 
 
