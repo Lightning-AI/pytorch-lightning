@@ -419,7 +419,8 @@ def test_swa_with_infinite_epochs_and_batchnorm(tmp_path):
 
 
 @pytest.mark.parametrize("limit_train_batches", [2, None])
-def test_swa_batchnorm_epoch_skips_optimizer_step(tmp_path, limit_train_batches):
+@pytest.mark.parametrize("val_check_interval", [1.0, 0.5])
+def test_swa_batchnorm_epoch_skips_optimizer_step(tmp_path, limit_train_batches, val_check_interval):
     """Ensure the SWA BatchNorm update epoch never steps the optimizer or alters averaged weights."""
 
     class TrackedSwaModel(SwaTestModel):
@@ -445,6 +446,7 @@ def test_swa_batchnorm_epoch_skips_optimizer_step(tmp_path, limit_train_batches)
         default_root_dir=tmp_path,
         max_epochs=max_epochs,
         limit_train_batches=limit_train_batches,
+        val_check_interval=val_check_interval,
         limit_val_batches=1,
         num_sanity_val_steps=0,
         enable_progress_bar=False,

@@ -32,7 +32,7 @@ from lightning.pytorch.strategies import DeepSpeedStrategy
 from lightning.pytorch.strategies.fsdp import FSDPStrategy
 from lightning.pytorch.utilities.exceptions import MisconfigurationException
 from lightning.pytorch.utilities.rank_zero import rank_zero_info, rank_zero_warn
-from lightning.pytorch.utilities.types import LRSchedulerConfig
+from lightning.pytorch.utilities.types import STEP_OUTPUT, LRSchedulerConfig
 
 _AVG_FN = Callable[[Tensor, Tensor, Tensor], Tensor]
 
@@ -130,6 +130,7 @@ class StochasticWeightAveraging(Callback):
         self._scheduler_state: Optional[dict] = None
         self._init_n_averaged = 0
         self._latest_update_epoch = -1
+        self._bn_epoch_checkpoint_invalidated = False
         self.momenta: dict[nn.modules.batchnorm._BatchNorm, Optional[float]] = {}
         self._max_epochs: int
 
@@ -267,15 +268,42 @@ class StochasticWeightAveraging(Callback):
             self._accumulate_grad_batches = trainer.accumulate_grad_batches
             assert isinstance(trainer.fit_loop.max_batches, int), "Iterable-style datasets are not supported"
             trainer.accumulate_grad_batches = trainer.fit_loop.max_batches
+            self._bn_epoch_checkpoint_invalidated = False
 
-            # Weights and BatchNorm stats are updated in this epoch without advancing global_step,
-            # so mark any previous checkpoint at this step stale to allow saving the final SWA model.
-            for checkpoint_callback in trainer.checkpoint_callbacks:
-                if isinstance(checkpoint_callback, ModelCheckpoint):
-                    checkpoint_callback._last_global_step_saved = -1
+    @staticmethod
+    def _invalidate_last_checkpoint_step(trainer: "pl.Trainer") -> None:
+        for checkpoint_callback in trainer.checkpoint_callbacks:
+            if isinstance(checkpoint_callback, ModelCheckpoint):
+                checkpoint_callback._last_global_step_saved = -1
+
+    @override
+    def on_train_batch_end(
+        self,
+        trainer: "pl.Trainer",
+        pl_module: "pl.LightningModule",
+        outputs: STEP_OUTPUT,
+        batch: Any,
+        batch_idx: int,
+    ) -> None:
+        if (
+            self._max_epochs != -1
+            and trainer.current_epoch == self.swa_end + 1
+            and trainer.fit_loop.epoch_loop._num_ready_batches_reached()
+        ):
+            # Weights and BatchNorm stats finish updating on the final batch without advancing global_step,
+            # so mark any previous checkpoint at this step stale once the full BN pass completes.
+            self._invalidate_last_checkpoint_step(trainer)
+            self._bn_epoch_checkpoint_invalidated = True
 
     @override
     def on_train_epoch_end(self, trainer: "pl.Trainer", *args: Any) -> None:
+        if (
+            self._max_epochs != -1
+            and trainer.current_epoch == self.swa_end + 1
+            and not self._bn_epoch_checkpoint_invalidated
+        ):
+            self._invalidate_last_checkpoint_step(trainer)
+            self._bn_epoch_checkpoint_invalidated = True
         trainer.fit_loop._skip_backward = False
 
     @override
